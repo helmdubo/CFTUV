@@ -92,8 +92,9 @@ def test_equal_supports_must_agree_before_the_middle_can_join_both_ends():
                 rotated = [angles[k] + offset for k in order]
                 lengths = {k: sqrt((5*cos(t))**2 + (5*sin(t))**2) for k, t in zip(order, rotated)}
                 assert _flat(lengths, rotated, order, drift=.004, anchor="y") == expected
-                assert _flat(lengths, rotated, order, drift=.004) == ({"x": 0} if len(expected) == 1 else expected)
-                assert _turns(lengths, ("xy", "yz")) == dict(x=0, y=1, z=0)
+                assert _flat(lengths, rotated, order, drift=.004) == ({order[0]: 0} if len(expected) == 1 else expected)
+                # Equal lines: the first given is the seed, and its neighbours turn against it.
+                assert _turns(lengths, ("xy", "yz")) == {k: int((k == "y") != (order[0] == "y")) for k in angles}
 
 
 def test_folded_outline_needs_the_other_loop_to_connect_parallel_returns():

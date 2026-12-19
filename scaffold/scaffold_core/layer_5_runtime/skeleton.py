@@ -341,7 +341,7 @@ def _island_skeleton(island, assembly, relations, geometry, lookups, strip=None,
                 runs, line_of, signs, island.stitched_chain_ids, diagnostics
             )
         if length_by_line is None:
-            length_by_line = frame_free.line_lengths(runs, line_of)
+            length_by_line = frame_free.line_lengths(runs, line_of, set(island.stitched_chain_ids))
         axis_by_line = None
         # DD-54 permits the marked-rail join only outside a rigid frame.
         if ladders:
@@ -359,7 +359,7 @@ def _island_skeleton(island, assembly, relations, geometry, lookups, strip=None,
         chords = {e.id for e in available if e.patch_chain_id not in marked and e.id in errors
                   and errors[e.id] <= max(tolerance, RESIDUAL_TOLERANCE)}
         # An explicit ladder keeps the pre-join anchor throughout the mark trial and fallback.
-        anchor = min(length_by_line, key=lambda line: (-length_by_line[line], line), default=None) if marked else None
+        anchor = max(length_by_line, key=length_by_line.get, default=None) if marked else None
 
         def partition(line_map, lengths, notes):
             return frame_free.bipartition_families(
@@ -546,7 +546,8 @@ def _join_marked_rails(partition, runs, line_of, signs, length_by_line, rail_use
     if not any(rail.line_count > 1 for rail in rails):
         diagnostics.extend(scratch)
         return line_of, signs, length_by_line, None, rails
-    seed_lengths = {line_id: length_by_line[line_id] for line_id in set(joined_line_of.values()) if line_id in length_by_line}
+    kept = set(joined_line_of.values())
+    seed_lengths = {line_id: length for line_id, length in length_by_line.items() if line_id in kept}
     axis_by_line = partition(joined_line_of, seed_lengths, scratch)
     if "OBLIQUE" in axis_by_line.values():  # a conflict: the joins are not made
         patches = sorted({rail.patch_id for rail in rails if rail.line_count > 1})

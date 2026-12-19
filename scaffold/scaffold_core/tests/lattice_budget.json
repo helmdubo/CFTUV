@@ -91,7 +91,7 @@
       "tolerance_calls": 23,
       "float_thresholds": 36,
       "named_threshold_compares": 82,
-      "raw_value_keys": 34,
+      "raw_value_keys": 35,
       "round_calls": 12,
       "position_reads": 22
     },
@@ -289,7 +289,7 @@
         "layer_5_runtime/skeleton.py": 7,
         "layer_5_runtime/transition_frame.py": 2,
         "layer_5_runtime/uv_marks.py": 1,
-        "layer_5_runtime/uv_quality.py": 2
+        "layer_5_runtime/uv_quality.py": 3
       },
       "round_calls": {
         "layer_5_runtime/frame_free.py": 3,
@@ -391,7 +391,7 @@
       {
         "removes": "ничья затравки острова по порядку исходников",
         "slice": "LAT-7",
-        "why": "K5: partition_lines без rank — путь солвера (frame_free.bipartition_families); _support_seed берёт ничью по isclose 1e-9, затем наименьший id. Решётка (ранг по ярусам τ и порядку рёбер L0) с LAT-4 ничьи решает; затравка острова в фазе I не меняется (test_supports_equal_within_tolerance_keep_the_support_of_source_order, PHASE-II LAT-7)",
+        "why": "K5: partition_lines без rank — путь солвера (frame_free.bipartition_families); _support_seed берёт ничью по isclose 1e-9, затем первую линию в порядке исходников (CUT-1). Решётка (ранг по ярусам τ и порядку рёбер L0) с LAT-4 ничьи решает; затравка острова в фазе I не меняется (test_supports_equal_within_tolerance_keep_the_support_of_source_order, PHASE-II LAT-7)",
         "anchors": [
           "layer_3_relations/line_lattice.py::_support_seed"
         ]

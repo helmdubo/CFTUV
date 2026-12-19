@@ -189,6 +189,8 @@ MESHES = {
     ("e_arch_s2_n20", "U"): _bevel_case,
     ("make_box_corner_source", "U"): _fixture,  # and an odd cycle
     ("make_l_fold_source", "U"): _fixture,
+    # Which of equal island lines is the seed of the axes and of the orientation.
+    ("b_ring_s1", "U"): _bevel_case,
     # Which of equal continuations at a node a line takes.
     ("artist_walls_007", "U"): _capture,
 }

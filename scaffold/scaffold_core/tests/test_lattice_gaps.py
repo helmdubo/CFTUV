@@ -256,7 +256,7 @@ def _two_rectangles(eps):
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
     "PHASE-II LAT-7: supports equal within tau give the island support to the first in source order [K5; "
     "partition_lines without a rank is the solver's path (frame_free.bipartition_families): _support_seed ties by "
-    "isclose 1e-9, then by the smallest id. The lattice (rank by tiers and the Layer 0 edge order) passes since "
+    "isclose 1e-9, then by the order of the runs. The lattice (rank by tiers and the Layer 0 edge order) passes since "
     "LAT-4; the island's seed is not changed in phase I, debt in lattice_budget.json]"))
 def test_supports_equal_within_tolerance_keep_the_support_of_source_order():
     cases = {eps: _two_rectangles(eps) for eps in (0., 1.e-9, 6.e-8, 1.e-6)}

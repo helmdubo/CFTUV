@@ -157,6 +157,36 @@ def test_thin_neighbours_agree_on_a_long_shared_diagonal():
     assert measure_uv_quality(rows)[0].valid
 
 
+@pytest.mark.parametrize("height,uv,unresolved", [
+    (.5, "flat", 1), (1., "flat", 1), (1.01, "flat", 0), (2 ** 22, "flat", 0),  # in stored steps of the sheet
+    (.5, "point", 0),  # the longest edge is lost as well
+])
+def test_only_a_height_below_the_stored_step_excuses_a_collapse(height, uv, unresolved):
+    v = 1.125  # binary32 keeps it in steps of 2 ** -23
+    step = 2. ** -23
+    # Near the origin the source height is exact: only the sheet can lose it.
+    thin = ((0., 0., 0.), (1., 0., 0.), (.5, height * step, 0.))
+    flat = {"flat": ((0., v), (1., v), (.5, v)), "point": ((.5, v),) * 3}[uv]
+    sound = (0, 0, XYZ, UV[:3])
+    q = measure_uv_quality([sound, (0, 1, thin, flat)])[0]
+    assert (q.collapsed, q.unresolved, q.invalid_faces) == (1, unresolved, {1})
+    assert measure_uv_quality([(0, 1, thin, flat)])[0].unresolved == 0  # no sound triangle, no density
+
+
+def test_a_source_height_inside_its_own_rounding_excuses_a_collapse_and_a_flip_is_never_excused():
+    # f1318 of building_walls: 0.53 um high, its positions stored in steps of 3.8 um.
+    thin = ((11.22207260131836, 21.921619415283203, 34.179290771484375),
+            (14.78035831451416, 21.92161750793457, 34.17928695678711),
+            (10.72207260131836, 21.921619415283203, 34.179290771484375))
+    v = 1.1630792617797852
+    sound = (0, 0, XYZ, tuple((x / 4, y / 4) for x, y in UV[:3]))
+    u = [(x - thin[2][0]) / 4 for x, _, _ in thin]
+    q = measure_uv_quality([sound, (0, 1, thin, tuple((x, v) for x in u))])[0]
+    assert (q.collapsed, q.unresolved, q.flipped) == (1, 1, 0)
+    sides = [measure_uv_quality([sound, (0, 1, thin, ((u[0], v + s * 1.e-6), (u[1], v), (u[2], v)))])[0] for s in (1, -1)]
+    assert sorted(q.flipped for q in sides) == [0, 1] and not any(q.unresolved for q in sides)
+
+
 def test_new_collapse_is_distinct_from_an_originally_flat_triangle():
     line = ((0., 0.), (1., 0.), (2., 0.))
     original = ((0., 0., 0.), (1., 0., 0.), (2., 0., 0.))

@@ -61,7 +61,7 @@ from scaffold_core.tests.fixtures.run_corner_sheets import (
     make_folded_sheet_source,
     make_notched_sheet_source,
 )
-from scaffold_core.tests.fixtures.strip_patches import make_cut_annulus_source
+from scaffold_core.tests.fixtures.strip_patches import make_annulus_with_tab_source, make_cut_annulus_source
 from scaffold_core.tests.fixtures.t_vertex_wall import make_t_vertex_wall_source
 from scaffold_core.tests.fixtures.tube_with_cap import make_tube_with_cap_source
 from scaffold_core.tests.test_scaffold_rails import _whole_rail
@@ -1900,20 +1900,40 @@ def test_join_stitched_lines_joins_runs_over_the_same_segments_with_the_parity_o
     assert diagnostics == [] and line_of["q"] == "L2" and signs["q"] == 1.0  # inputs untouched
     # The joined line lays the stitched Chain once, not both sides together.
     assert lengths["L1"] == 2.0 and "L2" not in lengths and lengths["L3"] == 1.0
+    # Equal parts: the line of the first run stays, whatever it is called.
+    assert join_stitched_lines(runs, dict(line_of, p="Z"), signs, ("c",), [])[0]["q"] == "Z"
     # A joined line keeps the id and orientation of its longest part: with a run more on q's
     # line, L2 stays and p flips.
     longer = (*runs, run("t", "use_t", (0,), 1, chain="other"))
     joined, joined_signs, lengths = join_stitched_lines(longer, dict(line_of, t="L2"), dict(signs, t=1.0), ("c",), [])
     assert joined["p"] == joined["q"] == joined["t"] == "L2"
     assert (joined_signs["p"], joined_signs["q"]) == (-1.0, 1.0) and lengths["L2"] == 3.0
-    # Two sides already on one line whose signs contradict it are reported; the line, both
-    # signs and its length (both sides, as Layer 3 built it) stay as they were.
+    # Two sides already on one line whose signs contradict it are reported; the line and both
+    # signs stay as they were, and its length counts the stitched Chain once.
     diagnostics = []
     joined, joined_signs, lengths = join_stitched_lines(runs, dict(line_of, q="L1"), signs, ("c",), diagnostics)
-    assert joined == dict(line_of, q="L1") and joined_signs == signs and lengths["L1"] == 4.0
+    assert joined == dict(line_of, q="L1") and joined_signs == signs and lengths["L1"] == 2.0
     assert diagnostics == [
         "stitched Chain sides disagree on their line orientation: p / q -> one line, it keeps the orientation it had"
     ]
+
+
+def test_a_line_the_cut_view_carries_across_a_seam_counts_the_seam_once(monkeypatch) -> None:
+    # The first outer segment of the annulus is sewn to its tab and both sides are one island line already.
+    from scaffold_core.layer_5_runtime import frame_free
+
+    measured = []
+    bipartition = frame_free.bipartition_families
+    monkeypatch.setattr(frame_free, "bipartition_families", lambda runs, line_of, corners, notes, bridged, lengths, **rest: (
+        measured.append((runs, line_of, lengths)) or bipartition(runs, line_of, corners, notes, bridged, lengths, **rest)))
+    solve = run_skeleton_solve(run_pass_1_relations(run_pass_0(make_annulus_with_tab_source())))
+    assert [island.stitched_chain_ids for island in solve.assembly.islands] == [("chain:e_o0_o1",)]
+    (runs, line_of, lengths), = measured
+    first, second = (e for e in runs if e.parent_chain_id == "chain:e_o0_o1")
+    assert first.patch_id != second.patch_id and line_of[first.id] == line_of[second.id]
+    assert lengths[line_of[first.id]] == first.length == pytest.approx(2 * 2.0 * sin(pi / 12))
+    # A seam that stays cut is two lengths.
+    assert frame_free.line_lengths(runs, line_of, ())[line_of[first.id]] == pytest.approx(2 * first.length)
 
 
 def _without_join(monkeypatch):
