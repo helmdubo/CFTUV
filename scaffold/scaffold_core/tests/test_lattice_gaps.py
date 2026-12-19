@@ -31,11 +31,11 @@ import pytest
 
 from scaffold_core.layer_3_relations import line_lattice
 from scaffold_core.layer_3_relations.chain_refinement import side_status_index
-from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind, chord_errors
+from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind
 from scaffold_core.layer_3_relations.loop_sides import loop_sides
 from scaffold_core.layer_3_relations.model import RunCornerKind
 from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE, structural_match
-from scaffold_core.layer_5_runtime.frame_free import island_groups
+from scaffold_core.layer_5_runtime.frame_free import chord_errors, island_groups
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.display.inspection import inspect_lattice
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations

@@ -72,7 +72,7 @@
   },
   "budget": {
     "lattice": {
-      "tolerance_calls": 81,
+      "tolerance_calls": 80,
       "float_thresholds": 16,
       "named_threshold_compares": 73,
       "raw_value_keys": 7,
@@ -88,7 +88,7 @@
       "position_reads": 28
     },
     "solver": {
-      "tolerance_calls": 22,
+      "tolerance_calls": 23,
       "float_thresholds": 33,
       "named_threshold_compares": 73,
       "raw_value_keys": 32,
@@ -113,7 +113,7 @@
         "layer_2_geometry/profile_translation.py": 2,
         "layer_3_relations/build.py": 2,
         "layer_3_relations/chain_refinement.py": 9,
-        "layer_3_relations/line_lattice.py": 11,
+        "layer_3_relations/line_lattice.py": 10,
         "layer_3_relations/loop_sides.py": 1,
         "layer_3_relations/patch_chain_shape.py": 12,
         "layer_3_relations/relief.py": 8,
@@ -217,7 +217,7 @@
     },
     "solver": {
       "tolerance_calls": {
-        "layer_5_runtime/frame_free.py": 2,
+        "layer_5_runtime/frame_free.py": 3,
         "layer_5_runtime/islands.py": 12,
         "layer_5_runtime/relief_fill.py": 2,
         "layer_5_runtime/self_seams.py": 1,
@@ -300,18 +300,19 @@
       "lattice tolerance_calls layer_3_relations/surface_paths.py 7 -> 8": "rule C (LAT-3): the sampled sector of a noisy turn reaches its straight or right target within tau, where the error used to widen the sector. LAT-4 (STUDY §1.7, У5) оставил статус звена «равенством» (structural_match, τ), цель — nearest_right; место закрыто"
     },
     "AX-2": {
-      "solver tolerance_calls layer_5_runtime/frame_free.py 0 -> 2": "два места правил самого солвера переехали из line_lattice.py (partition_lines): ничья весов опор острова (relative_match) и общая касательная граней на сгибе (structural_match). Решётка при этом 86 -> 81, оба isclose 1e-9 сняты; сумма групп 121 -> 118"
+      "solver tolerance_calls layer_5_runtime/frame_free.py 0 -> 2": "два места правил самого солвера переехали из line_lattice.py (partition_lines): ничья весов опор острова (relative_match) и общая касательная граней на сгибе (structural_match). Решётка при этом 86 -> 81, оба isclose 1e-9 сняты; сумма групп 121 -> 118",
+      "solver tolerance_calls layer_5_runtime/frame_free.py 2 -> 3": "chord_errors переехала из line_lattice.py к своему единственному читателю (max_station_error); решётка 81 -> 80, сумма та же"
     }
   },
   "debts": {
     "note": "Долги решётки: что удаляется, каким срезом, почему. anchors — имена в scaffold_core, которые уходят вместе с долгом (путь::Имя или путь::Класс.поле). Тест бюджета падает, если долгов больше, чем записано в DEBTS теста, если якорь долга уже снят (долг оплачен: убери запись и опусти DEBTS) и если рост из раздела growth не назван долгом.",
     "entries": [
       {
-        "removes": "свои длины затравки в Layer 5 (skeleton.surface_support)",
+        "removes": "свои длины затравки в Layer 5 (frame_free.surface_support)",
         "slice": "LAT-7",
         "why": "Разбиение считается одной функцией с AX-2 (line_lattice.colour_lines), рост LAT-2 оплачен. Осталось: затравку острова солвер выбирает по длинам сторон, прямых на поверхности, а решётка — по полным длинам линий",
         "anchors": [
-          "layer_5_runtime/skeleton.py::surface_support"
+          "layer_5_runtime/frame_free.py::surface_support"
         ]
       },
       {

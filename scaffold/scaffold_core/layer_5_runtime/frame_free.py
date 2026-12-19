@@ -24,9 +24,9 @@ from collections import defaultdict, deque
 from itertools import combinations
 from math import cos, fsum, pi, sin
 
-from scaffold_core.layer_2_geometry.measures import cross, dot, length, normalize
+from scaffold_core.layer_2_geometry.measures import cross, dot, length, max_station_error, normalize
 from scaffold_core.layer_3_relations.line_lattice import _snap, colour_lines
-from scaffold_core.layer_3_relations.model import PatchChainEndpointRole, RunCornerKind
+from scaffold_core.layer_3_relations.model import PatchChainEndpointRole, PatchChainShapeKind, RunCornerKind
 from scaffold_core.layer_3_relations.roundoff import relative_match, structural_match
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE
 
@@ -158,6 +158,60 @@ def line_lengths(runs, line_of, stitched_chain_ids=()) -> dict[str, float]:
             laid.add(span)
         length_by_line[line_id] = length_by_line.get(line_id, 0.0) + e.length
     return length_by_line
+
+
+def chord_errors(runs, geometry):
+    """A physical chord may contradict a right turn only on a measured straight span.
+
+    The solver's metric: the lattice reads no chord (DD-56).
+    """
+    errors = {}
+    for e in runs:
+        if e.shape_kind is not PatchChainShapeKind.SURFACE_LINE:
+            continue
+        segments = geometry.chain_facts[e.parent_chain_id].segments
+        errors[e.id] = 0. if len(e.segment_indices) == 1 else max_station_error(segments, e.segment_indices)
+    return errors
+
+
+def surface_support(runs, line_of, lengths, stitched):
+    """Only a measured side or the very same sewn span can justify stations.
+
+    A single tangent can carry a corner. A run of tangents on the same
+    curve cannot inherit a straight layout from that corner, nor from
+    another side that happens to continue the same island line.
+    """
+    fixed = [e for e in runs if e.shape_kind is PatchChainShapeKind.SURFACE_LINE]
+    supports = {line_of[e.id] for e in fixed if e.id in line_of}
+    sewn = set(stitched)
+    spans = {(e.parent_chain_id, frozenset(e.segment_indices)) for e in fixed if e.parent_chain_id in sewn}
+    edges, starts, ends = defaultdict(set), {}, {}
+    for e in runs:
+        piece = e.patch_chain_id, e.shape_relation_id
+        edges[line_of.get(e.id)].update(e.source_edge_ids)
+        starts.setdefault(piece, e.start_source_vertex_id)
+        ends[piece] = e.end_source_vertex_id
+    free = set()
+    for e in runs:
+        if e.shape_kind is PatchChainShapeKind.SURFACE_LINE:
+            continue
+        if (e.parent_chain_id, frozenset(e.segment_indices)) in spans:
+            continue
+        piece = e.patch_chain_id, e.shape_relation_id
+        if starts[piece] == ends[piece] or len(edges[line_of.get(e.id)]) > 1:
+            free.add(e.id)
+    # A tangent continuation beyond a panel must not inflate its seed
+    # length. Keep the original sewn lengths on unaffected lines.
+    seeds = {line: value for line, value in lengths.items() if line in supports}
+    mixed = supports.intersection(line_of.get(run) for run in free)
+    if mixed:
+        measured = {line: {} for line in mixed}
+        for e in fixed:
+            line = line_of.get(e.id)
+            if line in mixed:
+                measured[line][e.parent_chain_id, frozenset(e.segment_indices)] = e.length
+        seeds.update((line, fsum(parts.values())) for line, parts in measured.items())
+    return seeds, frozenset(free)
 
 
 RIGHT_CORNER_VETOED = "RIGHT_CORNER_VETOED"
