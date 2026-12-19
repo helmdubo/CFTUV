@@ -274,8 +274,8 @@ def test_every_known_way_to_read_a_mark_is_caught(name):
      "if getattr(pieces, 'uncer' + 'tain', False): continue"),
     ("layer_3_relations/surface_paths.py", "relation = _relation(pairs, node_of, arriving, leaving, hinge)",
      "relation = None if relation is not None and relation.closure.uncertain else relation"),
-    ("layer_3_relations/line_lattice.py", "residual = development_residual(angle, kind) * lever",
-     "residual = residual if not uncertain_near(residual, error * lever) else 0."),
+    ("layer_3_relations/line_lattice.py", "residual = development_residual(angle, kind)",
+     "residual = residual if not uncertain_near(residual, error) else 0."),
     ("layer_3_relations/patch_chain_shape.py", "corners = {i for i, t in enumerate(turns) if t and t.corner}",
      "corners = {i for i in corners if not turns[i].uncertain_corner}"),
 ])

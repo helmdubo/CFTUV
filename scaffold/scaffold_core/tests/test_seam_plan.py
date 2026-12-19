@@ -173,7 +173,7 @@ def test_a_ring_of_walls_that_are_not_planar_opens_at_the_corner_of_the_flat_rin
         assert len(ring.relations) == 4
         for r in ring.relations:
             i = int(r.node_id[-1])
-            assert r.closure.residual / 1e-4 == pytest.approx((over[i - 1] + over[i]) * r.closure.lever, abs=1e-6)
+            assert r.closure.residual / 1e-4 == pytest.approx(over[i - 1] + over[i], abs=1e-6)
             premise(1. < r.closure.residual / 1e-4 < 10. if rise else r.closure.exact, "1 to 10 tau off, or flat")
         # The spine asks for an exact development, the ring does not.
         assert any(s.status == "CLOSED" for s in inspect_chain_structure(context).spines) is not bool(rise)

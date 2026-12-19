@@ -38,10 +38,6 @@ DISPLAY = ("scaffold_core.pipeline.inspection", "scaffold_core.pipeline.uv_graph
 GENERATED = {"__eq__", "__hash__", "__repr__", "__init__", "__post_init__"}
 
 UNREAD = {
-    # The lever of a closure decides nothing.
-    "CUT-5": {
-        "LatticeClosure": "lever",
-    },
     # Read by the display alone, or kept for a dump.
     "CUT-6": {
         "ChainDirectionalRun": "evidence is_closed",
@@ -124,7 +120,7 @@ UNREAD = {
         "VertexGeometryFacts": "vertex_id",
     },
 }
-UNREAD_COUNT = 147  # 139 of CUT-4; CUT-5 removed 4 with the sections of a spine, and took the last reader off
+UNREAD_COUNT = 146  # 139 of CUT-4; CUT-5 removed 5 with the lever and the sections of a spine, and took the last reader off
 # 12: the plan walks the belts itself, so the spines are left to the display
 
 

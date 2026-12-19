@@ -303,9 +303,9 @@ def _lattice_counts(mesh: MeshLattice | None) -> InspectionDict:
 
 
 def _closure_to_dict(closure) -> InspectionDict | None:
-    """Why a pair closes or not: its angle on the chords of its runs and the residual in units of tau, levered."""
+    """Why a pair closes or not: its angle on the chords of its runs and the residual in units of tau."""
     return None if closure is None else {
-        "angle": closure.angle, "residual_tau": in_tau(closure.residual), "lever": closure.lever,
+        "angle": closure.angle, "residual_tau": in_tau(closure.residual),
         "exact": closure.exact, "uncertain": closure.uncertain,
     }
 
