@@ -910,6 +910,7 @@ class _Placement:
     triangles: list
     triangle_patches: list[str] = field(default_factory=list)
     source_sites: list = field(default_factory=list)
+    widths: list = field(default_factory=list)  # of the source face of each triangle
     developments: dict = field(default_factory=dict)
     station_bounds: dict = field(default_factory=dict)
 
@@ -970,16 +971,20 @@ def _initial_placements(context, rigidity: SeamRigidity, transitions):
             continue
         normal = (0., 0., 1.) if chart else normalize(rigidity.normal_by_patch[key])
         u, v = _plane_basis(normal)
-        triangles, sites = [], []
+        triangles, sites, widths = [], [], []
         for face_id in patch.source_face_ids:
             vertices = source.faces[face_id].vertex_ids
             points = [(chart.points if chart else position)[v] for v in vertices]
+            rim = [position[v] for v in vertices]
+            width = min((station_depth(source, face_id, a, b) for a, b in zip(rim, rim[1:] + rim[:1])
+                         if dist(a, b) > EPSILON), default=0.)
             for i0, i1, i2 in _ear_clip([(dot(point, u), dot(point, v)) for point in points]):
                 triangles.append((points[i0], points[i1], points[i2]))
+                widths.append(width)
                 sites.append((vertices[i0], vertices[i1], vertices[i2]))
         placements[key] = _Placement({key: identity()}, {key: (0.0, 0.0, 0.0)}, normal, triangles,
-                                     [key] * len(triangles), sites, {key: chart} if chart else {})
-        if window and chart and _overlaps(placements[key], triangles, internal=True):
+                                     [key] * len(triangles), sites, widths, {key: chart} if chart else {})
+        if window and chart and _overlaps(placements[key], triangles, widths=widths, internal=True):
             refusals[key] = "SELF_OVERLAP"
             placements[key] = None
     return placements, invalid, refusals
@@ -1061,7 +1066,7 @@ def _join_placements(first_part, second_part, adjacency, rigidity, context):
                 return None, "station projection reverses winding", False, ()
             moved_triangles[i] = after
     witness = []
-    if _overlaps(first_part, moved_triangles, witness=witness):
+    if _overlaps(first_part, moved_triangles, witness=witness, widths=second_part.widths):
         a, b = witness
         pair = first_part.triangle_patches[a], second_part.triangle_patches[b]
         return None, "would overlap the island", True, pair
@@ -1071,6 +1076,7 @@ def _join_placements(first_part, second_part, adjacency, rigidity, context):
     first_part.triangles.extend(moved_triangles)
     first_part.triangle_patches.extend(second_part.triangle_patches)
     first_part.source_sites.extend(second_part.source_sites)
+    first_part.widths.extend(second_part.widths)
     first_part.developments.update(second_part.developments)
     for v, bound in second_part.station_bounds.items():
         first_part.station_bounds[v] = max(first_part.station_bounds.get(v, 0.), bound)
@@ -1079,7 +1085,7 @@ def _join_placements(first_part, second_part, adjacency, rigidity, context):
     return first_part, "", True, ()
 
 
-def _overlaps(part: _Placement, moved_triangles, tolerance=None, witness=None, *, internal=False) -> bool:
+def _overlaps(part: _Placement, moved_triangles, tolerance=None, witness=None, widths=(), *, internal=False) -> bool:
     u, v = _plane_basis(part.normal)
 
     def flat(triangle):
@@ -1127,9 +1133,8 @@ def _overlaps(part: _Placement, moved_triangles, tolerance=None, witness=None, *
                     seen.add(index)
                     first_triangle = placed[index][1]
                     limit = tolerance
-                    if limit is None:  # the assembly budget on the smaller of the two triangles
-                        limit = RESIDUAL_TOLERANCE_PER_SPAN * min(
-                            max(dist(t[i-1], t[i]) for i in range(3)) for t in (first_triangle, triangle))
+                    if limit is None:  # the assembly budget on the narrower of the two faces
+                        limit = RESIDUAL_TOLERANCE_PER_SPAN * min(part.widths[placed[index][0]], widths[other])
                     if _triangles_overlap(first_triangle, triangle, limit):
                         if witness is not None:
                             witness.extend((placed[index][0], other))

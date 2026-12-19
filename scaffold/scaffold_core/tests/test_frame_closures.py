@@ -63,12 +63,12 @@ def test_remote_shell_cannot_change_a_local_overlap(extra, overrun):
     assert decision.outcome is (StitchOutcome.OVERLAP if overrun > .001 else StitchOutcome.TREE)
 
 
-def _slot(strips, width, gap, height):
-    """Two walls on one base with a slot between them. Strips of the width go from each wall into the slot;
-    unfolded, the two rows of strips meet in it, 2 * strips * width wide."""
+def _slot(strips, width, gap, height, both=True):
+    """Two walls on one base with a slot between them. Strips of the width go from both walls, or from one, into
+    the slot; unfolded, the two rows of strips meet in it, 2 * strips * width wide."""
     left, right = [(-2., 0.), (0., 0.)], [(2. + gap, 0.), (gap, 0.)]
-    for side, sign in ((left, 1), (right, -1)):
-        for i in range(strips):
+    for side, sign, count in ((left, 1, strips), (right, -1, strips if both else 0)):
+        for i in range(count):
             (x, y), turn = side[-1], radians(90 + 3 * i)
             side.append((x - sign * width * cos(turn), y + width * sin(turn)))
     points, faces, seams = {"p": (-2., 0., -1.), "q": (2. + gap, 0., -1.)}, [], [("l0b", "l1b"), ("r1b", "r0b")]
@@ -81,6 +81,17 @@ def _slot(strips, width, gap, height):
             seams += [(f"{name}{i}b", f"{name}{i}t")] if i else []
     faces.append(("p", "q", "r0b", "r1b", "l1b", "l0b"))
     return _mesh("slot", points, faces, seams)
+
+
+@pytest.mark.parametrize("strips", [1, 5, 20])
+def test_narrow_strips_never_hide_an_overlap_however_many_they_are(strips):
+    # Strips 8 mm wide and 10 m long: a budget on their length would let each lie on another whole.
+    def islands(gap, both=True):
+        return len(build_islands(run_pass_1_relations(run_pass_0(_slot(strips, .008, gap, 10., both)))).islands)
+
+    assert islands(.016 * strips) == islands(.008 * strips, both=False) == 1
+    # Half a row over the other, half a millimetre, and half a millimetre over the wide wall.
+    assert islands(.008 * strips) == islands(.016 * strips - .0005) == islands(.008 * strips - .0005, both=False) == 2
 
 
 @pytest.mark.parametrize("gap,islands", [(.4, 1), (.3999, 1), (.39, 2)])
