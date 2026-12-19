@@ -51,7 +51,7 @@ from typing import Any, Callable, Iterable, Iterator
 from scaffold_core.layer_5_runtime.axis_solve import component_roots
 from scaffold_core.layer_5_runtime.pins import SolveResult
 from scaffold_core.layer_5_runtime.self_seams import measure_self_seams
-from scaffold_core.layer_5_runtime.uv_quality import IslandQuality, measure_uv_quality, storage_step
+from scaffold_core.layer_5_runtime.uv_quality import IslandQuality, measure_uv_quality, source_area, storage_step
 
 # The pinned layout's scale. Layer 5 lays the Layer 2 lengths as they are,
 # measured in the mesh's own coordinates (Layer 0 reads vertex.co), so one UV
@@ -683,7 +683,10 @@ def _rescale_loose_charts(bm: Any, solved: set[int], cut: frozenset[str]) -> dic
     bm.edges.index_update()
     bm.faces.index_update()
     uv_layer = bm.loops.layers.uv.verify()
-    by_pins ={"0": 0, "1": 0, "2+": 0}
+    areas: dict[int, float] = defaultdict(float)  # of the surface: BMFace.calc_area is too small for a folded face
+    for triangle in bm.calc_loop_triangles():
+        areas[triangle[0].face.index] += source_area([tuple(loop.vert.co) for loop in triangle]) / 2.0
+    by_pins = {"0": 0, "1": 0, "2+": 0}
     rescaled = 0
     degenerate = 0
     before: list[float] = []
@@ -712,7 +715,7 @@ def _rescale_loose_charts(bm: Any, solved: set[int], cut: frozenset[str]) -> dic
             by_pins["2+"] += 1
             continue  # the pins hold this chart's scale
         by_pins["1" if pins else "0"] += 1
-        area_3d = sum(face.calc_area() for face in chart)
+        area_3d = sum(areas[face.index] for face in chart)
         uv_area = sum(polygon_uv_area([tuple(loop[uv_layer].uv) for loop in face.loops]) for face in chart)
         factor = chart_rescale_factor(uv_area, area_3d)
         if factor is None:

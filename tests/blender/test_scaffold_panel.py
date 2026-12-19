@@ -753,6 +753,36 @@ def _automatic_bevels():
         assert before == (_maps(mesh), [e.use_seam for e in mesh.edges])
 
 
+def _folded_face_keeps_its_scale():
+    """A strip, one face, folded square: sewn it would lie on the wall above the notch, so it is a quilt without pins.
+
+    Its scale comes from its area on the surface. The length of its area vector is a quarter smaller.
+    """
+    points = ((0, 0, 0), (2, 0, 0), (2, 1, 0), (1, 1, 0), (1, 2, 0), (2, 2, 0), (2, 3, 0), (0, 3, 0),
+              (2, 1, .5), (2, 0, .5), (1, 0, .5), (1, 1, .5))
+    mesh = bpy.data.meshes.new("notch")
+    mesh.from_pydata(points, [], [tuple(range(8)), (3, 2, 8, 9, 10, 11)])
+    for edge in mesh.edges:
+        edge.use_seam = set(edge.vertices) == {2, 3}
+    obj = bpy.data.objects.new("notch", mesh)
+    bpy.context.scene.collection.objects.link(obj)
+    for other in tuple(bpy.context.selected_objects):
+        other.select_set(False)
+    obj.select_set(True)
+    bpy.context.view_layer.objects.active = obj
+    assert bpy.ops.hotspotuv.unwrap_scaffold() == {"FINISHED"}
+    uv = mesh.uv_layers.active.uv
+    scales = []
+    for polygon in mesh.polygons:
+        loops = list(polygon.loop_indices)
+        for a, b in zip(loops, loops[1:] + loops[:1]):
+            p, q = (mesh.vertices[mesh.loops[i].vertex_index].co for i in (a, b))
+            scales.append((uv[a].vector - uv[b].vector).length / (p - q).length)
+    assert max(scales) - min(scales) < 1e-4 * max(scales), scales
+    bpy.data.objects.remove(obj)
+    bpy.data.meshes.remove(mesh)
+
+
 def _undo_overlay():
     from cftuv import scaffold_overlay as overlay
 
@@ -784,6 +814,7 @@ if __name__ == "__main__":
     cftuv.register()
     try:
         _run()
+        _folded_face_keeps_its_scale()
         _undo_overlay()
     finally:
         cftuv.unregister()
