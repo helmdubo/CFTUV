@@ -5,26 +5,29 @@ Rules:
 - The consumer of an island's structural lines
   (G0 DD-47, DD-49, DD-51, DD-52): the island lines of the two sides of a
   stitched Chain (runs over the same Chain segments) are joined into one line,
-  its island lines are bipartitioned into
-  axes by Layer 3 right corners (plain or bridged), whole lines are oriented
+  its island lines are coloured into
+  axes by Layer 3 right corners (plain or bridged) and parallels, whole lines are oriented
   by the corner turn law, an OBLIQUE bridge run is laid by its two corner
   turns, and a line the corners never reach is reported. The strongest
   connected support seeds both; a joined line counts its stitched Chain once and keeps the id
   and orientation of its longest part.
-- Reads Layer 3 RunCornerRelation / RunBridgedCornerRelation records, run
-  fields, the island's lines, rail signs and stitched Chains only; no 3D direction, world axis or H/V.
+- Reads Layer 3 RunCornerRelation / RunBridgedCornerRelation records, lattice directions, run
+  fields, the island's lines, rail signs and stitched Chains only; no world axis or H/V. A 3D direction
+  only says whether the drift of the island upholds a relation of the lattice (island_groups).
   Never orders a line or flips one run (G0 DD-47): run order along a use is
   its Layer 3 segment order.
 """
 
 from __future__ import annotations
 
-from collections import deque
-from math import cos, pi, sin
+from collections import defaultdict, deque
+from itertools import combinations
+from math import cos, fsum, pi, sin
 
-from scaffold_core.layer_2_geometry.measures import dot, normalize
-from scaffold_core.layer_3_relations.line_lattice import partition_lines
+from scaffold_core.layer_2_geometry.measures import cross, dot, length, normalize
+from scaffold_core.layer_3_relations.line_lattice import _snap, colour_lines
 from scaffold_core.layer_3_relations.model import PatchChainEndpointRole, RunCornerKind
+from scaffold_core.layer_3_relations.roundoff import relative_match, structural_match
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE
 
 _LAYOUT_AXIS_UNIT = {"AXIS_A": (1.0, 0.0), "AXIS_B": (0.0, 1.0)}
@@ -160,57 +163,80 @@ def line_lengths(runs, line_of, stitched_chain_ids=()) -> dict[str, float]:
 RIGHT_CORNER_VETOED = "RIGHT_CORNER_VETOED"
 
 
-def veto_right_corners(runs, corners, bridged, chords, drift, flat, diagnostics):
-    """The island's own disproof of a Layer 3 right corner, named (LAT-4, K6).
+def island_groups(runs, line_of, lengths, corners, bridged, diagnostics, *, chords=(), drift=0., direction_by_run=None,
+                  flat=(), patch_facts=None, opposed=()):
+    """The axis of each island line: the relations of the lattice that the island's drift upholds, coloured as the
+    lattice colours its own (line_lattice.colour_lines).
 
-    RIGHT is a candidate of Layer 3 within tau_angle. Two measured chords
-    disprove it when they turn from a right angle by more than the island's
-    drift over the shorter run: on a flat patch by the chord directions, else
-    by the corner's intrinsic angle. A vetoed corner is left out of the
-    bipartition; its lines stay outside axis_by_line unless another corner
-    reaches them, and the island gets one INFO per vetoed corner.
+    A RIGHT corner or a bridged corner of Layer 3 is a candidate within tau_angle. Two measured chords disprove it
+    when they turn from a right angle by more than the drift over the shorter run: on a flat patch by the chord
+    directions, else by the corner's intrinsic angle. Such a corner is left out and named (RIGHT_CORNER_VETOED, one
+    INFO each); its lines stay without an axis unless another relation reaches them. _beside gives the parallels,
+    opposed the pairs of runs a declared form lays parallel. Only the support of the largest total length gets axes,
+    of equal ones that of the strongest line; its seed is AXIS_A and comes first. lengths: the lines that can justify
+    a support (surface_support); a line without a length can take an axis, but never gives one.
     """
-
-    members = {e.id: e for e in runs}
-    directions = {key: normalize(e.direction) for key, e in members.items() if key in chords}
-
-    def vetoed(a, b, corner):
-        if a not in directions or b not in directions:
-            return False
-        deviation = dot(directions[a], directions[b]) if members[a].patch_id in flat else cos(corner.interior_angle_sum)
-        reach = abs(deviation) * min(members[a].length, members[b].length)
-        if reach <= drift:
-            return False
-        diagnostics.append(f"{RIGHT_CORNER_VETOED}: {a} / {b}: the chords turn {reach} m from a right angle "
-                           f"over the shorter run, beyond the drift {drift} m -> left out of the bipartition")
-        return True
-
-    kept = tuple(c for c in corners if c.kind is not RunCornerKind.RIGHT or not vetoed(
-        c.first_directional_evidence_id, c.second_directional_evidence_id, c))
-    kept_bridged = tuple(c for c in bridged if not vetoed(
-        c.arriving_directional_evidence_id, c.leaving_directional_evidence_id, c))
-    return kept, kept_bridged
-
-
-def bipartition_families(runs, family_of, run_corner_relations, diagnostics, bridged_corners=(), length_by_line=None,
-                         *, chords=(), drift=0., direction_by_run=None, flat=(), patch_facts=None, peers=None):
-    """Translate the committed line partition into local solver labels.
-
-    The chord veto (veto_right_corners) runs first and names what it leaves out.
-    """
-    lengths = line_lengths(runs, family_of) if length_by_line is None else length_by_line
-    members = tuple(e for e in runs if e.id in family_of)
-    run_corner_relations, bridged_corners = veto_right_corners(
-        members, run_corner_relations, bridged_corners, chords, drift, flat, diagnostics)
-    groups = partition_lines(
-        runs, family_of, lengths, run_corner_relations, bridged_corners,
-        chords=chords, drift=drift, direction_by_run=direction_by_run, flat=flat, patch_facts=patch_facts, peers=peers,
-    )
-    roles = {0: "AXIS_A", 1: "AXIS_B", None: "OBLIQUE"}
+    members = {e.id: e for e in runs if e.id in line_of}
+    unit = {key: normalize(e.direction) for key, e in members.items() if key in chords}
+    right = [(c.first_directional_evidence_id, c.second_directional_evidence_id, c)
+             for c in corners if c.kind is RunCornerKind.RIGHT]
+    right.extend((c.arriving_directional_evidence_id, c.leaving_directional_evidence_id, c) for c in bridged)
+    pairs = [(a, b, 0) for a, b in (*opposed, *_beside(members, unit, drift, direction_by_run, flat, patch_facts))]
+    for a, b, corner in right:
+        if a not in members or b not in members:
+            continue
+        if a in unit and b in unit:
+            deviation = dot(unit[a], unit[b]) if members[a].patch_id in flat else cos(corner.interior_angle_sum)
+            reach = abs(deviation) * min(members[a].length, members[b].length)
+            if reach > drift:
+                diagnostics.append(f"{RIGHT_CORNER_VETOED}: {a} / {b}: the chords turn {reach} m from a right angle "
+                                   f"over the shorter run, beyond the drift {drift} m -> left out of the bipartition")
+                continue
+        pairs.append((a, b, 1))
+    if not lengths:
+        return {}
+    strength = _snap({line: lengths.get(line, 0.) for line in (*lengths, *line_of.values())})
+    supports = [(fsum(lengths.get(line, 0.) for line in lines), groups) for lines, groups in colour_lines(
+        strength, [(line_of[a], line_of[b], parity) for a, b, parity in pairs])]
+    heaviest = max(total for total, _ in supports)
+    groups = next(groups for total, groups in supports if relative_match(heaviest - total, heaviest))
     for line, group in groups.items():
         if group is None:
             diagnostics.append(f"axis bipartition conflict: {line} -> OBLIQUE")
+    roles = {0: "AXIS_A", 1: "AXIS_B", None: "OBLIQUE"}
     return {line: roles[group] for line, group in groups.items()}
+
+
+def _beside(members, unit, drift, direction_by_run, flat, patch_facts):
+    """Pairs of measured runs of one lattice direction (MeshLattice.direction_by_run) that the drift keeps parallel.
+
+    They tie stretches of an outline that no corner joins. A run goes with the first longer run it stays beside:
+    over its own length it leaves that direction by the drift at most, never through a chain of neighbours. Runs of
+    one length tier come in source order. Across a fold the pair is of two different loops, each along a common
+    tangent to all faces of the patch: such a direction is invariant under transport about each hinge, and a long
+    oblique return can share a direction with the true generators.
+    """
+    tier = _snap({key: members[key].length for key in unit})
+    classes = defaultdict(list)
+    for key in sorted(tier, key=tier.__getitem__, reverse=True):
+        classes[direction_by_run[key]].append(members[key])
+    for (patch, *_), group in classes.items():
+        if patch not in flat:
+            if len({e.loop_id for e in group}) < 2:
+                continue
+            normals = patch_facts[patch].face_normals
+            group = [e for e in group if normals and all(
+                structural_match(abs(dot(unit[e.id], n)), error) for n, error in normals)]
+        sets = []
+        for e in group:
+            for found in sets:
+                if length(cross(unit[found[0].id], unit[e.id])) * e.length <= drift:
+                    found.append(e)
+                    break
+            else:
+                sets.append([e])
+        for found in sets:
+            yield from ((a.id, b.id) for a, b in combinations(found, 2) if patch in flat or a.loop_id != b.loop_id)
 
 
 def orient_lines_by_corners(

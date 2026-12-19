@@ -264,10 +264,10 @@ def _island_skeleton(island, assembly, relations, geometry, lookups, forms=(), *
         errors = chord_errors(available, geometry)
         chords = {e.id for e in available if e.id in errors
                   and errors[e.id] <= max(tolerance, RESIDUAL_TOLERANCE)}
-        axis_by_line = frame_free.bipartition_families(
-            available, line_of, corners, diagnostics, bridged, length_by_line,
+        axis_by_line = frame_free.island_groups(
+            available, line_of, length_by_line, corners, bridged, diagnostics,
             chords=chords, drift=tolerance, direction_by_run=direction_by_run, flat=flat,
-            patch_facts=geometry.patch_facts, peers=[[line_of[run] for run in pair] for pair in opposed],
+            patch_facts=geometry.patch_facts, opposed=opposed,
         )
         roles = {
             e.id: "OBLIQUE" if e.id in fill_runs else axis_by_line.get(line_of.get(e.id), "OBLIQUE")
