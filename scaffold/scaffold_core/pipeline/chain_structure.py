@@ -44,19 +44,6 @@ class ChainStructure:
     transitions: tuple[Transition, ...] = ()
     boundary_spans: Mapping[PatchChainId, tuple[PatchChainSpan, ...]] = field(default_factory=dict)
 
-    @property
-    def span_roles(self):
-        """Interval-scoped roles. Never promote either tip to the complete occurrence."""
-        roles = {}
-        for path in self.spines:
-            if len(path.uses) < 2:
-                continue
-            for role in ("Spine", "Rib"):
-                for use, span in path.portions(role == "Rib"):
-                    if span:
-                        roles.setdefault(use.id, {})[span.key, role] = span
-        return roles
-
     def require_topology(self, context: PipelineContext) -> None:
         if self.topology is not context.topology_snapshot:
             raise ValueError("CHAIN_STRUCTURE_TOPOLOGY_MISMATCH")

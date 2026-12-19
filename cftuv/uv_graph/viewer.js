@@ -271,10 +271,10 @@
     const {structure_roles, structure_intervals, constraint_status, run_coverage, boundary_spans, ...details} = n.attrs;
     if (edge && structure_roles) {
       if (structure_roles.length || !structure_intervals) {
-        add(overview, 'p', '', 'Compound path · ' + (structure_roles.join(' + ') || 'No Spine or Rib'));
+        add(overview, 'p', '', 'Structure · ' + (structure_roles.join(' + ') || 'No Spine or Rib'));
       }
       for (const part of structure_intervals || []) {
-        const [a,b] = part.terminal_edges;
+        const [a,b] = [part.segments[0], part.segments[part.segments.length - 1]].map(i => details.source_edge_ids[i]);
         add(overview, 'p', '', part.role + ' · ' + (a === b ? a : a + ' → ' + b));
       }
       if (details.patch_traits?.length) add(overview, 'p', '', 'Patch · ' + details.patch_traits.map(readable).join(' · '));
