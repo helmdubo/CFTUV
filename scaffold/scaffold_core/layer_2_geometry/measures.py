@@ -9,14 +9,22 @@ Rules:
 
 from __future__ import annotations
 
-from itertools import product
-from math import acos, asin, atan2, frexp, fsum, hypot, isfinite, ldexp, pi, sin, sqrt
+from itertools import combinations, product
+from math import acos, asin, atan2, dist, frexp, fsum, hypot, isfinite, ldexp, pi, sin, sqrt
 
 Vector3 = tuple[float, float, float]
 
 
 EPSILON = 1.0e-9
 COLLINEAR_SINE = 1.0e-6
+# Modelling drift the solve absorbs: 1 mm per metre (plan Slice S) of the
+# island: of its rigid frame's extent, or without a frame of the larger of
+# its two axis spans (skeleton.py); larger residuals are contradictions.
+# The same budget bounds an angle defect at a stitch (islands.py, wall_belts.py):
+# a defect of d radians laid over a span L drifts by d * L (LAT-4: one name,
+# formerly also STITCH_DEFECT_TOLERANCE).
+# And it says which parts of a folded face are flat (single_fold).
+RESIDUAL_TOLERANCE_PER_SPAN = 1e-3
 
 
 def float32_half_widths(point: Vector3) -> Vector3:
@@ -371,3 +379,75 @@ def surface_turn_error(previous, following, fan, surface_turn) -> float | None:
         return None
     predicted = angle_between(previous.vector, following.vector) * sin(local_tilt)
     return abs(predicted - abs(surface_turn))
+
+
+def is_across_the_face(winding: float, span: float) -> bool:
+    """The plane of a corner is nearer to square to its face than to the face: it leans past 60 degrees.
+
+    span is the length of the corner normal, winding its part along the normal of the face."""
+    return abs(winding) < span - abs(winding)
+
+
+def keeps_lengths(vertices, positions, points, closure=0.):
+    """Every distance is kept within the assembly budget of the smallest local span."""
+    span = float('inf')
+    for a, b in combinations(vertices, 2):
+        expected = dist(positions[a], positions[b])
+        error = abs(expected - dist(points[a], points[b]))
+        if not isfinite(error) or expected <= EPSILON:
+            return False
+        span = min(span, expected)
+        closure = max(closure, error)
+    return closure <= RESIDUAL_TOLERANCE_PER_SPAN * span
+
+
+def unfold_face(cycle, a, b, positions, points):
+    """Put a convex face to the left of its own directed edge a -> b.
+
+    The other face walks the edge in reverse. A second route to a vertex
+    must reproduce its existing station; never move it to fit the new face.
+    """
+    axis = normalize(subtract(positions[b], positions[a]))
+    along = normalize(subtract(points[b], points[a]))
+    across = (-along[1], along[0], 0.)
+    closure = 0.
+    for vertex in cycle:
+        delta = subtract(positions[vertex], positions[a])
+        step = add(scale(along, dot(axis, delta)), scale(across, length(cross(axis, delta))))
+        trial = add(points[a], step)
+        closure = max(closure, dist(points.setdefault(vertex, trial), trial))
+    # Keeping every corner on the same side of each edge excludes bow ties.
+    for start, end in zip(cycle, cycle[1:] + cycle[:1]):
+        direction = normalize(subtract(points[end], points[start]))
+        if any(cross(direction, subtract(points[v], points[start]))[2] <= EPSILON
+               for v in cycle if v not in (start, end)):
+            return False
+    return keeps_lengths(cycle, positions, points, closure)
+
+
+def single_fold(cycle, positions):
+    """The one diagonal that folds a face into two flat convex sides: the two sides and the points of the
+    unfolded face. None without one, or with several: a warped quad bends along either diagonal.
+
+    A corner that turns against the face lies on the fold: the same face with that corner folded over would
+    fit its lengths as well."""
+    if len(set(cycle)) != len(cycle):
+        return None
+    rim = [positions[v] for v in cycle]
+    corners = [cross(subtract(p, rim[i - 1]), subtract(rim[(i + 1) % len(rim)], p)) for i, p in enumerate(rim)]
+    normal = normalize(tuple(map(fsum, zip(*(cross(a, b) for a, b in zip(
+        (subtract(p, rim[0]) for p in rim), (subtract(p, rim[0]) for p in rim[1:])))))))
+    windings = [dot(corner, normal) for corner in corners]
+    reflex = {i for i, (w, corner) in enumerate(zip(windings, corners))
+              if w < 0. and not is_across_the_face(w, length(corner))}
+    found = None
+    for i, j in combinations(range(len(cycle)), 2):
+        a, b = cycle[i], cycle[j]
+        sides = cycle[i:j + 1], cycle[j:] + cycle[:i + 1]
+        points = {a: (0., 0., 0.), b: (dist(positions[a], positions[b]), 0., 0.)}
+        if (min(map(len, sides)) > 2 and reflex <= {i, j} and unfold_face(sides[0], b, a, positions, points)
+                and unfold_face(sides[1], a, b, positions, points)):
+            if found:
+                return None
+            found = sides, points
+    return found

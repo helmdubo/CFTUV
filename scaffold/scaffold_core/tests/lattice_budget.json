@@ -73,8 +73,8 @@
   "budget": {
     "lattice": {
       "tolerance_calls": 86,
-      "float_thresholds": 16,
-      "named_threshold_compares": 73,
+      "float_thresholds": 17,
+      "named_threshold_compares": 76,
       "raw_value_keys": 10,
       "round_calls": 1,
       "position_reads": 11
@@ -89,8 +89,8 @@
     },
     "solver": {
       "tolerance_calls": 20,
-      "float_thresholds": 33,
-      "named_threshold_compares": 74,
+      "float_thresholds": 32,
+      "named_threshold_compares": 71,
       "raw_value_keys": 32,
       "round_calls": 7,
       "position_reads": 22
@@ -125,7 +125,7 @@
       },
       "float_thresholds": {
         "layer_2_geometry/build.py": 2,
-        "layer_2_geometry/measures.py": 2,
+        "layer_2_geometry/measures.py": 3,
         "layer_3_relations/patch_chain_shape.py": 1,
         "layer_3_relations/relief_panels.py": 3,
         "layer_3_relations/roundoff.py": 7,
@@ -133,7 +133,7 @@
       },
       "named_threshold_compares": {
         "layer_2_geometry/build.py": 11,
-        "layer_2_geometry/measures.py": 16,
+        "layer_2_geometry/measures.py": 19,
         "layer_2_geometry/profile_translation.py": 4,
         "layer_3_relations/chain_plane.py": 1,
         "layer_3_relations/chain_refinement.py": 2,
@@ -225,7 +225,7 @@
         "layer_5_runtime/slit_fill.py": 3
       },
       "float_thresholds": {
-        "layer_5_runtime/axis_solve.py": 5,
+        "layer_5_runtime/axis_solve.py": 4,
         "layer_5_runtime/conformal.py": 9,
         "layer_5_runtime/frame_free.py": 1,
         "layer_5_runtime/islands.py": 2,
@@ -251,7 +251,7 @@
         "layer_5_runtime/slit_fill.py": 5,
         "layer_5_runtime/strip_development.py": 3,
         "layer_5_runtime/structural_rows.py": 3,
-        "layer_5_runtime/transition_frame.py": 5,
+        "layer_5_runtime/transition_frame.py": 2,
         "layer_5_runtime/uv_marks.py": 9,
         "layer_5_runtime/uv_quality.py": 11,
         "layer_5_runtime/uv_transfer.py": 2

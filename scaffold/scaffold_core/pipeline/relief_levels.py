@@ -12,9 +12,8 @@ from dataclasses import dataclass, replace
 from math import fsum, sqrt
 from statistics import median
 
-from scaffold_core.layer_2_geometry.measures import dot
+from scaffold_core.layer_2_geometry.measures import RESIDUAL_TOLERANCE_PER_SPAN, dot
 from scaffold_core.layer_3_relations.relief_panels import LevelSite
-from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE_PER_SPAN
 
 
 @dataclass(frozen=True)

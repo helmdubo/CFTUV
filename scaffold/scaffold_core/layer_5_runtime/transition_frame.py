@@ -11,14 +11,12 @@ Rules:
 
 from collections import deque
 from dataclasses import dataclass
-from itertools import combinations
 from math import dist, fsum, isfinite
 
 from scaffold_core.layer_2_geometry.measures import (
-    EPSILON, add, cross, dot, length, normalize, scale, subtract,
+    EPSILON, add, cross, dot, keeps_lengths, length, normalize, scale, single_fold, subtract, unfold_face,
 )
 from scaffold_core.layer_4_features.model import WindowProfile
-from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE_PER_SPAN
 
 
 @dataclass(frozen=True)
@@ -44,19 +42,6 @@ def _stations(lines, positions):
             return None
         stations.append(stations[-1] + step)
     return stations
-
-
-def _metric_matches(vertices, positions, points, closure=0.):
-    """Every distance is kept within the assembly budget of the smallest local span."""
-    span = float('inf')
-    for a, b in combinations(vertices, 2):
-        expected = dist(positions[a], positions[b])
-        error = abs(expected - dist(points[a], points[b]))
-        if not isfinite(error) or expected <= EPSILON:
-            return False
-        span = min(span, expected)
-        closure = max(closure, error)
-    return closure <= RESIDUAL_TOLERANCE_PER_SPAN * span
 
 
 def _ladder_points(source, topology, transition):
@@ -92,7 +77,7 @@ def _ladder_points(source, topology, transition):
             step = 1 if cycle[(index + 1) % 4] == a[i + 1] else -1
             if (winding not in (None, step) or any(cycle[(index + k * step) % 4] != v
                                                    for k, v in enumerate(expected))
-                    or not _metric_matches(cycle, positions, points)):
+                    or not keeps_lengths(cycle, positions, points)):
                 return None
             winding = step
     if remaining or winding is None:
@@ -100,30 +85,6 @@ def _ladder_points(source, topology, transition):
     if winding < 0:
         points = {v: (u, -w, z) for v, (u, w, z) in points.items()}
     return points
-
-
-def _unfold_face(cycle, a, b, positions, points):
-    """Put a convex face to the left of its own directed edge a -> b.
-
-    The other face walks the edge in reverse. A second route to a vertex
-    must reproduce its existing station; never move it to fit the new face.
-    """
-    axis = normalize(subtract(positions[b], positions[a]))
-    along = normalize(subtract(points[b], points[a]))
-    across = (-along[1], along[0], 0.)
-    closure = 0.
-    for vertex in cycle:
-        delta = subtract(positions[vertex], positions[a])
-        step = add(scale(along, dot(axis, delta)), scale(across, length(cross(axis, delta))))
-        trial = add(points[a], step)
-        closure = max(closure, dist(points.setdefault(vertex, trial), trial))
-    # Keeping every corner on the same side of each edge excludes bow ties.
-    for start, end in zip(cycle, cycle[1:] + cycle[:1]):
-        direction = normalize(subtract(points[end], points[start]))
-        if any(cross(direction, subtract(points[v], points[start]))[2] <= EPSILON
-               for v in cycle if v not in (start, end)):
-            return False
-    return _metric_matches(cycle, positions, points, closure)
 
 
 def _window_points(source, topology, transition):
@@ -184,7 +145,7 @@ def _window_points(source, topology, transition):
             continue
         seen.add(face)
         cycle = source.faces[face].vertex_ids
-        if not _unfold_face(cycle, a, b, positions, points):
+        if not unfold_face(cycle, a, b, positions, points):
             return None
         for start, end in zip(cycle, cycle[1:] + cycle[:1]):
             if (end, start) in owner and owner[end, start] not in seen:
@@ -197,21 +158,12 @@ def _window_points(source, topology, transition):
 def develop_fold(cycles, positions, neighbours):
     """One face folded along a line: its two sides unfold about the diagonal that is the fold.
 
-    The fold must be the only one. A warped quad bends along either diagonal, so it names no line and has no frame.
+    Layer 2 finds the fold, the only one (single_fold): without it the face has no frame.
     Every side can carry the frame on to its neighbour: both measure the same edges.
     """
     cycle, *others = cycles
-    if others or len(set(cycle)) != len(cycle):
-        return None
-    found = []
-    for i, j in combinations(range(len(cycle)), 2):
-        a, b = cycle[i], cycle[j]
-        sides = cycle[i:j + 1], cycle[j:] + cycle[:i + 1]
-        points = {a: (0., 0., 0.), b: (dist(positions[a], positions[b]), 0., 0.)}
-        if (min(map(len, sides)) > 2 and _unfold_face(sides[0], b, a, positions, points)
-                and _unfold_face(sides[1], a, b, positions, points)):
-            found.append(points)
-    return Development(found[0], neighbours) if len(found) == 1 else None
+    fold = None if others else single_fold(cycle, positions)
+    return fold and Development(fold[1], neighbours)
 
 
 def develop_transition(source, topology, transition):
