@@ -1900,6 +1900,8 @@ def test_join_stitched_lines_joins_runs_over_the_same_segments_with_the_parity_o
     assert diagnostics == [] and line_of["q"] == "L2" and signs["q"] == 1.0  # inputs untouched
     # The joined line lays the stitched Chain once, not both sides together.
     assert lengths["L1"] == 2.0 and "L2" not in lengths and lengths["L3"] == 1.0
+    # Equal parts: the line of the first run stays, whatever it is called.
+    assert join_stitched_lines(runs, dict(line_of, p="Z"), signs, ("c",), [])[0]["q"] == "Z"
     # A joined line keeps the id and orientation of its longest part: with a run more on q's
     # line, L2 stays and p flips.
     longer = (*runs, run("t", "use_t", (0,), 1, chain="other"))
