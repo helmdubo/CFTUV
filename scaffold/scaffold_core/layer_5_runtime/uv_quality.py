@@ -15,7 +15,7 @@ from struct import Struct
 from math import frexp, fsum, hypot, isfinite, sqrt, ulp
 from typing import Iterable
 
-from scaffold_core.layer_2_geometry.measures import cross, dot, length, subtract
+from scaffold_core.layer_2_geometry.measures import cross, dot, float32_half_widths, length, subtract
 from scaffold_core.layer_5_runtime.axis_solve import merge_sites
 from scaffold_core.layer_5_runtime.islands import _triangles_overlap
 
@@ -356,6 +356,7 @@ class IslandQuality:
     worst_face: _Id | None = field(repr=False, compare=False, default=None)
     stretch_report: StretchReport | None = field(repr=False, compare=False, default=None)
     cell_stretch: tuple[float, ...] = field(repr=False, compare=False, default=())
+    unresolved: int = 0  # of the collapsed: too thin for float32 to keep their height
 
     @property
     def exceeds_guide_budget(self) -> bool:
@@ -402,7 +403,8 @@ def measure_uv_quality(triangles: Iterable[_Triangle | _LoopTriangle], *, track_
 
 def _measure(rows, track_pairs) -> IslandQuality:
     source_degenerate = flipped = collapsed = 0
-    invalid = set()
+    kept = source = 0.
+    thin, invalid = [], set()
     stretches, boxes = [], []
     peak, worst = 0., None
     samples, location = [], None
@@ -424,8 +426,11 @@ def _measure(rows, track_pairs) -> IslandQuality:
         edges = hypot(a, b), hypot(c, d), hypot(a - c, b - d)
         if abs(signed) <= _RELATIVE_EPS * max(edges) ** 2:
             collapsed += 1
+            thin.append((xyz, uv))
             invalid.add(face)
             continue
+        kept += abs(signed)
+        source += area
         if signed < 0:
             flipped += 1
             invalid.add(face)
@@ -459,7 +464,29 @@ def _measure(rows, track_pairs) -> IslandQuality:
         len(rows), source_degenerate, flipped, collapsed, overlaps, frozenset(invalid),
         _p95(stretches), peak, tuple(stretches), frozenset(pairs), worst,
         _stretch_report(samples, _p95(stretches), location) if samples else None, cells,
+        sum(_below_storage(xyz, uv, sqrt(kept / source)) for xyz, uv in thin) if source else 0,
     )
+
+
+def _below_storage(xyz, uv, density):
+    """Could float32 alone have flattened this triangle of a chart of this density?
+
+    A chart without one sound triangle has no density to ask with. A triangle whose longest edge is gone too is
+    no thin triangle but a lost one.
+    """
+    k = max(range(3), key=lambda i: length(subtract(xyz[i - 2], xyz[i - 1])))
+    a, b, tip = xyz[k - 2], xyz[k - 1], xyz[k]
+    edge, area = subtract(b, a), source_area(xyz)
+    (u, v), (x, y) = uv[k - 2], uv[k - 1]
+    run = hypot(x - u, y - v)
+    if not run:
+        return False
+    steps = [max(storage_step(p[i]) for p in uv) for i in (0, 1)]
+    if area / length(edge) * density <= (abs(y - v) * steps[0] + abs(x - u) * steps[1]) / run:
+        return True
+    normal = cross(edge, cross(subtract(tip, a), edge))
+    radius = [dot(tuple(map(abs, normal)), float32_half_widths(p)) for p in (a, b, tip)]
+    return area * length(normal) <= (radius[2] + max(radius[:2])) * length(edge)
 
 
 def _overlapping_faces(boxes):
