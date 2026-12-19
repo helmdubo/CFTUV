@@ -110,6 +110,6 @@ def test_recheck_rounding_sensitive_tips_after_the_definite_inversion():
     assert {fill._uncertain_tip(xyz, tris[k]) for k in fill._flips(uv, tris)} == {None, 4}
     for keep in (True, False):
         assert fill._restore_orientation(xyz, tris, uv, keep_middle=keep) is None
-    out, after = fill._best_orientation(xyz, tris, uv, before)
+    out, after = fill._best_orientation(xyz, tris, uv, before, [1.] * len(tris))
     assert fill._score(xyz, tris, out) == after
     assert after.valid and after.stretch_max < before.stretch_max
