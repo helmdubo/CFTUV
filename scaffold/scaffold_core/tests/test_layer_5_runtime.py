@@ -533,6 +533,18 @@ def test_one_askew_run_does_not_turn_the_axes_of_the_island(cross) -> None:
     assert signs == {"askew": 1., "level": 1., "far": -1., "up": 1.}
 
 
+def test_the_seed_run_keeps_the_axis_while_most_of_the_island_keeps_to_it() -> None:
+    # The middle run is within tau of both others, the seed run only of the middle one: 10 + 10 m of 25 are enough.
+    from scaffold_core.layer_5_runtime.skeleton import _measure_supports
+
+    direction_of = {"seed": (1., 0., 0.), "middle": (1., .8e-4, 0.), "other": (1., 1.6e-4, 0.)}
+    runs = tuple(SimpleNamespace(id=key, length=length) for key, length in (("seed", 10.), ("middle", 10.), ("other", 5.)))
+    _, (axis, _) = _measure_supports(
+        runs, dict.fromkeys(direction_of, "AXIS_A"), {key: key for key in direction_of}, direction_of, (0., 0., 1.), [],
+        seed="seed")
+    assert axis == (1., 0., 0.)
+
+
 def test_a_run_that_leaves_its_axis_by_more_than_drift_is_a_jog_of_its_line() -> None:
     # buildings walls.004/f14: a 1.8 m cross run 1.6 degrees off its axis moves
     # its column by 5 cm, more than the island's drift (1 mm per metre); snapped,

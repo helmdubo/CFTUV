@@ -92,6 +92,8 @@ skeleton.py  - selection-wide solve:
   (the spike's chain-endpoint bug is contract-forbidden);
   axes = island-local AXIS_A/AXIS_B projected from the island lines in the
   island's unfolded frame (stitch-tree parallel transport);
+  their direction is that of a run more than half of the axis length keeps
+  to within tau, the seed line first, the longest first (slice AX-4);
   dense least squares per axis and per connected group of equations
   (axis_solve.py, plan Slice Z); in a rigid frame every group is
   anchored to the frame by the mean of its nodes' frame coordinate,
