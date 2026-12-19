@@ -525,16 +525,30 @@ def _unfolded_frame(island, assembly, geometry, lookups) -> _IslandFrame | None:
 
 
 def _measure_supports(runs, roles, line_of, direction_of, normal, diagnostics, drift=None, *, seed=None):
-    """Sign the structural groups. A metric can veto a constraint, never elect a direction."""
-    members = defaultdict(list)
+    """Sign the structural groups. A metric can veto a constraint, never elect a direction.
+
+    The axis is the direction of the seed line's longest run, unless it speaks for itself alone: the first run, the
+    seed line first and the longest first, that more than half of the length keeps to within tau. One askew side would
+    turn every level run of the quilt off its axis. Without such a run the first one stands.
+    """
+    members, along = defaultdict(list), {}
     for e in runs:
         if roles[e.id] != "OBLIQUE":
             members[line_of[e.id]].append(e)
-    reference = max((e for e in runs if roles[e.id] == "AXIS_A"),
-                    key=lambda e: (line_of[e.id] == seed, e.length), default=None)  # a tie: the first in source order
-    if reference is None:
+            along[e.id] = normalize(direction_of[e.id])
+            if roles[e.id] == "AXIS_B":
+                along[e.id] = cross(along[e.id], normal)
+    claimed = sorted((e for e in runs if roles[e.id] == "AXIS_A"),
+                     key=lambda e: (line_of[e.id] == seed, e.length), reverse=True)  # a tie: the first in source order
+    if not claimed:
         return {}, None
-    axis_a = normalize(direction_of[reference.id])
+    half = fsum(e.length for e in runs if e.id in along) / 2
+
+    def kept(e):
+        across = cross(normal, along[e.id])
+        return fsum(o.length for o in runs if o.id in along and relative_match(abs(dot(along[o.id], across)), 1.))
+
+    axis_a = along[next((e for e in claimed if kept(e) > half), claimed[0]).id]
     axis_b = normalize(cross(normal, axis_a))
     signs = {}
     for group in members.values():

@@ -15,15 +15,12 @@ Current phase: G5a - Skeleton Runtime, plus G4a (Layer 4 v0, strip feature,
   and the bevel kinds BEVEL_STRIP / BEVEL_JUNCTION) and the user-filter
   stage scaffold_core/user_filters/ (pass 3, plan Slice AH)
 Architecture: immutable B-rep-inspired interpretation pipeline
-G0 contract: v1.21 (G0.md remains read-only for agents)
-Branch: claude/scaffold-g5a-research-8a1f57; main has everything up to
-  PR #45 (Slice AL: commit d3d766f, the slice, with its docs and G0
-  v1.20; merge commit 321fedf).
-  Slice AM (the axis solve takes signs as given; in a quilt a line the
-  mark made keeps its length unless it contradicts, the shorter yields;
-  G0 v1.21; commit 8868656) is PR #46, merged by the agent
-  after tests, Tier 3 and two rounds of the independent reviewer.
-Tests: 1070 passed, 4 skipped, 1 xfailed (python -m pytest from the root).
+G0 contract: v1.46 (its changelog says what each slice changed)
+Branch: claude/scaffold-ax4-1, the top of one stack of PRs: the reduction
+  slices CUT-0 ... CUT-8k, then AX-2 ... AX-4 (one colouring of lines, a run
+  keeps its lean, the direction of a quilt). main stands before the stack
+  until the user merges it.
+Tests: 2781 passed, 1 skipped (python -m pytest from scaffold/).
 ```
 
 Scaffold Core currently contains Layers 0-4, the user-filter stage, the G5a
@@ -90,6 +87,9 @@ Do not manually create separate Worker/Reviewer chats by default.
 ---
 
 ## Current G3/G5a status
+
+This list is of Slice AM. CUT-4 removed AlignmentClass, PatchAxes and the
+direction families since; AGENTS.md and G0 hold what stands now.
 
 Implemented:
 
