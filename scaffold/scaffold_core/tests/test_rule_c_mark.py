@@ -298,7 +298,6 @@ KNOWN_ERROR_DECISIONS = {
     ("layer_4_features/transitions.py", "_boundary_roles"): (1, "CERTIFICATE", "the sign of a winding, +-2 pi"),
     ("layer_5_runtime/islands.py", "_same_corner_support"): (3, "LAT-7", "roundoff_match joins corner supports"),
     ("layer_5_runtime/islands.py", "_station_proof"): (1, "LAT-6", "a normal error gates a stitch proof"),
-    ("layer_5_runtime/islands.py", "_overlaps"): (1, "LAT-6", "a contact error widens the overlap limit"),
     ("layer_5_runtime/quilt_fill.py", "_uncertain_tip"): (1, "CERTIFICATE", "the sign of a tip triangle"),
     ("layer_5_runtime/relief_fill.py", "_free_tips"): (2, "LAT-10", "a storage step decides a free tip"),
     ("layer_5_runtime/skeleton.py", "_island_skeleton"): (2, "LAT-7", "run errors decide straight solver lines"),

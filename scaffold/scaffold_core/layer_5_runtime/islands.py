@@ -68,7 +68,6 @@ STITCH_FRAME_BARRIER = "frame cannot cross between rigid parts"
 STITCH_TRANSITION_INVALID = "transition failed metric or winding proof"
 STITCH_DEFECT_REASON = "angle defect exceeds stitch limit"
 STITCH_PAIRED_LINE_REASON = "paired surface lines agree within angle uncertainty and station budget"
-OVERLAP_TOLERANCE = 1e-6  # relative to the smaller of the two interacting triangles
 
 
 class StitchOutcome(str, Enum):
@@ -119,7 +118,6 @@ class StitchDecision:
     measured_defects: tuple[tuple[str, float], ...]
     overlap_checked: bool = False
     overlap_patch_ids: tuple[str, ...] = ()
-    contact_roundoff: float = 0.
     blocked_by: tuple[str, ...] = ()
     closure: FrameClosure | None = None
     # Local evidence survives an explicit directive. It does not imply a cut.
@@ -323,7 +321,6 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
         first_root, second_root = find(first), find(second)
         a, b = placements[first_root], placements[second_root]
         flexible_join = directive is not None and (a is None or b is None)
-        roundoff = []
         blocked_by = ()
         if first == second:
             outcome, reason = StitchOutcome.SELF_SEAM, "SEAM_SELF always splits"
@@ -345,7 +342,7 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
             outcome, reason = StitchOutcome.CYCLE, STITCH_NON_TREE_REASON
         else:
             placement, reason, checked, overlap = _join_placements(
-                a, b, adjacency, rigidity, context, roundoff,
+                a, b, adjacency, rigidity, context,
             )
             if reason:
                 outcome = StitchOutcome.OVERLAP if overlap else StitchOutcome.FRAME_BARRIER
@@ -365,7 +362,7 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
             gate_accepted=passed, gate_reason=gate_reason, gate_vertex_ids=tested,
             gate_bypassed=flexible_join or outcome in (StitchOutcome.SELF_SEAM, StitchOutcome.LADDER, StitchOutcome.SPLIT),
             measured_defects=defects, overlap_checked=checked, overlap_patch_ids=overlap,
-            contact_roundoff=max(roundoff, default=0.), blocked_by=blocked_by,
+            blocked_by=blocked_by,
             corner_support=supports.get(chain_id, ()),
             priority_tie=chain_id in ties,
         ))
@@ -979,7 +976,7 @@ def _initial_placements(context, rigidity: SeamRigidity, transitions):
             points = [(chart.points if chart else position)[v] for v in vertices]
             for i0, i1, i2 in _ear_clip([(dot(point, u), dot(point, v)) for point in points]):
                 triangles.append((points[i0], points[i1], points[i2]))
-                sites.append(tuple((vertices[i], position[vertices[i]]) for i in (i0, i1, i2)))
+                sites.append((vertices[i0], vertices[i1], vertices[i2]))
         placements[key] = _Placement({key: identity()}, {key: (0.0, 0.0, 0.0)}, normal, triangles,
                                      [key] * len(triangles), sites, {key: chart} if chart else {})
         if window and chart and _overlaps(placements[key], triangles, internal=True):
@@ -1018,7 +1015,7 @@ def _seam_turn(a, b, first, second, chain, context, rigidity):
     return None
 
 
-def _join_placements(first_part, second_part, adjacency, rigidity, context, roundoff):
+def _join_placements(first_part, second_part, adjacency, rigidity, context):
     """Free patches carry no transform. Never discard a transform to force a JOIN."""
     if first_part is None or second_part is None:
         return first_part if second_part is None else second_part, "", False, ()
@@ -1055,16 +1052,16 @@ def _join_placements(first_part, second_part, adjacency, rigidity, context, roun
     ]
     if fixed:
         for i, (patch, sites) in enumerate(zip(second_part.triangle_patches, second_part.source_sites)):
-            if patch != second or not any(v in fixed for v, _ in sites):
+            if patch != second or not any(v in fixed for v in sites):
                 continue
             before = moved_triangles[i]
-            after = tuple(fixed.get(v, p) for (v, _), p in zip(sites, before))
+            after = tuple(fixed.get(v, p) for v, p in zip(sites, before))
             a, b = (dot(first_part.normal, cross(subtract(q, p), subtract(r, p))) for p, q, r in (before, after))
             if not a * b > 0.:
                 return None, "station projection reverses winding", False, ()
             moved_triangles[i] = after
     witness = []
-    if _overlaps(first_part, moved_triangles, witness=witness, sites=second_part.source_sites, bounds=roundoff):
+    if _overlaps(first_part, moved_triangles, witness=witness):
         a, b = witness
         pair = first_part.triangle_patches[a], second_part.triangle_patches[b]
         return None, "would overlap the island", True, pair
@@ -1082,21 +1079,7 @@ def _join_placements(first_part, second_part, adjacency, rigidity, context, roun
     return first_part, "", True, ()
 
 
-def _contact_error(a, b):
-    """Bound two vectors from one source station, in mesh units.
-
-    Each vector subtracts the station and one endpoint. Rigid placement
-    preserves the radius. Unrelated triangles have no shared support.
-    """
-    shared = set(a).intersection(b)
-    if not shared:
-        return 0.
-    pivot = min(float32_radius(xyz) for _, xyz in shared)
-    return sum(pivot + max(float32_radius(xyz) for _, xyz in tri) for tri in (a, b))
-
-
-def _overlaps(part: _Placement, moved_triangles, tolerance=None, witness=None, sites=None, bounds=None,
-              *, internal=False) -> bool:
+def _overlaps(part: _Placement, moved_triangles, tolerance=None, witness=None, *, internal=False) -> bool:
     u, v = _plane_basis(part.normal)
 
     def flat(triangle):
@@ -1144,16 +1127,10 @@ def _overlaps(part: _Placement, moved_triangles, tolerance=None, witness=None, s
                     seen.add(index)
                     first_triangle = placed[index][1]
                     limit = tolerance
-                    span = min(max(dist(t[i-1], t[i]) for i in range(3)) for t in (first_triangle, triangle))
-                    if limit is None:
-                        limit = OVERLAP_TOLERANCE * span
+                    if limit is None:  # the assembly budget on the smaller of the two triangles
+                        limit = RESIDUAL_TOLERANCE_PER_SPAN * min(
+                            max(dist(t[i-1], t[i]) for i in range(3)) for t in (first_triangle, triangle))
                     if _triangles_overlap(first_triangle, triangle, limit):
-                        if sites and bounds is not None:
-                            error = _contact_error(part.source_sites[placed[index][0]], sites[other])
-                            if (0 < error <= RESIDUAL_TOLERANCE_PER_SPAN * span
-                                    and not _triangles_overlap(first_triangle, triangle, limit + error)):
-                                bounds.append(error)
-                                continue
                         if witness is not None:
                             witness.extend((placed[index][0], other))
                         return True

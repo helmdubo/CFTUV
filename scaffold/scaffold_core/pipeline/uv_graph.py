@@ -321,7 +321,6 @@ def _seams(context, result, ids, incidence, rail_sections, spines, belts, add):
                          gate=dict(accepted=d.gate_accepted, reason=d.gate_reason,
                                    vertices=d.gate_vertex_ids, bypassed=d.gate_bypassed),
                          overlap_checked=d.overlap_checked, overlap_patches=d.overlap_patch_ids,
-                         contact_roundoff=d.contact_roundoff,
                          corner_support=d.corner_support, blocked_by=d.blocked_by, priority_tie=d.priority_tie,
                          closure=asdict(d.closure) if d.closure else None)
         if d and d.vertex_defects:
