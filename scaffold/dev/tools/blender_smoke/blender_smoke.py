@@ -206,7 +206,6 @@ def _structure_metrics(solve, roles: Counter) -> dict:
         "axis_runs": roles.get("AXIS_A", 0) + roles.get("AXIS_B", 0),
         "oblique_runs": roles.get("OBLIQUE", 0),
         "bipartition_conflicts": count("axis bipartition conflict"),
-        "lines_not_straight": count("island line not straight"),
         "patches_outside_frame": count("patch outside the rigid island frame"),
         "node_frame_mismatches": len(solve.node_frame_mismatches),
         # island lines without ends, unsigned, and those that run against the frame

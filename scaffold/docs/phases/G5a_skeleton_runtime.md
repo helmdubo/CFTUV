@@ -257,10 +257,10 @@ skeleton.py:
   seam side through the face fan of the run's end edge;
   framed runs take AXIS_A / AXIS_B and their orientation sign from the
   unfolded direction (AXIS_A = longest island line, AXIS_B = root normal x
-  AXIS_A, so islands are not mirrored); a line whose members disagree
-  degrades to OBLIQUE with a diagnostic; a run that leaves its axis by
-  more than the island's drift is a jog (plan Slice T): it alone goes
-  OBLIQUE and its line keeps its axis;
+  AXIS_A, so islands are not mirrored); a run that is not
+  parallel to its axis or leaves it by more than the island's drift is a jog
+  (plan Slice T, slice CUT-8b): it alone goes OBLIQUE and its line keeps its
+  axis;
   an island without a rigid frame bipartitions its lines into axes by the
   right corners of its patch surfaces (Layer 3 RunCornerRelation, plan
   Slice X), takes in-line run signs from its ordered

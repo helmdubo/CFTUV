@@ -304,7 +304,7 @@ def test_artist_walls_captures_keep_g5a_invariants() -> None:
         # runs; the frame's own degradations must stay silent here.
         assert all(skeleton.frame == "UNFOLDED" for skeleton in result.skeletons), name
         assert not any(
-            diagnostic.startswith(("island line not straight", "patch outside the rigid island frame"))
+            diagnostic.startswith("patch outside the rigid island frame")
             for diagnostic in result.diagnostics
         ), name
         assert sum(1 for vertex in result.vertices if vertex.pinned) >= min_pinned, name
@@ -830,7 +830,8 @@ def test_bent_hinge_between_tilted_patches_stays_cut_between_two_rigid_islands()
     assert result.node_frame_mismatches == ()
 
 
-def test_island_line_whose_members_disagree_degrades_to_oblique() -> None:
+def test_a_run_off_its_axis_leaves_alone_and_its_line_stays() -> None:
+    # bent_b turns 45 degrees away from its line: bent_a, which lies on the axis, keeps it.
     from scaffold_core.layer_5_runtime.skeleton import _measure_supports
 
     runs = (
@@ -851,10 +852,30 @@ def test_island_line_whose_members_disagree_degrades_to_oblique() -> None:
     claimed = {"seed": "AXIS_A", "rung": "AXIS_B", "bent_a": "AXIS_A", "bent_b": "AXIS_A"}
     signs, _ = _measure_supports(runs, claimed, line_of, direction_of, (0.0, 0.0, 1.0), diagnostics)
 
-    assert set(signs) == {"seed", "rung"}
-    assert diagnostics == ["island line not straight in the unfolded frame: line:bent -> OBLIQUE"]
-    assert signs["seed"] == 1.0  # AXIS_A follows the seed run itself
-    assert signs["rung"] == -1.0  # AXIS_B = normal x AXIS_A points along -y
+    # AXIS_A follows the seed run itself, AXIS_B = normal x AXIS_A points along -y
+    assert signs == {"seed": 1., "rung": -1., "bent_a": -1.}
+    assert diagnostics == ["island line jogs in the unfolded frame: bent_b -> OBLIQUE"]
+
+
+def test_a_short_steep_run_takes_no_more_off_the_axis_than_a_long_one() -> None:
+    # rounded_wall.003: f17, 6.6 cm long at 8.7 degrees, leaves its axis by 9.9 mm, less than the drift of
+    # 14.2 mm, and took 13 m of straight walls off the axis. f113, 50 cm at 6.5 degrees, took only itself.
+    from math import cos, radians, sin
+
+    from scaffold_core.layer_5_runtime.skeleton import _measure_supports
+
+    def left(*bends):
+        runs = [("before", 0., 7.), *(("bend", degrees, length) for degrees, length in bends), ("after", 0., 6.)]
+        direction_of = {key: (cos(radians(a)), sin(radians(a)), 0.) for key, a, _ in runs}
+        runs = tuple(SimpleNamespace(id=key, length=length) for key, _, length in runs)
+        signs, _ = _measure_supports(runs, dict.fromkeys(direction_of, "AXIS_A"), dict.fromkeys(direction_of, "line"),
+                                     direction_of, (0., 0., 1.), [], drift=0.0142)
+        return signs
+
+    # the two parts of the line go on running one way, whatever the length of the run that left it
+    for bend in ((8.7, .066), (6.5, .496), (30., .02), (30., 5.), (80., .01), (80., 5.)):
+        assert left(bend) == {"before": 1., "after": 1.}, bend
+    assert left((5., .066)) == {"before": 1., "bend": 1., "after": 1.}
 
 
 def test_island_cut_opens_the_rings_of_a_two_seam_tube() -> None:
