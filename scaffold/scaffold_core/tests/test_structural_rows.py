@@ -12,7 +12,9 @@ from types import SimpleNamespace
 import pytest
 
 from scaffold_core.layer_5_runtime import axis_solve
+from scaffold_core.layer_5_runtime.islands import build_islands
 from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
+from scaffold_core.layer_5_runtime.skeleton import build_island_skeletons
 from scaffold_core.layer_5_runtime.structural_rows import _polygon_issue, _sites, _validate_move
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.run_corner_sheets import _sheet, make_folded_sheet_source
@@ -68,6 +70,15 @@ def test_existing_run_aligns_both_stations_with_original_fractions_and_frame_gau
         assert x.equation_count == y.equation_count
         assert x.coordinate_by_node.keys() == y.coordinate_by_node.keys()
         assert sum(x.coordinate_by_node.values()) == pytest.approx(sum(y.coordinate_by_node.values()), abs=1e-10)
+
+
+def test_the_drift_of_a_row_is_measured_from_the_frame_where_there_is_one():
+    context, seen = _notch(stitched=True), []
+    build_island_skeletons(context, build_islands(context), row_solver=lambda s, *rest: seen.append((s, rest[2])) or s)
+    (skeleton, reference), = seen
+    assert skeleton.frame == "UNFOLDED"
+    solved = {a.axis: a.coordinate_by_node for a in (skeleton.axis_a, skeleton.axis_b)}
+    assert max(abs(reference[axis][n] - x) for axis, nodes in solved.items() for n, x in nodes.items()) > 1.e-4
 
 
 @pytest.mark.parametrize("options", [{"bend": 0.002}, {"seams": (("e", "f"), ("g", "h"))}, None])
