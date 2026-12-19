@@ -75,17 +75,13 @@ class LatticeClosure:
     the end segment of each run at the node replaced by the chord of its run. The run is unrolled face by face
     about the vertices it passes (Layer 2 segment_fan_normals): a turn of the run on the surface turns its
     chord, a fold of the surface under it and a kink out of a noisy or non-planar face do not. A run of one
-    segment is its own chord. residual: |angle - the target of the pair's class| (pi or the right angle),
-    times lever. lever: where the line goes on across the hinge between two whole surface
-    lines the shorter Chain over the longer (the drift on the shorter arm against the longer support), 1
-    elsewhere. exact: the
-    residual is within tau (rule C: structural_match); the error of the fans and the chords only marks it
+    segment is its own chord. residual: |angle - the target of the pair's class| (pi or the right angle).
+    exact: the residual is within tau (rule C: structural_match); the error of the fans and the chords only marks it
     (uncertain). No relation of the lattice reads it: the spine links do.
     """
 
     angle: float
     residual: float
-    lever: float
     exact: bool
     uncertain: bool = False
 
@@ -840,7 +836,7 @@ def _classified(kind, pair, node, readings, closure):
                and kinds[0] is not RunCornerKind.OTHER)
     return LatticeRelation(kind, *pair, angle, kinds[0], carries, hinge, node, None,
                            any(angle_uncertain(corner_residual(angle), error) for angle, _, error, _ in readings),
-                           closure(angle, kinds[0], error, ends, pair) if carries else None)
+                           closure(angle, kinds[0], error, ends) if carries else None)
 
 
 def _terminal_edge(e, role):
@@ -1035,22 +1031,11 @@ def _unrolled(segments, side, indices):
 
 
 def _closures(index: _Index):
-    """The closure of a carrying pair (LatticeClosure) from its angle, class and error, the run ends its
-    development turns at and, across a hinge, its two runs; None where a chord is not measured.
+    """The closure of a carrying pair (LatticeClosure) from its angle, class and error and the run ends its
+    development turns at; None where a chord is not measured."""
+    offsets = _chord_offsets(index)
 
-    The lever of a pair where the line goes on across a hinge between two whole surface lines (one
-    SURFACE_LINE span on their uses) is the shorter Chain over the longer: a short bevel and its wall make one
-    line there, and the drift on the shorter arm is bound against the longer support."""
-    offsets, chains, levers = _chord_offsets(index), index.geometry.chain_facts, {}
-    whole = {use for use, spans in index.relations.patch_chain_spans.items()
-             if len(spans) == 1 and spans[0].kind is PatchChainShapeKind.SURFACE_LINE}
-    for a, (b, hinge) in index.steps.items():
-        pair = index.runs[a], index.runs[b]
-        if hinge is not None and all(e.patch_chain_id in whole for e in pair):
-            shorter, longer = sorted(chains[e.parent_chain_id].length for e in pair)
-            levers[frozenset((a, b))] = shorter / longer
-
-    def closure(angle, kind, error, ends, across=()):
+    def closure(angle, kind, error, ends):
         for run, role in ends:
             measured = offsets(run)
             if measured is None:
@@ -1058,10 +1043,8 @@ def _closures(index: _Index):
             # A run that arrives at the node turns to its chord at its END, a run that leaves at its START.
             angle += measured[1] if role is PatchChainEndpointRole.END else -measured[0]
             error += measured[2]
-        lever = levers.get(frozenset(across), 1.) if kind is RunCornerKind.STRAIGHT else 1.
-        residual = development_residual(angle, kind) * lever
-        return LatticeClosure(angle, residual, lever, structural_match(residual, error * lever),
-                              uncertain_near(residual, error * lever))
+        residual = development_residual(angle, kind)
+        return LatticeClosure(angle, residual, structural_match(residual, error), uncertain_near(residual, error))
 
     return closure
 

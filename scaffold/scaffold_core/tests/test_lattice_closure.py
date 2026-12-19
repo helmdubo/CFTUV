@@ -3,7 +3,7 @@ Layer: tests
 
 Rules:
 - The closure of a lattice pair on the chords of its runs (G0 DD-56, LatticeClosure). The meshes are drawn on a
-  plane and folded along lines, so they unroll exactly: every expected angle, residual and lever is read from the
+  plane and folded along lines, so they unroll exactly: every expected angle and residual is read from the
   flat coordinates, never from a function of the lattice.
 - A fold of the surface under a run turns no chord; a turn of the run on the surface does, however the fold
   shows it in 3D (the negative controls).
@@ -100,7 +100,7 @@ def _assert_unrolled(sheet):
     assert found
     for vertex, r, expected in found:
         assert isclose(r.closure.angle, expected, abs_tol=1e-6 * TAU), (vertex, r.kind, r.closure.angle, expected)
-        assert isclose(r.closure.residual, abs(expected - _target(expected)) * r.closure.lever, abs_tol=1e-6 * TAU)
+        assert isclose(r.closure.residual, abs(expected - _target(expected)), abs_tol=1e-6 * TAU)
         assert r.closure.exact is (r.closure.residual <= TAU)
     return found
 
@@ -393,7 +393,7 @@ def test_a_pair_read_through_two_hinges_closes_at_its_smallest_development():
     assert all(abs(r.angle - pi / 2) > 1e-3 and r.closure.exact for r, _ in both)
 
 
-# =========================================================================== the lever
+# =========================================================================== a short side
 
 
 def _short_panel(rise):
@@ -408,12 +408,12 @@ def _short_panel(rise):
     return _Sheet(flat, faces, seams)
 
 
-def test_the_drift_of_a_short_side_is_bound_against_the_long_line_it_continues():
-    # Over 0.1 m the line rises 50 um: it turns by 5 tau there, and by 0.25 tau against the 2 m side it continues.
-    sheet = _short_panel(5e-5)
+@pytest.mark.parametrize("turns, status", [(.5, "CONTINUES"), (2., "TURN")])
+def test_the_drift_of_a_short_side_is_measured_on_the_side_itself(turns, status):
+    """0.1 m between two sides of 2 m: the short side turns by its own drift, whatever the length of its neighbours. The
+    line of the lattice goes on either way."""
+    sheet = _short_panel(.1 * turns * TAU)
     _assert_unrolled(sheet)
-    turn = atan2(5e-5, .1)
-    lever = dist((2., 1.), (2.1, 1.00005)) / 2.
     row = {f"{i}1" for i in range(4)}  # the line at y = 1, between the rows 0 and 1
 
     def ends(link):
@@ -423,27 +423,8 @@ def test_the_drift_of_a_short_side_is_bound_against_the_long_line_it_continues()
     links = [l for l in inspect_chain_structure(sheet.context).links if l.hinge and l.relation and ends(l) <= row]
     assert len(links) == 4
     for link in links:
-        assert link.status == "CONTINUES" and link.relation.angle_kind is STRAIGHT
-        assert isclose(link.relation.closure.lever, lever, rel_tol=1e-9)
-        assert isclose(link.relation.closure.residual, turn * lever, rel_tol=1e-6)
-    # The border side of a corner panel is part of a longer Chain, not one whole line: no support to lever it.
-    border = [r for v, r, _ in sheet.closed() if v == "10" and r.kind is Kind.ACROSS_HINGE and r.angle_kind is STRAIGHT]
-    assert border and all(r.closure.lever == 1. and not r.closure.exact for r in border)
-    # And no right pair is levered.
-    assert all(r.closure.lever == 1. for _, r, _ in sheet.closed() if r.angle_kind is RIGHT)
-
-
-def test_the_mark_of_a_levered_drift_weighs_its_error_by_the_same_lever():
-    # The levered drift is 1 % off tau: less than the error of its two corners, more than that error levered.
-    lever = .1 / 2.
-    sheet = _short_panel(.1 * .99 * TAU / lever)
-    pair = {"patch:seed:f00", "patch:seed:f10"}
-    error = sum(f.angle_error_radians for f in sheet.context.geometry_facts.local_face_fan_facts.values()
-                if f.source_vertex_id == "11" and f.patch_id in pair)
-    premise(2. * error * lever < .01 * TAU < error, "the drift is nearer tau than the error of its corners")
-    link, = [l for l in inspect_chain_structure(sheet.context).links if l.hinge and l.relation.angle_kind is STRAIGHT
-             and {l.before.patch_id, l.after.patch_id} == pair and l.relation.closure.lever < 1.]
-    assert link.status == "CONTINUES" and not link.relation.closure.uncertain
+        assert link.status == status and link.goes_on and link.relation.angle_kind is STRAIGHT
+        assert isclose(link.relation.closure.residual, turns * TAU, rel_tol=1e-6)
 
 
 # =========================================================================== the error marks
@@ -555,7 +536,7 @@ def test_the_reports_show_why_a_pair_closes_or_turns():
     sheet = _Sheet(*_bent_side(shift=6e-4))
     dump = inspect_pipeline_context(sheet.context, "full")["relations"]["line_lattice"]["node_relations"]
     closures = [r["closure"] for found in dump.values() for r in found if r["closure"]]
-    assert closures and all(c.keys() == {"angle", "residual_tau", "lever", "exact", "uncertain"} for c in closures)
+    assert closures and all(c.keys() == {"angle", "residual_tau", "exact", "uncertain"} for c in closures)
     assert any(isclose(c["residual_tau"], 3., rel_tol=1e-6) and not c["exact"] for c in closures)
     links = inspect_pipeline_context(sheet.context, "structure")["structure"]["links"]
     assert any(l["status"] == "TURN" and isclose(l["closure"]["residual_tau"], 3., rel_tol=1e-6) for l in links)

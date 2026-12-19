@@ -2,7 +2,7 @@
 Layer: pipeline
 
 Rules:
-- Trace the lines that go on over both ends of each exterior wall contact.
+- Walk the walls over the exterior contacts with a line that goes on over both ends.
 - Measure interior stations of paired wall cycles before constructing any quilt.
 - Verify the chosen opening and both wall paths on the assembled tree.
 """
@@ -14,11 +14,13 @@ from math import isclose, isfinite
 from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
 from scaffold_core.layer_2_geometry.measures import dot
+from scaffold_core.layer_3_relations.belts import Panels
+from scaffold_core.layer_3_relations.line_lattice import walks
 from scaffold_core.layer_3_relations.model import DihedralKind
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE_PER_SPAN
 from scaffold_core.layer_5_runtime.islands import seam_rigidity
-from scaffold_core.pipeline.bevel_belts import _projected_winding
 from scaffold_core.pipeline.context import PipelineContext
+from scaffold_core.pipeline.loop_outline import projected_winding
 from scaffold_core.pipeline.seam_plan import SeamProposal, proposal_scope
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.user_filters.model import PatchClass, SeamDirective, SeamDirectiveKind
@@ -34,47 +36,40 @@ class WallBelt:
     inner_rails: frozenset[str]
 
 
-def _cycles(context, vertical, winding, seams, structure):
-    top = context.topology_snapshot
-    links = defaultdict(list)
-    for link in structure.links:
-        if link.hinge and link.goes_on:
-            links[link.hinge].append(link)
+def _cycles(context, vertical, winding, structure):
+    """Closed belts of walls over upright hinges with a line of the lattice going on over both their ends."""
+    top, relations = context.topology_snapshot, context.relation_snapshot
+    panels = Panels(top, relations)
+    steps = panels.line_steps()
     # Only a single, complete surface line on *both* occurrences can
     # bridge a local angular defect. Chord straightness alone is insufficient.
-    lines = {use.id for loop in structure.loops for use, line in zip(loop.uses, loop.surface_lines) if line}
-    edges = defaultdict(dict)
-    for k, pair in links.items():
-        if len(pair) != 2 or k not in seams:
-            continue
-        a = seams[k]
-        u, v = top.patch_chains[a.first_patch_chain_id], top.patch_chains[a.second_patch_chain_id]
-        if (u.id not in lines or v.id not in lines or u.start_vertex_id == u.end_vertex_id
-                or not {u.patch_id, v.patch_id} <= vertical or u.orientation_sign == v.orientation_sign
-                or winding[u.loop_id] != "POSITIVE" or winding[v.loop_id] != "POSITIVE"
-                or {(x.before.loop_id, x.after.loop_id) for x in pair} != {(u.loop_id, v.loop_id), (v.loop_id, u.loop_id)}
-                or {x.before.end_vertex_id for x in pair} != {u.start_vertex_id, u.end_vertex_id}):
-            continue
-        up = context.filter_snapshot.axis_for(u.patch_id)
-        segments = context.geometry_facts.chain_facts[k].segments
-        if not any(all(sign * dot(up, s.direction) > 0 for s in segments) for sign in (1, -1)):
-            continue
-        edges[u.patch_id][k] = v.patch_id
-        edges[v.patch_id][k] = u.patch_id
+    lines = {use.id for loop in structure.loops for use, line in zip(loop.uses, loop.surface_lines) if line
+             and use.patch_id in vertical and winding[use.loop_id] == "POSITIVE"}
 
-    seen = set()
-    for start in edges:
-        if start in seen:
-            continue
-        members, stack = set(), [start]
-        while stack:
-            p = stack.pop()
-            if p not in members:
-                members.add(p)
-                stack.extend(edges[p].values())
-        seen.update(members)
-        if len(members) >= 3 and all(len(edges[p]) == 2 for p in members):
-            yield frozenset(members), frozenset(k for p in members for k in edges[p])
+    def upright(u):
+        v = panels.twin.get(u.id)
+        if v is None or not {u.id, v.id} <= lines or u.start_vertex_id == u.end_vertex_id or not all(
+                (panels.side(a, -1).id, panels.side(b, 1).id, u.chain_id) in steps for a, b in ((u, v), (v, u))):
+            return False
+        up = context.filter_snapshot.axis_for(u.patch_id)
+        rises = [dot(up, s.direction) for s in context.geometry_facts.chain_facts[u.chain_id].segments]
+        return all(x > 0 for x in rises) or all(x < 0 for x in rises)
+
+    doors = defaultdict(list)
+    for seam in relations.patch_adjacencies.values():
+        u = top.patch_chains[seam.first_patch_chain_id]
+        if upright(u):
+            for door in (u, panels.twin[u.id]):
+                doors[door.patch_id].append(door.id)
+    # A wall is left by the one of its two hinges it was not entered by, however many sides its rims have.
+    into = {a: b for pair in doors.values() if len(pair) == 2 for a, b in (pair, pair[::-1])}
+    following = {a: out for a in into if (out := into.get(panels.twin[a].id))}
+    found = set()
+    for ids, closed in walks(into, following):
+        belt = [top.patch_chains[u] for u in ids]
+        if closed and len(belt) > 2 and (rails := frozenset(u.chain_id for u in belt)) not in found:
+            found.add(rails)  # both directions around one belt cross the same hinges
+            yield frozenset(u.patch_id for u in belt), rails
 
 
 def _defects(context, seams):
@@ -125,7 +120,7 @@ def wall_proposals(context: PipelineContext, *, structure=None):
     noisy = {k for k, value in defects.items() if value > RESIDUAL_TOLERANCE_PER_SPAN}
     if not noisy:
         return
-    winding = {l.id: _projected_winding(context, l) for l in top.loops.values() if l.patch_id in vertical}
+    winding = {l.id: projected_winding(context, l) for l in top.loops.values() if l.patch_id in vertical}
     contacts = [(a.first_patch_id, a.second_patch_id) for a in bridges if a.chain_id in defects and a.chain_id not in noisy
                 if all(winding[top.patch_chains[u].loop_id] == "NEGATIVE"
                        for u in (a.first_patch_chain_id, a.second_patch_chain_id))]
@@ -135,7 +130,7 @@ def wall_proposals(context: PipelineContext, *, structure=None):
     outer, inner = [], []
     if structure is None:
         structure = inspect_chain_structure(context)
-    for ps, ks in _cycles(context, unique, winding, seams, structure):
+    for ps, ks in _cycles(context, unique, winding, structure):
         if not ks <= defects.keys() or ks & existing:
             continue
         kinds = {seams[k].dihedral_kind for k in ks}

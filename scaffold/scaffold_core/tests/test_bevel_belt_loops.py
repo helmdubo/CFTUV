@@ -3,21 +3,21 @@ Layer: tests
 
 Rules:
 - Bind all bevels on a closed cube through the real topology and relation passes.
-- Check belt centers against original patch loops, including incomplete markings.
+- Check the closed belts against the original patch loops, with and without the bevel roles.
 """
 
-from collections import Counter
 from dataclasses import replace
 from itertools import product
+from math import cos, pi, sin
 
 import pytest
 
-from scaffold_core.layer_1_topology.model import BoundaryLoopKind
-from scaffold_core.pipeline import bevel_belts
-from scaffold_core.pipeline.bevel_belts import inspect_bevel_belts
-from scaffold_core.pipeline.bevel_binding import bevel_transitions, bind_bevels
+from scaffold_core.layer_3_relations.belts import Panels
+from scaffold_core.pipeline.bevel_binding import bind_bevels
+from scaffold_core.pipeline.chain_structure import inspect_chain_structure
+from scaffold_core.pipeline.loop_outline import projected_winding
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
-from scaffold_core.tests.fixtures.planning import bevel_profiles
+from scaffold_core.tests.fixtures.capped_prism import make_capped_square_prism_all_seams_source
 from scaffold_core.tests.fixtures.strip_patches import _mesh
 
 
@@ -75,54 +75,24 @@ def _cube(omit=None, transform=None, hole=None):
     return context, binding
 
 
-def _center_face(topology, belt):
-    # The four original cube corners meeting the profiles must have exactly
-    # one fixed bit. This oracle does not use belt orientation or rail order.
-    names = [topology.patches[s.profile.junction_id].source_face_ids[0] for s in belt.steps]
-    corners = {int(name.removeprefix("node")) for name in names}
-    assert len(corners) == len(belt.steps)
-    (i, side), = [(i, v) for i in range(3) for v in (0, 1) if all((c >> i) & 1 == v for c in corners)]
-    return f"base{i}{side}"
+def _belts(context, binding):
+    return inspect_chain_structure(context, binding).belts
 
 
-def _check_center(topology, belt, expected):
-    center = belt.center
-    assert belt.center_status == "CONFIRMED"
-    assert center is topology.loops[center.id]
-    assert center.kind is BoundaryLoopKind.OUTER
-    assert belt.center_winding == "POSITIVE"
-    assert topology.patches[center.patch_id].source_face_ids == (expected,)
-    assert len(center.patch_chain_ids) == len(belt.steps) == 4
-
-
-def test_chamfered_cube_has_three_reciprocal_pairs_and_six_exact_original_loops():
+def test_chamfered_cube_has_three_closed_belts_of_supports_and_strips():
     context, binding = _cube()
     topology = context.topology_snapshot
     assert not context.diagnostics.has_blocking
-    assert len(topology.patches) == 26
-    assert (len(binding.strips), len(binding.junctions), len(binding.contacts)) == (12, 8, 24)
-    pairs = inspect_bevel_belts(context, bevel_transitions(context, binding))
-    assert len(pairs) == 3
-    centers, uses = [], []
-    for pair in pairs:
-        assert pair.status == "PAIRED" and len(pair.belts) == 2 and len(pair.supports) == 4
-        for belt in pair.belts:
-            assert belt.status == "CLOSED"
-            expected = _center_face(topology, belt)
-            _check_center(topology, belt, expected)
-            centers.append(expected)
-        for support in pair.supports:
-            assert support.loop.kind is BoundaryLoopKind.OUTER
-            assert support.winding == "POSITIVE"
-            a, b = support.first, support.second
-            assert a.entry.outgoing.use is a.exit.incoming.use
-            assert b.entry.outgoing.use is b.exit.incoming.use
-            first, second = a.entry.outgoing.use, b.entry.outgoing.use
-            assert first.loop_id == second.loop_id
-            assert (first.position_in_loop - second.position_in_loop) % 4 == 2
-            uses.extend((first.id, second.id))
-    assert sorted(centers) == [f"base{i}{side}" for i in range(3) for side in (0, 1)]
-    assert len(set(uses)) == 24
+    assert (len(topology.patches), len(binding.strips), len(binding.junctions)) == (26, 12, 8)
+    belts = _belts(context, binding)
+    strips = {s.patch.id for s in binding.strips}
+    assert len(belts) == 3 and all(b.closed and len(b.rows) == 8 for b in belts)
+    for rows, _ in belts:
+        assert [r.first.patch_id in strips for r in rows] in ([True, False] * 4, [False, True] * 4)
+        for a, b in zip(rows, rows[1:] + rows[:1]):
+            assert a.end.chain_id == b.start.chain_id and a.end.orientation_sign == -b.start.orientation_sign
+            assert (a.first.position_in_loop - a.second.position_in_loop) % 4 == 2
+    assert len({u.id for rows, _ in belts for r in rows for u in r[:2]}) == 48
 
 
 @pytest.mark.parametrize("prefix", ("a", "z"))
@@ -130,73 +100,63 @@ def test_equal_size_hole_and_perimeter_do_not_swap_when_the_hole_is_renumbered(p
     context, binding = _cube(hole=prefix)
     top = context.topology_snapshot
     patch, = (p for p in top.patches.values() if "wall0" in p.source_face_ids)
-    pairs = inspect_bevel_belts(context, bevel_transitions(context, binding))
-    belt, = (b for p in pairs for b in p.belts if b.center.patch_id == patch.id)
-    assert belt.center_winding == "POSITIVE"
-    spans = [s for p in pairs for s in p.supports if s.loop.patch_id == patch.id]
-    assert len(spans) == 2 and all(s.loop is belt.center and s.winding == "POSITIVE" for s in spans)
-    inner, = (top.loops[i] for i in patch.loop_ids if i != belt.center.id)
-    assert bevel_belts._projected_winding(context, inner) == "NEGATIVE"
-
-
-def test_cancelling_normals_keep_the_confirmed_topological_center_without_claiming_a_winding():
-    context, binding = _cube()
-    facts = context.geometry_facts
-    patches = {k: replace(p, normal=(0., 0., 0.)) for k, p in facts.patch_facts.items()}
-    context = replace(context, geometry_facts=replace(facts, patch_facts=patches))
-    pairs = inspect_bevel_belts(context, bevel_transitions(context, binding))
-    assert len(pairs) == 3 and all(p.status == "PAIRED" for p in pairs)
-    assert all(b.center_status == "CONFIRMED" and b.center_winding == "UNRESOLVED"
-               for p in pairs for b in p.belts)
-
-
-@pytest.mark.parametrize("reason", ("NON_RECIPROCAL_RAILS", "SUPPORT_TURN_UNRESOLVED"))
-def test_equal_strip_sets_cannot_override_conflicting_evidence(monkeypatch, reason):
-    context, binding = _cube()
-    first, *others = bevel_profiles(context, binding)
-    port, peer = first.ports
-    changed = (replace(port, rail=replace(port.rail)) if reason == "NON_RECIPROCAL_RAILS"
-               else replace(port, inner_turns=None))
-    profiles = (replace(first, ports=(changed, peer)), *others)
-    monkeypatch.setattr(bevel_belts, "transition_profiles", lambda *_: profiles)
-    pairs = inspect_bevel_belts(context, bevel_transitions(context, binding))
-    assert Counter(p.status for p in pairs) == {"PAIRED": 2, reason: 1}
-    failure, = (p for p in pairs if p.status == reason)
-    assert len(failure.belts) == 2 and not failure.supports
-
-
-def test_one_profile_cycle_is_not_a_support_span(monkeypatch):
-    context, binding = _cube()
-    profile = bevel_profiles(context, binding)[0]
-    incoming, outgoing = sorted(profile.ports, key=lambda p: p.endpoint)
-    use = incoming.use
-    vertex, = context.topology_snapshot.vertices[use.start_vertex_id].source_vertex_ids
-    rail = replace(outgoing.rail, patch_id=use.patch_id, loop_id=use.loop_id)
-    returning = replace(outgoing, use=use, rail=rail, source_vertex_id=vertex)
-    profile = replace(profile, ports=(incoming, returning))
-    monkeypatch.setattr(bevel_belts, "transition_profiles", lambda *_: (profile,))
-    pair, = inspect_bevel_belts(context, bevel_transitions(context, binding))
-    belt, = pair.belts
-    assert belt.status == "CLOSED"
-    assert pair.status == "SINGLE_STRIP_LOOP" and not pair.supports
+    loops = {r.first.loop_id for b in _belts(context, binding) for r in b.rows if r.first.patch_id == patch.id}
+    outer, = loops
+    inner, = (top.loops[i] for i in patch.loop_ids if i != outer)
+    assert projected_winding(context, top.loops[outer]) == "POSITIVE"
+    assert projected_winding(context, inner) == "NEGATIVE"
 
 
 @pytest.mark.parametrize("i,side,other", product(range(3), (0, 1), (0, 1)))
-def test_omitting_a_strip_breaks_two_belts_and_invalidates_two_other_centers(i, side, other):
+def test_an_unconfirmed_strip_still_belongs_to_the_belt_its_rims_cross(i, side, other):
+    # The cube's rims go straight over every hinge: the panel is a panel of the belt with or without a bevel role.
     context, binding = _cube(omit=f"strip{i}{side}{other}")
-    topology = context.topology_snapshot
-    pairs = inspect_bevel_belts(context, bevel_transitions(context, binding))
-    assert Counter(p.status for p in pairs) == {"PAIRED": 2, "OPEN_PAIR": 1}
-    j, k = (i + 1) % 3, (i + 2) % 3
-    seen = set()
-    for pair in pairs:
-        for belt in pair.belts:
-            face = _center_face(topology, belt)
-            seen.add(face)
-            if face in (f"base{k}0", f"base{k}1"):
-                assert (belt.status, belt.center_status, belt.center) == ("OPEN", "NOT_CLOSED", None)
-            elif face in (f"base{i}{side}", f"base{j}{other}"):
-                assert (belt.status, belt.center_status, belt.center) == ("CLOSED", "MISSING_RAIL", None)
-            else:
-                _check_center(topology, belt, face)
-    assert len(seen) == 6
+    assert len(binding.strips) == 11 and len(_belts(context, binding)) == 3
+
+
+def test_a_belt_whose_rims_turn_at_the_bevel_needs_the_role_of_its_strips():
+    context, binding = _cube()
+    relations = context.relation_snapshot
+    lattice = replace(relations.line_lattice, node_relations={})
+    panels = Panels(context.topology_snapshot, replace(relations, line_lattice=lattice))
+    rails = {r.use.chain_id for s in binding.strips for r in s.rail_a + s.rail_b}
+    assert not panels.belts()
+    assert [(b.closed, len(b.rows)) for b in panels.belts(rails)] == [(True, 8)] * 3
+
+
+@pytest.mark.parametrize("places, rows", [(((0, 0),), [(False, 8)]), (((0, 1),), [(False, 8)]),
+                                          (((0, 0), (2, 1)), [(False, 2), (False, 6)])])
+def test_a_belt_stops_at_a_hinge_only_one_rim_crosses(places, rows):
+    context, _ = _cube()
+    relations = context.relation_snapshot
+    mesh = relations.line_lattice
+    panels = Panels(context.topology_snapshot, relations)
+    use_of = {e.id: e.patch_chain_id for e in relations.patch_chain_directional_evidence}
+    belt = panels.belts()[0]
+    drop = [{belt.rows[i][rim].id, belt.rows[i + 1][rim].id} for i, rim in places]
+    nodes = {k: tuple(r for r in found if {use_of[r.first_run_id], use_of[r.second_run_id]} not in drop)
+             for k, found in mesh.node_relations.items()}
+    assert sum(map(len, mesh.node_relations.values())) - sum(map(len, nodes.values())) == len(places)
+    cut = Panels(context.topology_snapshot, replace(relations, line_lattice=replace(mesh, node_relations=nodes))).belts()
+    assert sorted((b.closed, len(b.rows)) for b in cut) == [*rows, (True, 8), (True, 8)]
+
+
+def test_a_row_that_crosses_a_panel_twice_is_no_belt():
+    # Eight kites around two poles: one row passes every kite both ways. Six squares of a box: three rows of four.
+    points = {"N": (0., 0., 2.), "S": (0., 0., -2.)}
+    points |= {f"r{i}": (cos(i * pi / 4), sin(i * pi / 4), .3 * (-1) ** i) for i in range(8)}
+    faces = {f"k{i}": (("N", f"r{i}", f"r{(i + 1) % 8}", f"r{(i + 2) % 8}") if i % 2 == 0 else
+                       ("S", f"r{(i + 2) % 8}", f"r{(i + 1) % 8}", f"r{i}")) for i in range(8)}
+    kites = _mesh("kites", points, faces, {(a, b) for f in faces.values() for a, b in zip(f, f[1:] + f[:1])})
+    for source, count in ((kites, 0), (make_capped_square_prism_all_seams_source(), 3)):
+        context = run_pass_1_relations(run_pass_0(source))
+        panels = Panels(context.topology_snapshot, context.relation_snapshot)
+        assert len(panels.twin) == 4 * len(context.topology_snapshot.patches)
+        assert len(panels.belts(context.topology_snapshot.chains.keys())) == count
+
+
+def test_a_hinge_between_two_panels_wound_alike_has_no_other_side():
+    points = {"a": (0., 0., 0.), "b": (1., 0., 0.), "c": (2., 0., 0.), "d": (0., 1., 0.), "e": (1., 1., 0.), "f": (2., 1., 0.)}
+    for second, sides in ((("b", "c", "f", "e"), 2), (("e", "f", "c", "b"), 0)):
+        context = run_pass_1_relations(run_pass_0(_mesh("pair", points, {"p": ("a", "b", "e", "d"), "q": second}, [("b", "e")])))
+        assert len(Panels(context.topology_snapshot, context.relation_snapshot).twin) == sides

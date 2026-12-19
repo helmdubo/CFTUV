@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from scaffold_core.ids import ChainId, PatchId, SourceEdgeId
 from scaffold_core.layer_1_topology.model import BoundaryLoopKind
 from scaffold_core.layer_2_geometry.measures import cross, dot
+from scaffold_core.layer_3_relations.belts import Panels
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind
 from scaffold_core.layer_5_runtime.islands import QuiltTopology
 from scaffold_core.layer_5_runtime.pins import SolveResult
@@ -48,17 +49,11 @@ def _candidates(context, seams, rules):
     runs = {e.patch_chain_id: e for e in rel.patch_chain_directional_evidence
             if e.patch_chain_id in lines
             and set(e.source_edge_ids) == set(top.chains[e.parent_chain_id].source_edge_ids)}
-    twin = {}
-    for seam in seams.values():
-        a, b = top.patch_chains[seam.first_patch_chain_id], top.patch_chains[seam.second_patch_chain_id]
-        if (a.patch_id != b.patch_id and a.orientation_sign != b.orientation_sign
-                and all(top.patches[u.patch_id].loop_ids == (u.loop_id,)
-                        and top.loops[u.loop_id].kind is not BoundaryLoopKind.DEGRADED for u in (a, b))):
-            twin[a.id], twin[b.id] = b, a
-
-    def step(use, offset):
-        loop = top.loops[use.loop_id].patch_chain_ids
-        return top.patch_chains[loop[(use.position_in_loop + offset) % len(loop)]]
+    panels = Panels(top, rel)
+    whole = {u for p in top.patches.values() if len(p.loop_ids) == 1
+             and top.loops[p.loop_ids[0]].kind is not BoundaryLoopKind.DEGRADED
+             for u in top.loops[p.loop_ids[0]].patch_chain_ids}
+    twin = {u: other for u, other in panels.twin.items() if {u, other.id} <= whole}
 
     def direction(use):
         """The direction of a whole surface line inside its own patch."""
@@ -93,8 +88,8 @@ def _candidates(context, seams, rules):
                 return
             # Every step must share the same transverse end, even when its
             # profile turns and cannot be used as a directional support.
-            end = step(first, -1)
-            if twin.get(end.id) != step(second, 1) or end.chain_id in rules:
+            end = panels.side(first, -1)
+            if panels.over(second) is not first or end.chain_id in rules:
                 return
             row = left.chain_id, right.chain_id
             if all(classes.get(p) is PatchClass.HORIZONTAL for p in pair):
@@ -119,14 +114,14 @@ def _candidates(context, seams, rules):
             rows.append(row)
             transverse.append(end.chain_id)
             # The opposite side of each panel goes on as the next rail only when it is parallel to this one.
-            left, right = step(first, 2), step(second, 2)
+            left, right = panels.side(first, 2), panels.side(second, 2)
             if not (is_main(left) and is_main(right)):
                 return
 
     for uid in twin:
         use = top.patch_chains[uid]
         if classes.get(use.patch_id) is PatchClass.VERTICAL and use.chain_id not in rules:
-            band = trace(use, step(use, 1))
+            band = trace(use, panels.side(use, 1))
             if band:
                 yield band
 

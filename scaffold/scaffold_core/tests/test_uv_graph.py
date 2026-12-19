@@ -387,8 +387,6 @@ def test_inclined_belt_traces_only_the_final_directive_and_cut_on_both_quilts():
     sides = [n["attrs"] for n in inputs if n["kind"] == "pChain" and n["attrs"]["chain_id"] == trial.cut]
     assert len(sides) == 2
     assert len(directive["attrs"]["wall_pairs"]) == 2
-    heads = [nodes[n["attrs"]["members"][0]]["attrs"]["patch_chain_id"] for n in inputs if n["kind"] == "Spine"]
-    assert tuple(heads) == trial.spine_heads and len(heads) == 2
     assert directive["attrs"]["previous_cut"] == trial.previous_cut
     assert directive["attrs"]["members"] == sorted(trial.members)
     assert [nodes[r["id"]]["attrs"]["patch_chain_id"] for r in directive["refs"]
@@ -401,11 +399,7 @@ def test_inclined_belt_traces_only_the_final_directive_and_cut_on_both_quilts():
         build_uv_graph(plan, binding, run_skeleton_solve(plan), belt=trial)
     assert any(r["role"] == "STRIP_SIDE" for s in sides for r in s.get("bevel_roles", []))
     assert not any(n["kind"] == "Opening" for n in nodes.values())
-    assert Counter(r["role"] for r in cut["refs"]) == {"Section": 2, "Spine": 2}
-    for ref in cut["refs"]:
-        if ref["role"] == "Spine":
-            attrs = nodes[ref["id"]]["attrs"]
-            assert attrs["status"] == "CLOSED" and attrs["deviations"]
+    assert Counter(r["role"] for r in cut["refs"])["Section"] == 2
 
 
 def test_requested_join_can_be_blocked_by_the_frame_inside_one_quilt():

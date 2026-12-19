@@ -63,7 +63,6 @@ class SurfaceSpine:
     ribs: tuple[PatchChain, ...]
     plane: ChainPlane
     status: str
-    deviations: tuple[PatchChain, ...] = ()
     member_spans: tuple[PatchChainSpan | None, ...] = ()
     rib_spans: tuple[PatchChainSpan | None, ...] = ()
 
@@ -231,101 +230,3 @@ def surface_paths(context, loops: tuple[LoopSides, ...]):
                                    member_spans=parts if any(parts) else (),
                                    rib_spans=rib_parts if any(rib_parts) else ()))
     return links, tuple(spines)
-
-
-def whole_sections(context, spines):
-    """A longer path can contain a complete paired row between two partial ends."""
-    for spine in spines:
-        if not spine.member_spans:
-            yield spine
-            continue
-        # A local end can lead into the row, but can't replace an entire panel.
-        whole = tuple(u for u, part in spine.portions() if part is None)
-        if not whole or any(a.end_vertex_id != b.start_vertex_id for a, b in zip(whole, whole[1:])):
-            continue
-        loops = {u.loop_id for u in whole}
-        ribs = tuple(u for u, part in spine.portions(True) if part is None and u.loop_id in loops)
-        yield SurfaceSpine(whole, ribs, measure_chain_plane(context, whole),
-                           "OPEN" if len(whole) > 1 else "SINGLE")
-
-
-def opposite_spines(spines, loops):
-    """Pair complete paths through opposite sides in every traversed loop.
-
-    Both sides keep their own metric lengths. Closed walks can start at
-    different corners, but must agree on every step after rotation.
-    """
-    opposite = {a.id: b.id for loop in loops for x, y in loop.opposites for a, b in ((x, y), (y, x))}
-    stations = {u.id: (i, j) for i, spine in enumerate(spines) if not spine.member_spans
-                for j, u in enumerate(spine.uses)}
-    pairs = []
-    for i, path in enumerate(spines):
-        if path.member_spans:
-            continue
-        n = len(path.uses)
-        j, start = stations.get(opposite.get(path.uses[0].id), (-1, -1))
-        if j <= i or path.status != spines[j].status or len(spines[j].uses) != n:
-            continue
-        if path.status != "CLOSED" and start != n - 1:
-            continue
-        if all(opposite.get(u.id) == spines[j].uses[(start-k) % n].id for k, u in enumerate(path.uses)):
-            pairs.append((path, spines[j]))
-    return tuple(pairs)
-
-
-@dataclass(frozen=True)
-class SpineSection:
-    first: PatchChain
-    second: PatchChain
-    start: PatchChain
-    end: PatchChain
-
-
-def spine_sections(pairs, loops):
-    """Read complete opposite_spines in first-path order, independently of corner angles."""
-    sides = defaultdict(list)
-    for loop in loops:
-        for x, y in loop.opposites:
-            for a, b in ((x, y), (y, x)):
-                sides[a.id].append((b, loop.uses))
-    pairs = tuple(pairs)
-    claims = Counter(u.id for pair in pairs for s in pair for u in s.uses)
-    sections = []
-    for first, second in pairs:
-        if len(first.uses) <= 1 or len(first.uses) != len(second.uses):
-            continue
-        peers = {u.id for u in second.uses}
-        rows = []
-        for a in first.uses:
-            if len(sides[a.id]) != 1:
-                break
-            (b, uses), = sides[a.id]
-            if b.id not in peers or len(sides[b.id]) != 1 or claims[a.id] != 1 or claims[b.id] != 1:
-                break
-            i = a.position_in_loop
-            rows.append(SpineSection(a, b, uses[i - 1], uses[(i + 1) % 4]))
-        else:
-            sections.extend(rows)
-    return tuple(sections)
-
-
-def paired_sections(graph):
-    """Walk a complete row of distinct panels between two reciprocal spines."""
-    sections = {s.first.id: s for s in graph.spine_sections}
-    for first, second in graph.opposite_spines:
-        if first.status not in ("OPEN", "CLOSED") or second.status != first.status:
-            continue
-        if not all(u.id in sections for u in first.uses):
-            continue
-        rows = tuple(sections[u.id] for u in first.uses)
-        if len({r.first.patch_id for r in rows}) != len(rows):
-            continue
-        closed = first.status == "CLOSED"
-        rails = [r.start.chain_id for r in rows]
-        if not closed:
-            rails.append(rows[-1].end.chain_id)
-        if len(set(rails)) != len(rails):
-            continue
-        if all(a.end.chain_id == b.start.chain_id and a.end.orientation_sign == -b.start.orientation_sign
-               for a, b in zip(rows, rows[1:] + (rows[:1] if closed else ()))):
-            yield first, second, rows
