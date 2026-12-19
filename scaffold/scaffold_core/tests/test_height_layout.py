@@ -209,7 +209,7 @@ def test_free_panel_keeps_the_register_unless_a_guide_interrupts_the_family():
     assert not result.vertices and aligned(result) == 4
     assert all(s.reference_rows and not s.profile_rows for s in result.constraints)
     first, *rest = base.constraints
-    interrupted, _ = apply_profile_rails(plan, replace(base, constraints=(replace(first, frame="LADDER"), *rest)), profiles)
+    interrupted, _ = apply_profile_rails(plan, replace(base, constraints=(replace(first, frame="STRIP"), *rest)), profiles)
     assert aligned(interrupted) == 0
     assert not interrupted.constraints[0].reference_rows and not interrupted.constraints[0].profile_rows
 

@@ -54,7 +54,7 @@ Layer builder functions may type-reference `PipelineContext` when needed, but mu
 ## Phase directory boundaries
 
 During G5a, Layer 5 runtime exists and may consume Layers 0-4 read-only
-(Layer 4 only through FeatureConstraint) and the user-filter stage (only
+(Layer 4 only through DeclaredForm and its sheet) and the user-filter stage (only
 through SeamDirective). Layer 4 (`scaffold_core/layer_4_features/`, plan
 decision 14) and `scaffold_core/user_filters/` (plan Slice AH) are open. The
 following directories remain future/deferred:

@@ -4,17 +4,17 @@ Layer: 4 - Features
 Rules:
 - Build the FeatureSnapshot from Layers 1-3 read-only; never write Layer 3
   (G0 DD-25) and never import Layer 5.
-- One rule per feature kind, as plain functions: candidate rule, resolver,
-  constraint. A second feature kind is a second set of functions.
+- One rule per feature kind, as plain functions: candidate rule, resolver. A second feature kind is a second set of functions.
 - Every pattern match is a candidate (DD-15); the resolver accepts or
   suppresses with a reason, and suppressed instances are retained (DD-20).
 - Structure only: no world axes, no H/V, no surface-role vocabulary.
-- The bevel kinds and the ladder constraint live in bevels.py; this module
+- The bevel kinds live in bevels.py and the declared forms in form.py; this module
   holds the strip feature and assembles the FeatureSnapshot.
 """
 
 from __future__ import annotations
 
+from collections import defaultdict
 from itertools import pairwise
 from math import cos, pi
 
@@ -24,12 +24,11 @@ from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot
 from scaffold_core.layer_2_geometry.measures import length, scale, subtract
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind, RelationSnapshot, RunCornerKind
 from scaffold_core.layer_3_relations.roundoff import structural_match, uncertain_count, uncertain_near
-from scaffold_core.layer_4_features.bevels import bevel_instances, ladder_constraints
+from scaffold_core.layer_4_features.bevels import bevel_instances
+from scaffold_core.layer_4_features.form import declared_forms, declared_relations
 from scaffold_core.layer_4_features.transitions import frame_transitions
 from scaffold_core.layer_4_features.model import (
     FeatureCandidate,
-    FeatureConstraint,
-    FeatureConstraintKind,
     FeatureInstance,
     FeatureInstanceStatus,
     FeatureKind,
@@ -55,16 +54,12 @@ def build_feature_snapshot(
     source: SourceMeshSnapshot | None = None,
     bound_bevel_roles=(),
 ) -> FeatureSnapshot:
-    """Run every feature rule, then resolve and constrain its candidates.
+    """Run every feature rule, then resolve its candidates and declare the forms.
 
-    The bevel rule runs always: it emits records. With the option
-    straighten_bevel_strips each marked bevel strip with a usable reading
-    whose rails are not both straight on its surface emits a STRAIGHT_LADDER
-    constraint; a strip candidate on such a patch
-    then emits no STRAIGHT_STRIP and is suppressed as laid from its bevel
-    ladder. The bevel rule needs the Layer 0 source faces (marks and
-    incidence): without source (the default) bevels is empty. Pass 2 always
-    passes it.
+    The bevel rule runs always: it emits records. With the option straighten_strips the accepted strips and the
+    bevel strips by role or mark get a declared form, and sheet holds the relations with the forms read into them
+    (form.py). The bevel rule and the forms need the Layer 0 source faces: without source there are none of either.
+    Pass 2 always passes it.
     """
 
     bevels, bevel_diagnostics = bevel_instances(topology, relations, source, bound_bevel_roles)
@@ -72,46 +67,34 @@ def build_feature_snapshot(
                  and b.status is FeatureInstanceStatus.ACCEPTED}
     contact_marks = []
     candidates = strip_candidates(topology, geometry, relations, junctions, source=source, contact_marks=contact_marks)
-    straight_sides = {frozenset(side.patch_chain_ids) for c in candidates for side in c.sides
-                      if len(side.sections) > 1 and side.is_surface_line}
-    ladders, ladder_diagnostics = ladder_constraints(bevels, relations, geometry, options, straight_sides)
-    laid_by_ladder = {constraint.patch_id for constraint in ladders}
-    instances = tuple(
-        _laid_as_bevel_strip(instance) if instance.patch_id in laid_by_ladder else instance
-        for instance in (resolve_strip(candidate, options) for candidate in candidates)
-    )
-    candidate_by_id = {candidate.id: candidate for candidate in candidates}
-    constraints = tuple(
-        strip_constraint(instance, candidate_by_id[instance.candidate_id])
-        for instance in instances
-        if instance.status is FeatureInstanceStatus.ACCEPTED
-    ) + ladders
+    instances = tuple(resolve_strip(candidate, options) for candidate in candidates)
+    forms, sheet = (), None
+    if options.straighten_strips and source is not None:
+        strips = {c.patch_id: tuple(c.sides[i].patch_chain_ids for i in STRIP_OPPOSITE_PAIRS[strip_rail_pair(c)])
+                  for c, instance in zip(candidates, instances) if instance.status is FeatureInstanceStatus.ACCEPTED}
+        forms = declared_forms(topology, source, strips, bevels, _straight_sides(relations, candidates))
+        sheet = declared_relations(topology, geometry, relations, source, forms) if forms else None
     transitions, transfer_notes = frame_transitions(topology, geometry, relations, source, bevels)
     return FeatureSnapshot(
         options=options,
         candidates=candidates,
         instances=instances,
-        constraints=constraints,
+        forms=forms,
+        sheet=sheet,
         bevels=bevels,
-        diagnostics=bevel_diagnostics + ladder_diagnostics + transfer_notes
+        diagnostics=bevel_diagnostics + transfer_notes
         + uncertain_count("STRIP_STRAIGHT_CONTACT", contact_marks),
         transitions=transitions,
     )
 
 
-def _laid_as_bevel_strip(instance: FeatureInstance) -> FeatureInstance:
-    """A strip the strip rule would accept on a patch its bevel ladder lays: the ladder takes it."""
-
-    if instance.status is not FeatureInstanceStatus.ACCEPTED:
-        return instance
-    return FeatureInstance(
-        id=instance.id,
-        candidate_id=instance.candidate_id,
-        kind=instance.kind,
-        patch_id=instance.patch_id,
-        status=FeatureInstanceStatus.SUPPRESSED,
-        suppression_reason=FeatureSuppressionReason.LAID_AS_BEVEL_STRIP,
-    )
+def _straight_sides(relations, candidates) -> set[frozenset]:
+    """The sides that are one surface line: a use of one piece, or a split side with proved straight contacts."""
+    pieces = defaultdict(list)
+    for piece in relations.patch_chain_shape_relations:
+        pieces[piece.patch_chain_id].append(piece.kind)
+    return {frozenset((use,)) for use, kinds in pieces.items() if kinds == [PatchChainShapeKind.SURFACE_LINE]} | {
+        frozenset(side.patch_chain_ids) for c in candidates for side in c.sides if side.is_surface_line}
 
 
 # ---------------------------------------------------------------- STRIP rule
@@ -406,33 +389,4 @@ def resolve_strip(candidate: FeatureCandidate, options: FeatureOptions) -> Featu
         patch_id=candidate.patch_id,
         status=FeatureInstanceStatus.ACCEPTED if reason is None else FeatureInstanceStatus.SUPPRESSED,
         suppression_reason=reason,
-    )
-
-
-def strip_constraint(instance: FeatureInstance, candidate: FeatureCandidate) -> FeatureConstraint:
-    """Four loop sides, the mean length of each opposite pair, the rails and the free ends.
-
-    An end that is one surface line is laid straight; one that is not is
-    free: only its end points are laid, as the rails' ends.
-    """
-
-    sides = candidate.sides
-    rail_pair = strip_rail_pair(candidate)
-    return FeatureConstraint(
-        id=f"feature_constraint:straight_strip:{candidate.patch_id}",
-        kind=FeatureConstraintKind.STRAIGHT_STRIP,
-        instance_id=instance.id,
-        patch_id=candidate.patch_id,
-        patch_chain_ids=tuple(pc for side in sides for pc in side.patch_chain_ids),
-        side_patch_chain_ids=(tuple(side.patch_chain_ids for side in sides)
-                              if any(len(s.sections) > 1 for s in sides) else ()),
-        target_lengths=tuple(
-            (sides[first].length + sides[second].length) / 2.0 for first, second in STRIP_OPPOSITE_PAIRS
-        ),
-        rail_pair=rail_pair,
-        free_end_patch_chain_ids=tuple(
-            sides[index].patch_chain_id
-            for index in STRIP_OPPOSITE_PAIRS[1 - rail_pair]
-            if not sides[index].is_surface_line
-        ),
     )

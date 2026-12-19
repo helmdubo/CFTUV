@@ -29,7 +29,7 @@ Do not transfer these CFTUV concepts directly into SCAFFOLD:
 | `H_FRAME` / `V_FRAME` / `FREE` as core chain roles | Replaced by direction evidence and later runtime frame decisions |
 | `STRAIGHTEN` as analysis role | Replaced by late RuntimePlacementAuthority |
 | Shape class as final decision | Replaced by FeatureCandidate -> FeatureInstance resolution |
-| Stitching rules hidden inside solve code | Replaced by explicit FeatureConstraint records |
+| Stitching rules hidden inside solve code | Replaced by explicit DeclaredForm records |
 | Patch-first solve order | Replaced by chain-first frontier in G5 |
 | Runtime mutating analysis results | Forbidden by frozen lower-layer snapshots |
 | Direct CFTUV source copy | Replaced by bridge: behavior invariant -> SCAFFOLD artifact |
@@ -60,7 +60,7 @@ Use this destination map:
 | derived structural relation | G3 relation evidence |
 | shape possibility | G4 FeatureCandidate |
 | accepted shape interpretation | G4 FeatureInstance |
-| solve requirement | G4 FeatureConstraint |
+| solve requirement | G4 DeclaredForm |
 | placement behavior | G5 runtime artifact |
 | UV write-back | G5 `uv_transfer` boundary |
 | visual/manual validation | Blender inspection / report layer |
@@ -76,7 +76,7 @@ Transfer:
 ```text
 opposite rails + caps + stable station domain
   -> BandFeatureCandidate
-  -> FeatureConstraints
+  -> DeclaredForms
   -> BandSpineParametrization runtime artifact
 ```
 

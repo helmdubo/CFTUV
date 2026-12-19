@@ -19,7 +19,6 @@ from scaffold_core.pipeline.inspection import inspect_pipeline_context
 from scaffold_core.pipeline.chain_relations import patch_chain_roles
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.uv_graph import build_uv_graph, patch_chain_labels
-from scaffold_core.tests import test_layer_5_quilt_ladders as ladders
 from scaffold_core.tests.fixtures.closed_shared_loop import make_closed_shared_boundary_loop_source
 from scaffold_core.tests.fixtures.cylinder_tube import make_segmented_cylinder_tube_without_caps_with_one_seam_source
 from scaffold_core.tests.fixtures.planning import plan_belt_cut, plan_bevel_joins
@@ -488,17 +487,7 @@ def test_verified_closure_exposes_its_proof_and_original_requested_seam():
     assert any(a["changes"] and a["final"]["kind"] == "JOIN" for a in sewn)
 
 
-def test_only_confirmed_profile_ties_and_axis_rows_are_applied():
-    ctx, result, _ = ladders._synthetic(ladders.STRAIGHT_A, ladders.LIFTED_B, joins=("A",), splits=("B", "EB"))
-    nodes = _check(build_uv_graph(ctx, None, result), ctx, result)
-    assert any(n["attrs"].get("constraint_status") == [
-        dict(scope="FEATURE", kind="STRAIGHT_LADDER", status="REQUESTED"),
-        dict(scope="RUN", kind="SHARED_A", status="APPLIED"),
-    ] for n in nodes.values())
-    ties = [n for n in nodes.values() if "partner" in n["attrs"]]
-    assert Counter(n["state"] for n in ties) == {"APPLIED": 2, "REQUESTED": 2}
-    assert {tuple(n["attrs"]["key"]) for n in ties if n["state"] == "APPLIED"} == {
-        key for island in result.constraints for key in island.applied_ladder_keys}
+def test_only_confirmed_axis_rows_are_applied():
     ctx = _notch(stitched=True, skew=.0015)
     result = run_skeleton_solve(ctx, structural_rows=True)
     nodes = _check(build_uv_graph(ctx, None, result), ctx, result)

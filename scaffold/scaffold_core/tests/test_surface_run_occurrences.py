@@ -20,7 +20,7 @@ from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_
 from scaffold_core.pipeline.quilt_plan import solve_quilts
 from scaffold_core.tests.fixtures.planning import plan_quilts
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
-from scaffold_core.tests.test_layer_5_quilt_ladders import _rounded
+from scaffold_core.tests.test_layer_5_quilts import ROUNDED, UP, _context as _filtered
 from scaffold_core.user_filters.model import FilterOptions
 
 
@@ -93,7 +93,7 @@ def test_caps_and_cut_side_keep_separate_shape_and_own_tangents(n, caps_first, s
 
 @pytest.mark.parametrize("marked", (False, True))
 def test_segment_numbers_do_not_choose_a_walk_or_a_side(marked):
-    ctx = _rounded()[1] if marked else _solve(_tube(72, True, 5))[0]
+    ctx = _filtered(ROUNDED, UP) if marked else _solve(_tube(72, True, 5))[0]
     geometry = ctx.geometry_facts
     changed = replace(geometry, chain_facts={
         key: replace(f, segments=tuple(replace(s, segment_index=1000 - 3*s.segment_index) for s in f.segments))
@@ -165,7 +165,7 @@ def test_tangent_or_continuing_panel_cannot_turn_a_conical_rim_into_a_line(n, de
         faces.append((a[-1], "low", "high", b[-1]))
     edge = -1 if extension else 0
     ctx, result = _solve(_mesh("frustum", vertices, faces, ((a[edge], b[edge]),)))
-    assert not ctx.feature_snapshot.constraints
+    assert not ctx.feature_snapshot.forms
     sk, = result.skeletons
     curves = [e for e in ctx.relation_snapshot.patch_chain_directional_evidence
               if e.shape_kind is PatchChainShapeKind.SURFACE_CURVE]

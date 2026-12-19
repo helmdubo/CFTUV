@@ -12,7 +12,7 @@ from math import cos, pi, sin
 
 import pytest
 
-from scaffold_core.layer_4_features.model import FeatureConstraint, FeatureConstraintKind, FeatureOptions
+from scaffold_core.layer_4_features.model import FeatureOptions, Transition
 from scaffold_core.pipeline import passes
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.quilt_plan import solve_quilts
@@ -47,11 +47,10 @@ def test_complete_translation_is_a_conditional_constraint_per_support_pair():
     assert transitions is ctx.feature_snapshot.transitions
     assert len(transitions) == 2
     for t in transitions:
-        assert isinstance(t, FeatureConstraint) and t.kind is FeatureConstraintKind.FRAME_TRANSFER
+        assert isinstance(t, Transition)
         assert t.origin == 'GEOMETRY' and t.target_lengths[0] == 3.
         assert len(set(t.rail_a_supports + t.rail_b_supports)) == 2
         assert t.patch_chain_ids == t.reading.rail_a_patch_chain_ids + t.reading.rail_b_patch_chain_ids
-        assert t not in ctx.feature_snapshot.constraints
 
 
 def test_graph_projects_the_transferred_frames_of_the_frozen_plan():

@@ -16,10 +16,7 @@ from scaffold_core.layer_2_geometry.measures import dot, float32_radius
 from scaffold_core.layer_3_relations.line_lattice import chain_order
 from scaffold_core.layer_3_relations.build import is_normal_patch_adjacency
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
-from scaffold_core.layer_4_features.model import FeatureConstraintKind
 from scaffold_core.layer_5_runtime.islands import QuiltTopology, is_rigid_seam, seam_rigidity
-from scaffold_core.layer_5_runtime.pins import SolveResult
-from scaffold_core.layer_5_runtime.skeleton import FRAME_FREE
 from scaffold_core.pipeline.bevel_binding import (
     BevelBinding, BevelChainKind, bevel_transitions, exact_patches, patch_owners,
 )
@@ -28,7 +25,7 @@ from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.seam_plan import INCLINED_RULE, SeamProposal, proposal_scope
 from scaffold_core.user_filters.build import rail_preferences, rib_preference
 from scaffold_core.user_filters.model import (
-    RULE_BEVEL_WITH_ITS_SURFACES, RULE_PREFER_HORIZONTAL, PatchClass, SeamDirective, SeamDirectiveKind,
+    RULE_BEVEL_WITH_ITS_SURFACES, PatchClass, SeamDirective, SeamDirectiveKind,
 )
 
 _JOIN_RULE = "Join Bevels"
@@ -443,155 +440,3 @@ def belt_proposal(plan: PipelineContext, binding: BevelBinding, *, opening=None,
     patches = {p for d in filters.directives if d.chain_id in rails for p in (d.first_patch_id, d.second_patch_id)}
     scope = proposal_scope(plan.topology_snapshot, "BELT_CUT", patches | members, rails)
     return SeamProposal(scope, tuple(updated), belt)
-
-
-def _guide_sides(context, result, strip):
-    """Four directed sides of one simple owner loop, starting on a rail."""
-    topology, geometry = context.topology_snapshot, context.geometry_facts
-    owner = topology.patches[strip.patch_id]
-    uses = strip.patch_chain_ids
-    groups = strip.side_patch_chain_ids or tuple((u,) for u in uses)
-    if (strip.rail_pair not in (0, 1) or len(groups) != 4 or len(owner.loop_ids) != 1
-            or any(not g for g in groups) or tuple(u for g in groups for u in g) != uses):
-        raise ValueError("STRIP_GUIDE_LOOP")
-    loop = topology.loops[owner.loop_ids[0]].patch_chain_ids
-    if uses[0] not in loop or loop[loop.index(uses[0]):] + loop[:loop.index(uses[0])] != uses:
-        raise ValueError("STRIP_GUIDE_LOOP")
-    groups = groups[strip.rail_pair:] + groups[:strip.rail_pair]
-    sides, seen = [], set()
-    sites, side = set(), []
-    first = tail = None
-    for key in (u for g in groups for u in g):
-        use = topology.patch_chains[key]
-        chain = geometry.chain_facts[use.chain_id]
-        ids = chain.source_vertex_run
-        faces = geometry.patch_chain_facts[key].segment_side_face_ids
-        if (use.patch_id != owner.id or not chain.segments or len(faces) != len(chain.segments)
-                or len(ids) != len(faces) + 1 or None in faces):
-            raise ValueError("STRIP_GUIDE_SIDE")
-        steps = tuple(zip(faces, (s.source_edge_id for s in chain.segments)))
-        if topology.vertices[use.start_vertex_id].source_vertex_ids == (ids[-1],):
-            ids, steps = ids[::-1], steps[::-1]
-        if first is None:
-            first = ids[0]
-        if ((tail is not None and tail != ids[0]) or seen.intersection(ids[:-1])
-                or len(set(ids)) != len(ids)
-                or topology.vertices[use.start_vertex_id].source_vertex_ids != (ids[0],)
-                or topology.vertices[use.end_vertex_id].source_vertex_ids != (ids[-1],)):
-            raise ValueError("STRIP_GUIDE_LOOP")
-        seen.update(ids[:-1])
-        tail = ids[-1]
-        # Without a loop tessellation there is no proof that straightening
-        # three sites of the same polygon leaves its triangles nondegenerate.
-        sites.update(ids)
-        if any(len(sites.intersection(context.source_snapshot.faces[f].vertex_ids)) >= 3
-               for f in owner.source_face_ids):
-            raise ValueError("STRIP_GUIDE_FACE_COLLAPSE_RISK")
-        for (face, edge), a, b in zip(steps, ids, ids[1:]):
-            poly = context.source_snapshot.faces[face]
-            if (result.patch_by_source_face.get(face) != owner.id or edge not in poly.edge_ids
-                    or {a, b} != set(context.source_snapshot.edges[edge].vertex_ids)
-                    or a not in poly.vertex_ids
-                    or poly.vertex_ids[(poly.vertex_ids.index(a) + 1) % len(poly.vertex_ids)] != b):
-                raise ValueError("STRIP_GUIDE_SIDE")
-        side.extend(steps)
-        if key == groups[len(sides)][-1]:
-            sides.append(tuple(side))
-            sites, side = set(), []
-    if tail != first:
-        raise ValueError("STRIP_GUIDE_LOOP")
-    return tuple(sides)
-
-
-def joined_strip_guides(context: PipelineContext, binding: BevelBinding, result: SolveResult):
-    """Editable post-fill guides for a free quilt with one owner and bevel leaves.
-
-    A junction may hang from one attached strip by a single belt contact.
-    The ordinary shared-patch STRAIGHT_STRIP layout stays suppressed. These
-    (face, edge) pairs request marks on the owner's side of the existing UV.
-    """
-    if any(fact is None for fact in (context.feature_snapshot, context.filter_snapshot,
-                                     context.topology_snapshot, context.geometry_facts, context.source_snapshot)):
-        return {}, ("STRIP_GUIDE_CONTEXT",)
-    leaves = {s.patch.id: s for s in binding.strips}
-    roles = set(leaves) | {p.id for p in binding.junctions}
-    candidates = defaultdict(list)
-    for item in context.feature_snapshot.constraints:
-        if item.kind is FeatureConstraintKind.STRAIGHT_STRIP and item.patch_id not in roles:
-            if item.patch_id not in result.assembly.island_by_patch_id:
-                return {}, (f"STRIP_GUIDE_MISSING_FACT {item.patch_id}",)
-            candidates[result.assembly.island_by_patch_id[item.patch_id]].append(item)
-    joined = {d.chain_id for d in context.filter_snapshot.directives
-              if d.kind is SeamDirectiveKind.JOIN and d.rule in (RULE_BEVEL_WITH_ITS_SURFACES, RULE_PREFER_HORIZONTAL)}
-    belt = {d.chain_id for d in context.filter_snapshot.directives
-            if d.kind is SeamDirectiveKind.JOIN and d.rule == _BELT_RULE}
-    attached = defaultdict(list)
-    for contact in binding.contacts:
-        if (not contact.sides or not 0 <= contact.strip_index < len(binding.strips)
-                or not 0 <= contact.junction_index < len(binding.junctions)):
-            continue
-        leaf = binding.strips[contact.strip_index]
-        node = binding.junctions[contact.junction_index]
-        side = {"START": leaf.start, "END": leaf.end}.get(contact.end)
-        if side is contact.sides and side[0].use.chain_id in result.stitched_chain_ids:
-            attached[node.id].append((leaf, side))
-    skeletons = {s.island_id: s for s in result.skeletons}
-    pinned = {p.island_id for p in result.vertices if p.pinned}
-    unresolved = {s.island_id for s in result.constraints if any(r.issues for r in s.runs)}
-    guides, notes = {}, []
-    for island in sorted(result.assembly.islands, key=lambda x: x.id):
-        key = island.id
-        if key not in candidates or len(island.patch_ids) < 2:
-            continue
-        try:
-            if len(candidates[key]) != 1:
-                raise ValueError("STRIP_GUIDE_MULTIPLE_OWNERS")
-            strip = candidates[key][0]
-            other = set(island.patch_ids) - {strip.patch_id}
-            if strip.patch_id not in island.patch_ids or not other <= roles or strip.free_end_patch_chain_ids:
-                raise ValueError("STRIP_GUIDE_UNSUPPORTED_PROFILE")
-            sk = skeletons[key]
-            if sk.frame != FRAME_FREE or key in pinned or sk.ladder_pins or sk.ladder_ties:
-                raise ValueError("STRIP_GUIDE_FIXED")
-            if (key in unresolved or sk.node_frame_mismatches or sk.line_frame_conflicts
-                    or sk.axis_a.contradiction_by_run or sk.axis_b.contradiction_by_run
-                    or result.axis_parallel_violations or result.seam_length_mismatches):
-                raise ValueError("STRIP_GUIDE_CONFLICT")
-            sewn = set(island.stitched_chain_ids)
-            if len(sewn) != len(other) or not sewn <= (joined | belt) & result.stitched_chain_ids:
-                raise ValueError("STRIP_GUIDE_NOT_JOINED")
-            remaining = sewn.copy()
-            for pid in sorted(other - leaves.keys()):
-                if len(attached[pid]) != 1:
-                    raise ValueError("STRIP_GUIDE_JUNCTION")
-                leaf, side = attached[pid][0]
-                chain = side[0].use.chain_id
-                edges = {s.edge_id for s in side}
-                if (leaf.patch.id not in other or chain not in remaining or chain not in belt
-                        or len(side) != len(edges) or edges & result.uv_cut_source_edge_ids
-                        or edges != set(context.topology_snapshot.chains[chain].source_edge_ids)
-                        or any(s.use is not side[0].use or s.use.patch_id != leaf.patch.id
-                               or s.opposite is None or s.opposite.patch_id != pid for s in side)):
-                    raise ValueError("STRIP_GUIDE_JUNCTION")
-                remaining.remove(chain)
-            for pid in sorted(other & leaves.keys()):
-                leaf = leaves[pid]
-                rails = [rail for rail in (leaf.rail_a, leaf.rail_b) if rail and rail[0].use.chain_id in sewn]
-                if len(rails) != 1:
-                    raise ValueError("STRIP_GUIDE_ATTACHMENT")
-                rail = rails[0]
-                chain = rail[0].use.chain_id
-                use = rail[0].opposite
-                edges = {s.edge_id for s in rail}
-                if (chain not in remaining or chain not in joined or use is None or use.id not in strip.patch_chain_ids
-                        or len(rail) != len(edges) or edges & result.uv_cut_source_edge_ids
-                        or edges != set(context.topology_snapshot.chains[chain].source_edge_ids)
-                        or any(s.opposite is not use or s.use.patch_id != pid for s in rail)):
-                    raise ValueError("STRIP_GUIDE_ATTACHMENT")
-                remaining.remove(chain)
-            guides[key] = _guide_sides(context, result, strip)
-        except KeyError:
-            notes.append(f"STRIP_GUIDE_MISSING_FACT {key}")
-        except ValueError as exc:
-            notes.append(f"{exc} {key}")
-    return guides, tuple(notes)

@@ -98,7 +98,7 @@ Choose a destination:
 G2 raw fact
 G3 relation / evidence
 G4 FeatureCandidate
-G4 FeatureConstraint
+G4 DeclaredForm
 G5 runtime artifact
 G5 uv_transfer boundary
 Blender validation/report

@@ -75,7 +75,7 @@ def test_bent_wall_ring_keeps_its_frame_transfer_records():
         return list(_signature(_bent_ring(*case), f"{case}")["features"])
 
     reference = records(0, 0, 0.)
-    premise([r[:3] for r in reference] == [("Transition", "FRAME_TRANSFER", "patch:seed:f0")],
+    premise([r[:2] for r in reference] == [("Transition", "patch:seed:f0")],
             "the bent wall has one transfer")
     cases = {(um, seed, offset): records(um, seed, offset)
              for um in (1, 10) for seed in (200, 201) for offset in (0., 64., 200.)}

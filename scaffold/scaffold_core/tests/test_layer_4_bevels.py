@@ -27,13 +27,11 @@ from scaffold_core.layer_4_features import build as feature_build
 from scaffold_core.layer_4_features.model import (
     BevelCornerKind,
     BevelEvidenceSource,
-    FeatureConstraintKind,
     FeatureInstanceStatus,
     FeatureKind,
     FeatureOptions,
     FeatureSuppressionReason,
 )
-from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.pipeline.inspection import inspect_pipeline_context
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features
 from scaffold_core.ids import SourceEdgeId, SourceFaceId, SourceVertexId
@@ -393,13 +391,12 @@ def test_a_marked_strip_with_two_fitting_readings_is_accepted_unresolved() -> No
     context = _run(make_single_quad_source())
     (record,) = context.feature_snapshot.bevels
     assert record.status is FeatureInstanceStatus.ACCEPTED and record.reading_index is None
-    diagnostic, not_laid = context.feature_snapshot.diagnostics
+    (diagnostic,) = context.feature_snapshot.diagnostics
     assert diagnostic.entity_ids == ("patch:seed:f0",)
     assert diagnostic.evidence["reason"] == feature_bevels.UNRESOLVED_TWO_READINGS_FIT_MARKS
-    # Without a chosen reading the strip is not laid from its ladder.
-    assert not_laid.code == feature_bevels.LADDER_NOT_LAID_CODE
-    assert not_laid.evidence["reason"] == feature_bevels.NOT_LAID_NO_READING
-    assert context.feature_snapshot.constraints == ()
+    # Without a chosen reading the strip has no rails, so no form either.
+    straight = run_pass_2_features(context, FeatureOptions(straighten_strips=True)).feature_snapshot
+    assert straight.bevels == (record,) and straight.forms == ()
 
 
 def _fixpoint(context):
@@ -576,33 +573,6 @@ def test_rule_b_does_not_depend_on_ids_or_order(make) -> None:
         assert _signature(_run(permuted), face_map) == expected
 
 
-def _ladder_signature(context, face_map=None):
-    """Per marked strip (its faces): its constraint's (length, width) rounded, or the reason it has none."""
-
-    faces_of = {
-        str(patch_id): frozenset((face_map or {}).get(str(face), str(face)) for face in patch.source_face_ids)
-        for patch_id, patch in context.topology_snapshot.patches.items()
-    }
-    features = context.feature_snapshot
-    out = {faces_of[str(c.patch_id)]: tuple(round(x, 9) for x in c.target_lengths) for c in features.constraints}
-    out.update({
-        faces_of[str(d.entity_ids[0])]: d.evidence["reason"]
-        for d in features.diagnostics if d.code == feature_bevels.LADDER_NOT_LAID_CODE
-    })
-    return out
-
-
-@pytest.mark.parametrize("name", ("u_rounded_wall_noise_top", "d_cyl_s2"))
-def test_which_marked_strips_are_straightened_does_not_depend_on_ids(name) -> None:
-    source = _case(name)[0].source_snapshot
-    expected = _ladder_signature(_run(source))
-    assert feature_bevels.NOT_LAID_DEVELOPS in expected.values()  # both outcomes are present
-    assert any(isinstance(value, tuple) for value in expected.values())
-    for seed in range(4):
-        permuted, face_map = _permuted(source, seed)
-        assert _ladder_signature(_run(permuted), face_map) == expected
-
-
 def test_a_prism_of_quad_columns_between_two_ngon_caps_is_no_bevel() -> None:
     # Every side patch has an end-strict reading between the caps with its
     # rails on two different patches, but those are side patches too: strips
@@ -654,37 +624,6 @@ def test_positions_do_not_change_a_bevel_record_except_its_corner_kind() -> None
             pair.append(tuple(replace(record, corner_kind=BevelCornerKind.UNDEFINED)
                               for record in _run(snapshot).feature_snapshot.bevels))
         assert pair[0] == pair[1] and pair[0]
-
-
-def test_layer_5_does_not_read_the_bevel_records() -> None:
-    context, _truth = _case("u_rounded_wall_noise_top")
-    assert context.feature_snapshot.bevels
-    without = replace(context, feature_snapshot=replace(context.feature_snapshot, bevels=(), diagnostics=()))
-    assert run_skeleton_solve(context) == run_skeleton_solve(without)
-    # The constraints are the channel: without them the ladder layout is gone.
-    no_constraints = replace(without, feature_snapshot=replace(without.feature_snapshot, constraints=()))
-    assert run_skeleton_solve(no_constraints) != run_skeleton_solve(context)
-
-
-@pytest.mark.parametrize("straighten", (False, True))
-def test_pass_2_emits_no_bevel_constraint_with_the_bevel_option_off(straighten) -> None:
-    for name in ("u_rounded_wall_noise_top", "a_cube_s3", "c_arch_s2"):
-        for marks in (True, False):
-            context, _truth = _case(name, marks=marks)
-            options = FeatureOptions(straighten_strips=straighten, straighten_bevel_strips=False)
-            features = run_pass_2_features(context, options).feature_snapshot
-            strip_only = feature_build.build_feature_snapshot(
-                context.topology_snapshot, context.geometry_facts, context.relation_snapshot, options
-            )
-            assert features.constraints == strip_only.constraints
-            assert all(c.kind is FeatureConstraintKind.STRAIGHT_STRIP for c in features.constraints)
-            # Paired positive: with the option on, the strips of the marked cases reach the ladder
-            # rule: a constraint, or a diagnostic that says why not (a_cube_s3's strips develop).
-            on = run_pass_2_features(context, replace(options, straighten_bevel_strips=True)).feature_snapshot
-            ladders = [c for c in on.constraints if c.kind is FeatureConstraintKind.STRAIGHT_LADDER]
-            not_laid = [d for d in on.diagnostics if d.code == feature_bevels.LADDER_NOT_LAID_CODE]
-            assert bool(ladders or not_laid) == marks
-            assert bool(ladders) == (marks and name != "a_cube_s3")
 
 
 def test_bevel_rule_reads_no_geometry_world_axis_or_layer_5() -> None:

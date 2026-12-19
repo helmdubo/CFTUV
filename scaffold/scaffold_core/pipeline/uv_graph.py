@@ -20,7 +20,7 @@ from scaffold_core.layer_1_topology.queries import patch_chain_vertices, self_se
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
 from scaffold_core.layer_4_features.model import WindowProfile
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE, component_roots
-from scaffold_core.layer_5_runtime.constraints import ladder_transfer_status, run_transfer_status
+from scaffold_core.layer_5_runtime.constraints import run_transfer_status
 from scaffold_core.layer_5_runtime.pins import SolveResult
 from scaffold_core.pipeline.bevel_binding import BevelBinding
 from scaffold_core.layer_3_relations.chain_plane import oriented_segments, start_offset
@@ -419,32 +419,27 @@ def _frame_transfers(transitions, assembly, ids, nodes, add):
                 status = "REJECTED"
             elif state == "APPLIED" and not (d and d.overlap_checked and d.closure is None):
                 status = "OBSERVED"
-            _constraint_status(nodes[ids[uid]]["attrs"], "FEATURE", t.kind.value, status)
+            _constraint_status(nodes[ids[uid]]["attrs"], "FEATURE", "FRAME_TRANSFER", status)
             attrs["contacts"].append(dict(side=uid, transfer=status, stitch=d.outcome.value if d else None))
-        add(f"transfer{i}", "Constraint", t.kind.value, t.patch_id, state, attrs,
+        add(f"transfer{i}", "Constraint", "FRAME_TRANSFER", t.patch_id, state, attrs,
             [(ids[u], "Feature side") for u in t.patch_chain_ids])
 
 
 def _constraints(context, result, ids, nodes, add, quality):
     transfers = {}
     pins = {(p.vertex_id, p.patch_id): p for p in result.vertices if p.pinned}
-    ladders = {island.ladder_pins[0].patch_id: ladder_transfer_status(island, pins)
-               for island in result.constraints if island.ladder_pins}
     features = {}
     if context.feature_snapshot:
         _frame_transfers(context.feature_snapshot.transitions, result.assembly, ids, nodes, add)
-        for i, feature in enumerate(context.feature_snapshot.constraints, 1):
-            key = f"feature{i}"
-            features[feature.patch_id] = key
-            attrs = dict(feature_id=feature.id, target_lengths=feature.target_lengths, patch_id=feature.patch_id)
-            transfer = state = "REQUESTED"
-            if feature.kind.value == "STRAIGHT_LADDER" and feature.patch_id in ladders:
-                attrs["transfer"] = transfer = ladders[feature.patch_id]
-                state = transfer if transfer in {"APPLIED", "REJECTED"} else "OBSERVED"
-            for uid in feature.patch_chain_ids:
-                _constraint_status(nodes[ids[uid]]["attrs"], "FEATURE", feature.kind.value, transfer)
-            add(key, "Constraint", feature.kind.value, feature.patch_id, state, attrs,
-                [(ids[u], "Feature side") for u in feature.patch_chain_ids])
+        outcomes = {o.patch_id: o for o in result.form_outcomes}
+        for i, form in enumerate(context.feature_snapshot.forms, 1):
+            key = features[form.patch_id] = f"feature{i}"
+            uses, outcome = form.rails[0] + form.rails[1], outcomes[form.patch_id]
+            for use in uses:
+                _constraint_status(nodes[ids[use]]["attrs"], "FEATURE", "STRAIGHT_FORM", outcome.status)
+            add(key, "Constraint", "STRAIGHT_FORM", form.patch_id,
+                {"APPLIED": "APPLIED", "REFUSED": "REJECTED"}.get(outcome.status, "OBSERVED"),
+                asdict(outcome), [(ids[u], "Rail") for u in uses])
 
     for i, island in enumerate(result.constraints, 1):
         readback = quality.get(island.island_id, {})
@@ -454,7 +449,7 @@ def _constraints(context, result, ids, nodes, add, quality):
         for j, run in enumerate(island.runs, 1):
             side = nodes[ids[run.patch_chain_id]]["attrs"]
             transfer = ("RELEASED_BY_REFINEMENT" if run.run_id in released
-                        else run_transfer_status(run, pins, island, ladder_status=ladders.get(run.start.patch_id)))
+                        else run_transfer_status(run, pins, island))
             transfers[run.run_id] = island.frame, run, transfer
             _constraint_status(side, "RUN", run.released_kind or run.kind, transfer)
             if island.profile_grid_pinned:
@@ -465,14 +460,14 @@ def _constraints(context, result, ids, nodes, add, quality):
                 continue
             start, end = run.start, run.end
             inputs = [(ids[run.patch_chain_id], "Run")]
-            if island.frame in ("STRIP", "LADDER") and start.patch_id in features:
+            if start.patch_id in features:
                 inputs.append((features[start.patch_id], "Layout"))
             attrs = dict(run_id=run.run_id, kind=run.kind, frame=island.frame, line_id=run.line_id,
                          axis_role=run.axis_role, source_edge_ids=run.source_edge_ids,
                          start_node=start.node_id, end_node=end.node_id,
                          start_ab=(start.a, start.b), end_ab=(end.a, end.b),
                          pinned_ends=[(v.vertex_id, v.patch_id) in pins for v in (start, end)],
-                         delta_a=run.delta_a, delta_b=run.delta_b, unmeasured=run.unmeasured,
+                         delta_a=run.delta_a, delta_b=run.delta_b,
                          delta_a_available=run.delta_a_available, delta_b_available=run.delta_b_available,
                          issues=run.issues)
             if run.stations:
@@ -494,7 +489,7 @@ def _constraints(context, result, ids, nodes, add, quality):
             for j, row in enumerate(rows, 1):
                 key, support = runs[row.run_id]
                 target = pins.get((row.vertex_id, row.patch_id))
-                target_pinned = target is not None and target.source not in ("LADDER_TIE", "PROFILE_GRID")
+                target_pinned = target is not None and target.source != "PROFILE_GRID"
                 kind = f"SHARED_{axis}"
                 supported = support.kind == kind and nodes[key]["state"] == "APPLIED"
                 state, detail = "OBSERVED", "Skeleton only · support or target released"
@@ -514,12 +509,6 @@ def _constraints(context, result, ids, nodes, add, quality):
                          supported=supported),
                     [(key, "Row")])
 
-        applied = {k for k in island.applied_ladder_keys if k in pins and pins[k].source == "LADDER_TIE"}
-        for j, tie in enumerate(island.ladder_ties, 1):
-            add(f"tie{i}.{j}", "Constraint", f"Profile · {tie.source_vertex_id}", island.frame,
-                "APPLIED" if tie.key in applied else "REQUESTED",
-                dict(key=tie.key, partner=tie.partner, corners=tie.corners, t=tie.t, along_index=tie.along_index),
-                [(features[tie.key[1]], "Ladder")])
     return transfers
 
 

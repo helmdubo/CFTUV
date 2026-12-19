@@ -15,7 +15,7 @@ Rules:
 - No production logic here.
 """
 
-from collections import Counter, defaultdict
+from collections import Counter
 
 import pytest
 
@@ -35,7 +35,6 @@ from scaffold_core.tests.test_lattice_invariance import (
     _exact_ring, _exact_rounded, _f32, _stair, enveloped, lattice_of, moved, plan_signature, planarity_threshold,
     premise, solve, turned,
 )
-from scaffold_core.tests.test_layer_5_quilt_ladders import FLAT_B, STRAIGHT_A, _synthetic
 from scaffold_core.tests.test_noisy_hinges import _ring
 from scaffold_core.tests.test_slit_pins import _grid_context
 from scaffold_core.user_filters.model import FilterOptions
@@ -53,7 +52,7 @@ def _axes(result):
 
 def _mode_free(result):
     """What the solver mode may not change: roles, pins, constraints and outcomes. Signs are LAT-7."""
-    equations = [(c.run_id, c.kind, c.axis_role, c.unmeasured, c.released_kind, c.delta_a is not None,
+    equations = [(c.run_id, c.kind, c.axis_role, c.released_kind, c.delta_a is not None,
                   c.delta_b is not None) for island in result.constraints for c in island.runs]
     rows = [(axis, row.run_id, row.face_id, row.vertex_id) for island in result.constraints
             for axis, axis_rows in (("A", island.rows_a), ("B", island.rows_b)) for row in axis_rows]
@@ -61,14 +60,11 @@ def _mode_free(result):
         "roles": _axes(result)[0],
         "equations": tuple(sorted(equations, key=repr)),
         "row_constraints": tuple(sorted(rows)),
-        "ladder_pins": tuple(sorted((p.patch_id, p.vertex_id) for i in result.constraints for p in i.ladder_pins)),
         "pins": tuple(sorted((v.patch_id, v.vertex_id) for v in result.vertices if v.pinned)),
         "pin_changes": Counter(change.reason for change in result.pin_changes),
         "rows": tuple(sorted(result.row_diagnostics)),
         "slits": tuple(sorted(" ".join(note.split()[:2]) for note in result.diagnostics
                               if note.startswith("SLIT_OPEN"))),
-        "ladders": {patch: outcome for s in result.skeletons for patch, outcome in s.quilt_ladder_by_patch.items()},
-        "ladder_ties": sum(len(s.ladder_ties) for s in result.skeletons),
     }
 
 
@@ -119,23 +115,6 @@ def _lintel_wall(bump, skew=.0015):
     "same constraints, roles and pins [M2; skeleton aligns structural rows only in an UNFOLDED frame]"))
 def test_row_wall_keeps_its_bridge_row_across_the_planarity_threshold():
     _assert_the_mode_keeps(_lintel_wall, .1, .3, "rows", ("ROW_ALIGNED island:0 bridge AXIS_B edge:e_f_g",))
-
-
-# Rail B curved in the plane: the strip's quilt is flat until the end A fan rises.
-RISEN_B = [(0., .3, 0.), (1., .5, 0.), (2., .5, 0.), (3., .3, 0.)]
-
-
-def _stitched_ladder(rise):
-    context, result, _ = _synthetic(STRAIGHT_A, RISEN_B, joins=("A",), splits=("B", "EB"), end_a_rise=rise)
-    enveloped(context.source_snapshot)
-    return result
-
-
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-II LAT-7: a 1 um rise across the planarity threshold keeps a strip stitched by one rail kept together, "
-    "with the same constraints, roles and pins [M3; skeleton joins marked rails only when frame is None]"))
-def test_marked_ladder_stays_kept_together_across_the_planarity_threshold():
-    _assert_the_mode_keeps(_stitched_ladder, .001, .1, "ladders", {"patch:seed:f0": "kept together"})
 
 
 # ================================================================ LAT-7 / LAT-6: ties of the solver and the plan
@@ -197,17 +176,18 @@ def test_open_hall_without_an_explicit_up_gets_no_class():
 
 
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-II LAT-8: without an explicit up a flat marked sheet keeps its quilts under a rise below tau times "
+    "PHASE-II LAT-8: without an explicit up a flat marked sheet keeps its classes under a rise below tau times "
     "its size [K9; the automatic axis ties two areas and picks one]"))
-def test_flat_marked_sheet_keeps_its_quilts_under_a_rise_below_tolerance():
-    quilts = {}
+def test_flat_marked_sheet_keeps_its_classes_under_a_rise_below_tolerance():
+    classes = {}
     for rise in (1.e-7, 4.5e-4):  # a fan needs a non-zero rise
-        source = make_marked_ladder_strip_source(STRAIGHT_A, FLAT_B, end_a_rise=rise)
+        source = make_marked_ladder_strip_source([(float(i), 0., 0.) for i in range(4)],
+                                                 [(0., .2, 0.), (1., .7, 0.), (2., .7, 0.), (3., .2, 0.)], end_a_rise=rise)
         positions = [v.position for v in source.vertices.values()]
         size = max(max(p[i] for p in positions) - min(p[i] for p in positions) for i in range(3))
         premise(rise < STRUCTURAL_TOLERANCE * size, "the rise is below tau times the sheet")
-        quilts[rise] = sorted(sorted(q) for q in plan_signature(*solve(source))["quilts"])
-    assert quilts[4.5e-4] == quilts[1.e-7]
+        classes[rise] = {r.patch_id: r.patch_class for r in solve(source)[0].filter_snapshot.patch_classes}
+    assert classes[4.5e-4] == classes[1.e-7]
 
 
 # =========================================================================== LAT-5 (DD-47) and LAT-7: island lines

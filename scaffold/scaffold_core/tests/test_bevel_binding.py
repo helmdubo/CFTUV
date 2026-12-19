@@ -52,7 +52,7 @@ def test_bound_roles_enter_l4_once_with_their_exact_reading_and_origin():
     assert [c.strip_patch_id for c in roles[node.id].joined_strips] == [strip.patch.id]
     assert roles[strip.patch.id].rail_a_patch_chain_ids == strip.reading.rail_a_patch_chain_ids
     assert roles[strip.patch.id].rail_b_patch_chain_ids == strip.reading.rail_b_patch_chain_ids
-    assert not second.feature_snapshot.constraints
+    assert not second.feature_snapshot.forms
 
 
 @pytest.mark.parametrize("swap", (False, True))

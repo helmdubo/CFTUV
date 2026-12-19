@@ -65,12 +65,12 @@ def test_only_an_internal_return_on_an_open_side_adds_a_logical_side(reverse, sh
         assert candidate.boundary_return_patch_chain_ids == (uid,)
         assert instance.status is FeatureInstanceStatus.SUPPRESSED
         assert instance.suppression_reason is FeatureSuppressionReason.BOUNDARY_RETURN
-        assert not features.constraints
+        assert not features.forms
     else:
         assert not candidate.boundary_return_patch_chain_ids
         assert instance.status is FeatureInstanceStatus.ACCEPTED
-        strip, = features.constraints
-        assert strip.patch_id == patch.id and strip.free_end_patch_chain_ids == (uid,)
+        form, = features.forms
+        assert form.patch_id == patch.id and uid not in form.rails[0] + form.rails[1]
 
 
 def test_return_suppression_is_inspectable_even_with_straightening_off():
@@ -91,8 +91,10 @@ def test_polygonal_arcs_remain_rails_across_surface_piece_boundaries(monkeypatch
     base = run_pass_1_relations(run_pass_0(source))
     spans = [s for s in base.relation_snapshot.patch_chain_spans.values() if s[0].one_sided]
     assert sorted(map(len, spans)) == ([8, 8] if limit < 45 else [1, 1])
-    strip, = run_pass_2_features(base, FeatureOptions(straighten_strips=True)).feature_snapshot.constraints
-    assert strip.rail_pair is not None and not strip.free_end_patch_chain_ids
+    features = run_pass_2_features(base, FeatureOptions(straighten_strips=True)).feature_snapshot
+    form, = features.forms
+    candidate, = features.candidates
+    assert [s.is_surface_line for s in candidate.sides if s.patch_chain_id not in form.rails[0] + form.rails[1]] == [True] * 2
 
 
 def test_a_returning_end_does_not_erase_a_straight_split_bevel_rail():
@@ -109,7 +111,7 @@ def test_a_returning_end_does_not_erase_a_straight_split_bevel_rail():
     features = run_pass_2_features(base, FeatureOptions(straighten_strips=True)).feature_snapshot
     strip, = features.bevels
     assert strip.kind is FeatureKind.BEVEL_STRIP and strip.status is FeatureInstanceStatus.ACCEPTED
-    assert not features.constraints
+    assert not features.forms
     candidate, = features.candidates
     rail, = [s for s in candidate.sides if len(s.sections) == 2]
     assert rail.is_surface_line
@@ -128,4 +130,4 @@ def test_only_a_host_triangle_wholly_on_this_rail_blocks_straightening(reverse, 
     result = run_pass_2_features(base, FeatureOptions(straighten_strips=True))
     instance, = result.feature_snapshot.instances
     assert instance.suppression_reason is (FeatureSuppressionReason.RAIL_TRIANGLE if blocked else None)
-    assert bool(result.feature_snapshot.constraints) != blocked
+    assert bool(result.feature_snapshot.forms) != blocked

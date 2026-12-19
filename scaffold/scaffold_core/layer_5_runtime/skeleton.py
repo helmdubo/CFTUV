@@ -25,37 +25,11 @@ Rules:
   diagnostic. No world axes; roles and
   signs read no 3D directions, and the axis solve uses the signs as they
   are (plan Slice AM).
-- A Layer 4 STRAIGHT_STRIP FeatureConstraint (the only feature channel,
-  G0 DD-26) lays an island of exactly its one patch as a rectangle: the
-  constraint's loop order and rail pair give axes and signs, its target
-  lengths scale the runs; a free end keeps only its two end points (its
-  inner vertices are left to the fill). A constraint on a patch that shares its island is not applied and
-  the island gets a diagnostic. Layer 5 recognises no strips itself.
-- A Layer 4 STRAIGHT_LADDER FeatureConstraint (a marked bevel strip, an
-  island by itself) places every boundary vertex of its patch where the
-  constraint says (frame LADDER): rails on v = 0 and v = width, profile
-  lines at their u. Layer 5 only turns u around when the loop walks rail A
-  from end B to end A, so the layout is not mirrored; it reads no ladder,
-  face or 3D direction. A STRAIGHT_LADDER strip that shares a frame-free
-  quilt is read after line orientation by quilt_ladders.py (plan Slice AI):
-  it gives no axis, only keeps its two rails together, piece by piece where
-  its stitched rail turns from one axis to the other (plan Slice AK).
-  Before the bipartition its stitched rail is made one line between the
-  right corners Layer 3 records on the rail's Chain (frame_free.
-  join_marked_rails, plan Slice AL). The runs of that Chain on a line the
-  join made from several lines keep their length equations unless letting
-  them go removes the contradiction or leaves fewer contradictory
-  equations among the other runs (plan Slice AM): every axis is solved
-  with them first; while the axis has contradictory equations, such lines
-  are tried alone shortest first by 3D rail length (ties together), then
-  the shortest k of them together for k = 2 .. n, and a tried set yields
-  (its runs give no length equation) when it has that effect; after a
-  yield the trial starts again from the shortest; only the kept solve's
-  diagnostics stay. After the solve the run-end nodes of a rail that
-  yielded are stations between its laid nodes
-  (frame_free.station_marked_rails). The joins of an island are made
-  together or not at all (none when the joined lines' bipartition meets a
-  conflict), and the seed is chosen by the lengths before the joins.
+- A declared form (layer_4_features/form.py, G0 DD-50, DD-54) is read as the lattice of the sheet: its rails are
+  lines, its inner corners straight, its two rails parallel and walked opposite ways. Its runs measure nothing;
+  they ask for their lengths after the measured ones (_asked_lengths), so a form never moves a measured length.
+  An island with a form has no rigid frame. A form the island cannot lay is refused by name and the island is
+  laid again with the measured shape of that patch. Layer 5 recognises no strips itself.
 - In a framed island each line is checked against the unfolded frame: it
   runs one way along its axis.
 - The consumer of DD-47/49/51/52 (partition labels, line orientation
@@ -65,10 +39,7 @@ Rules:
   gauge; a framed island anchors each group to its frame coordinates.
   Drift absorbed: a framed island shares its frame drift with the jog
   check (plan Slice U); a frame-free island takes 1 mm per metre of the
-  larger of its two axis spans on both axes, taken once with every signed
-  run measured, before any line the mark made yields (plan Slices AK,
-  AM); a strip island
-  keeps 1 mm per metre of each axis' own span.
+  larger of its two axis spans on both axes (plan Slices AK, AM).
 - Contradictions -> UNCONSTRAINED + diagnostics, never silent smearing.
 """
 
@@ -76,15 +47,17 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
-from math import dist, fsum
+from math import cos, dist, fsum, pi, sin
 from typing import Any, Mapping
 
-from scaffold_core.layer_2_geometry.measures import EPSILON, cross, dot, max_station_error, normalize, subtract
+from scaffold_core.layer_2_geometry.measures import cross, dot, max_station_error, normalize, subtract
 from scaffold_core.layer_3_relations.line_lattice import boundary_normals, chord_errors, surface_support, walks
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind
 from scaffold_core.layer_3_relations.roundoff import is_parallel
-from scaffold_core.layer_4_features.model import FeatureConstraintKind
-from scaffold_core.layer_5_runtime import frame_free, quilt_ladders
+from scaffold_core.layer_3_relations.run_corners import turns
+from scaffold_core.layer_4_features.form import declared_relations, sheet_relations
+from scaffold_core.layer_4_features.model import DeclaredForm
+from scaffold_core.layer_5_runtime import frame_free
 from scaffold_core.layer_5_runtime.axis_solve import (
     RESIDUAL_TOLERANCE,
     RESIDUAL_TOLERANCE_PER_SPAN,
@@ -109,8 +82,7 @@ from scaffold_core.layer_5_runtime.strip_development import DEVELOPED_FRAME
 NODE_FRAME_TOLERANCE = 1e-6  # relative to the island extent
 UNFOLDED_FRAME = "UNFOLDED"
 FRAME_FREE = "FRAME_FREE"
-STRIP_LAYOUT = "STRIP"  # an applied STRAIGHT_STRIP FeatureConstraint
-LADDER_LAYOUT = "LADDER"  # an applied STRAIGHT_LADDER FeatureConstraint
+STRIP_LAYOUT = "STRIP"  # every patch of the island has a declared form
 
 
 @dataclass(frozen=True)
@@ -129,22 +101,11 @@ class IslandSkeleton:
     line_frame_conflicts: tuple[str, ...] = ()
     # Vector of a bridge from a bridged right corner or a certified strip.
     bridge_vector_by_run: Mapping[str, tuple[float, float]] = field(default_factory=dict)
-    # Ladder island: (vertex occurrence, patch) -> (source vertex, (u, v)) of
-    # every boundary vertex, as the STRAIGHT_LADDER constraint places it.
-    ladder_pins: Mapping[tuple[str, str], tuple[str, tuple[float, float]]] = field(default_factory=dict)
-    # Quilt holding STRAIGHT_LADDER strips (plan Slice AI): the outcome per
-    # strip patch (quilt_ladders.QUILT_LADDER_*), and the free-rail vertices
-    # of the strips read, placed by their profile lines after the solve.
-    quilt_ladder_by_patch: Mapping[str, str] = field(default_factory=dict)
-    ladder_ties: tuple[quilt_ladders.LadderTie, ...] = ()
-    # Strip island: the runs of its free ends (STRAIGHT_STRIP
-    # free_end_patch_chain_ids), left to the fill: no stations, and their
-    # inner nodes keep no coordinate.
+    # Runs no straight chord stands for, left to the fill: no stations.
     fill_run_ids: frozenset[str] = frozenset()
-    # Frame-free quilt: the runs of a line the mark of a ladder strip made from
-    # several lines that yielded its length (plan Slices AL, AM); they give
-    # no length equation.
-    unmeasured_run_ids: frozenset[str] = frozenset()
+    # The declared forms this island lays, and the reason of each it cannot lay.
+    laid_forms: tuple[DeclaredForm, ...] = ()
+    refused_forms: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -182,61 +143,38 @@ class _SelectionLookups:
     fan_faces: Mapping[tuple[str, str], frozenset]
     fan_vertices: Mapping[tuple[str, str], frozenset]
     rigidity: SeamRigidity
+    loops: tuple[tuple, ...]
+    measured_corners: dict[tuple[str, str], Any]
 
 
 def build_island_skeletons(
     context: Any, assembly: IslandAssembly, *, row_solver=None, development=None,
 ) -> tuple[IslandSkeleton, ...]:
-    relations = context.relation_snapshot
+    relations = sheet_relations(context)
     geometry = context.geometry_facts
-    lookups = _selection_lookups(context)
-    strip_by_island, strip_notes_by_island = _strip_constraints_by_island(context, assembly)
-    ladders_by_island = quilt_ladders.quilt_ladders_by_island(context, assembly)
+    lookups = _selection_lookups(context, relations)
     skeletons = []
     for island in assembly.islands:
-        skeletons.append(_island_skeleton(
-            island, assembly, relations, geometry, lookups,
-            strip_by_island.get(island.id), strip_notes_by_island.get(island.id, ()),
-            ladders_by_island.get(island.id, ()), row_solver=row_solver, development=development,
-        ))
+        forms = tuple(form for form in context.feature_snapshot.forms
+                      if form.patch_id in island.patch_ids) if context.feature_snapshot else ()
+        view, seen, refused = relations, lookups, {}
+        while True:
+            skeleton = _island_skeleton(
+                island, assembly, view, geometry, seen, forms, row_solver=row_solver, development=development,
+            )
+            if not skeleton.refused_forms:
+                break
+            # The patch of a form the island cannot lay keeps its measured shape.
+            refused.update(skeleton.refused_forms)
+            forms = tuple(form for form in forms if form.patch_id not in refused)
+            view = declared_relations(context.topology_snapshot, geometry, context.relation_snapshot,
+                                      context.source_snapshot, forms)
+            seen = replace(lookups, evidence_by_id={e.id: e for e in view.patch_chain_directional_evidence})
+        skeletons.append(replace(skeleton, refused_forms=tuple(refused.items())))
     return tuple(skeletons)
 
 
-def _strip_constraints_by_island(context: Any, assembly: IslandAssembly):
-    """STRAIGHT_STRIP and STRAIGHT_LADDER constraints that apply, and notes for those that do not.
-
-    A constraint applies only to an island made of its one patch; otherwise
-    the island gets a diagnostic naming the patch (never silently dropped).
-    Island assembly stitches a ladder patch only where the user filter joins
-    it to its quilt (plan Slice AH); the quilt then lays it and reads the
-    constraint there (quilt_ladders.py, plan Slice AI), so it gets no note
-    here.
-    """
-
-    features = getattr(context, "feature_snapshot", None)
-    if features is None:
-        return {}, {}
-    island_by_id = {island.id: island for island in assembly.islands}
-    applied: dict[str, Any] = {}
-    notes: dict[str, list[str]] = {}
-    for constraint in features.constraints:
-        if constraint.kind not in (FeatureConstraintKind.STRAIGHT_STRIP, FeatureConstraintKind.STRAIGHT_LADDER):
-            continue
-        patch_id = str(constraint.patch_id)
-        island_id = assembly.island_by_patch_id.get(patch_id)
-        if island_id is None:
-            continue
-        if tuple(island_by_id[island_id].patch_ids) == (patch_id,):
-            applied[island_id] = constraint
-        elif constraint.kind is FeatureConstraintKind.STRAIGHT_STRIP:
-            notes.setdefault(island_id, []).append(
-                f"strip constraint not applied, patch shares its island: {patch_id}"
-            )
-    return applied, {island_id: tuple(messages) for island_id, messages in notes.items()}
-
-
-def _selection_lookups(context: Any) -> _SelectionLookups:
-    relations = context.relation_snapshot
+def _selection_lookups(context: Any, relations) -> _SelectionLookups:
     topology = context.topology_snapshot
     geometry = context.geometry_facts
     source = context.source_snapshot
@@ -267,12 +205,14 @@ def _selection_lookups(context: Any) -> _SelectionLookups:
         fan_faces={key: frozenset(faces) for key, faces in fan_faces.items()},
         fan_vertices={key: frozenset(vertices) for key, vertices in fan_vertices.items()},
         rigidity=seam_rigidity(context),
+        loops=tuple(loop.patch_chain_ids for loop in topology.loops.values()),
+        measured_corners=turns(context.relation_snapshot.run_corner_relations),
     )
 
 
-def _island_skeleton(island, assembly, relations, geometry, lookups, strip=None, strip_notes=(), ladders=(),
-                     *, row_solver=None, development=None):
-    diagnostics: list[str] = list(strip_notes)
+def _island_skeleton(island, assembly, relations, geometry, lookups, forms=(), *, row_solver=None,
+                     development=None):
+    diagnostics: list[str] = []
     patch_ids = set(island.patch_ids)
     direction_by_run = relations.line_lattice.direction_by_run
     runs = tuple(e for e in lookups.evidence_by_id.values() if str(e.patch_id) in patch_ids)
@@ -287,22 +227,15 @@ def _island_skeleton(island, assembly, relations, geometry, lookups, strip=None,
                          {run: into for run, (into, hinge) in relations.line_lattice.following.items()
                           if hinge is None or hinge in island.stitched_chain_ids}))
     line_of = {run: _line_id(ids) for ids, _ in walked for run in ids}
-    if strip is not None and strip.kind is FeatureConstraintKind.STRAIGHT_LADDER:
-        ladder_layout = _ladder_layout(strip, runs, node_by_run_end, vertex_by_run_end, diagnostics)
-        if ladder_layout is not None:
-            return _ladder_skeleton(island, ladder_layout, node_by_run_end, vertex_by_run_end, line_of, diagnostics)
-        strip = None
-    strip_layout = None if strip is None else _strip_layout(
-        strip, runs, node_by_run_end, diagnostics, lookups.vertices_of_edge)
     frame = None
-    length_of = None
     frame_coordinates = {"AXIS_A": None, "AXIS_B": None}
     bridge_vectors: dict[str, tuple[float, float]] = {}
-    ladder_ties: tuple[quilt_ladders.LadderTie, ...] = ()
-    ladder_outcomes: dict[str, str] = {}
-    marked_rails: tuple[frame_free.MarkedRail, ...] = ()
-    marked_lines: tuple[frame_free.MarkedLine, ...] = ()
     fill_runs: frozenset[str] = frozenset()
+    formed = {form.patch_id for form in forms}
+    shapes = [_form_sides(form, lookups.loops, runs) for form in forms]
+    opposed = [(first[0].id, second[0].id) for first, _, second, _ in shapes]
+    # A patch with a form asks for its lengths, it does not measure them.
+    soft = frozenset(e.id for e in runs if e.patch_id in formed)
     if development is not None:
         # A patch may bend. Its individual run vectors are metric bridges
         # in one common frame, with no snapping of sloping profiles.
@@ -315,10 +248,6 @@ def _island_skeleton(island, assembly, relations, geometry, lookups, strip=None,
         mismatches = ()
         drift = RESIDUAL_TOLERANCE
         diagnostics.append(f"{DEVELOPED_FRAME} isometric profile bridges")
-    elif strip_layout is not None:
-        roles, signs, length_of = strip_layout
-        mismatches = ()
-        drift = None  # a strip island: each axis absorbs drift per metre of its own span
     else:
         # Every run follows its use, so the runs of a line run one way. A line the island leaves closed has no
         # ends: it stays unsigned and gives no length equation.
@@ -327,67 +256,42 @@ def _island_skeleton(island, assembly, relations, geometry, lookups, strip=None,
         line_of, signs, length_by_line = frame_free.join_stitched_lines(
             runs, line_of, signs, island.stitched_chain_ids, diagnostics
         )
-        axis_by_line = None
-        # DD-54 permits the marked-rail join only outside a rigid frame.
-        if ladders:
-            frame = _unfolded_frame(island, assembly, geometry, lookups)
-        rail_uses = quilt_ladders.stitched_rail_uses(
-            ladders, island, runs, vertex_by_run_end, lookups.patch_chain_by_id
-        ) if ladders and frame is None else {}
-        marked = {u for c in ladders if c.patch_id in rail_uses
-                  for u in c.ladder.rail_a_patch_chain_ids + c.ladder.rail_b_patch_chain_ids}
-        length_by_line, fill_runs = surface_support(runs, line_of, length_by_line, island.stitched_chain_ids, marked)
+        length_by_line, fill_runs = surface_support(runs, line_of, length_by_line, island.stitched_chain_ids)
         available = tuple(e for e in runs if e.id not in fill_runs)
-        flat = boundary_normals(runs, geometry)
+        # The directions in space of a patch with a form say nothing of the sheet.
+        flat = {p: n for p, n in boundary_normals(runs, geometry).items() if p not in formed}
         tolerance = RESIDUAL_TOLERANCE_PER_SPAN * max((e.length for e in available), default=0.)
         errors = chord_errors(available, geometry)
-        chords = {e.id for e in available if e.patch_chain_id not in marked and e.id in errors
+        chords = {e.id for e in available if e.id in errors
                   and errors[e.id] <= max(tolerance, RESIDUAL_TOLERANCE)}
-        # An explicit ladder keeps the pre-join anchor throughout the mark trial and fallback.
-        anchor = max(length_by_line, key=length_by_line.get, default=None) if marked else None
-
-        def partition(line_map, lengths, notes):
-            return frame_free.bipartition_families(
-                available, line_map, corners, notes, bridged, lengths,
-                anchor=anchor, chords=chords, drift=tolerance, direction_by_run=direction_by_run,
-                flat=flat, patch_facts=geometry.patch_facts,
-            )
-
-        if rail_uses:
-            line_of, signs, length_by_line, axis_by_line, marked_rails = _join_marked_rails(
-                partition, runs, line_of, signs, length_by_line, rail_uses, lookups, corners, bridged, diagnostics,
-            )
-            marked_lines = frame_free.marked_lines(marked_rails, runs, line_of)
-        if axis_by_line is None:
-            axis_by_line = partition(line_of, length_by_line, diagnostics)
+        axis_by_line = frame_free.bipartition_families(
+            available, line_of, corners, diagnostics, bridged, length_by_line,
+            chords=chords, drift=tolerance, direction_by_run=direction_by_run, flat=flat,
+            patch_facts=geometry.patch_facts, peers=[[line_of[run] for run in pair] for pair in opposed],
+        )
         roles = {
             e.id: "OBLIQUE" if e.id in fill_runs else axis_by_line.get(line_of.get(e.id), "OBLIQUE")
             for e in runs
         }
         # Only open lines with a committed axis can be oriented by either path.
         signed_axes = {key: role for key, role in roles.items() if key in signs and role != "OBLIQUE"}
-        if not ladders:
+        if not forms:  # a form leaves the island without a rigid frame
             frame = _unfolded_frame(island, assembly, geometry, lookups)
         metric = frame
-        if len(patch_ids) == 1 and not ladders:
+        if len(patch_ids) == 1 and not forms:
             patch, = patch_ids
             metric = (_IslandFrame({patch: _identity()}, {patch: (0., 0., 0.)}, flat[patch])
                       if patch in flat else None)
         if metric is None:
             frame_free.orient_lines_by_corners(
-                signed_axes, line_of, signs, corners, diagnostics, bridged, length_by_line
+                signed_axes, line_of, signs, corners, diagnostics, bridged, length_by_line, opposed
             )
-            if ladders:
-                length_of, ladder_ties, ladder_outcomes = quilt_ladders.read_quilt_ladders(
-                    ladders, island, runs, roles, signs, vertex_by_run_end, lookups.patch_chain_by_id, diagnostics
-                )
             bridge_vectors = frame_free.bridge_vectors(runs, roles, signs, bridged, diagnostics)
             frame_free.report_unreached_lines(runs, line_of, axis_by_line, bridge_vectors, diagnostics)
             mismatches: tuple[str, ...] = ()
             drift = None  # both axes share the larger measured span below
         else:
             framed = tuple(e for e in runs if str(e.patch_id) in metric.rotation_by_patch)
-            ladder_outcomes = quilt_ladders.rigid_frame_outcomes(ladders, metric.rotation_by_patch, diagnostics)
             for patch_id in sorted(patch_ids - set(metric.rotation_by_patch)):
                 diagnostics.append(f"patch outside the rigid island frame: {patch_id} -> OBLIQUE")
             points, bounds, extent = _frame_points_by_node(metric, framed, node_by_run_end, lookups.position_of_source)
@@ -408,31 +312,12 @@ def _island_skeleton(island, assembly, relations, geometry, lookups, strip=None,
             mismatches = () if frame is None else _node_frame_mismatches(points, bounds, extent)
             if axes is not None:
                 frame_coordinates = _frame_coordinates(points, axes)
-    # A strip island takes its axes from the constraint, not from its lines: the check does not apply to it.
-    line_conflicts = () if strip_layout is not None or frame is None else _line_conflicts(walked, roles, signs)
-    fits = _fit_axes(runs, roles, signs, node_by_run_end, length_of, bridge_vectors)
-    if drift is None and strip_layout is None:
+    line_conflicts = () if frame is None else _line_conflicts(walked, roles, signs)
+    asked = _asked_lengths(shapes, runs, roles, signs, node_by_run_end, lookups.measured_corners)
+    fits = _fit_axes(runs, roles, signs, node_by_run_end, bridge_vectors, soft, asked)
+    if drift is None:
         drift = max(fit.drift for fit in fits)
-    yielded: dict[tuple[str, str], frame_free.MarkedYield] = {}
-    solves = []
-    for fit in fits:
-        solve, axis_yielded = _solve_axis_yielding(
-            fit, marked_lines, diagnostics, roles, signs, drift, frame_coordinates[fit.axis],
-        )
-        solves.append(solve)
-        yielded.update(axis_yielded)
-    axis_a, axis_b = solves
-    unmeasured = frozenset(
-        run_id for line in marked_lines if (line.chain_id, line.line_id) in yielded for run_id in line.run_ids
-    )
-    if marked_lines:
-        # One diagnostic per rail the mark made one line; a rail that yielded gets stations by 3D length.
-        stationed = frame_free.station_marked_rails(
-            marked_rails, yielded, runs, roles, signs, node_by_run_end,
-            {"AXIS_A": axis_a.coordinate_by_node, "AXIS_B": axis_b.coordinate_by_node}, diagnostics,
-        )
-        axis_a = replace(axis_a, coordinate_by_node=stationed["AXIS_A"])
-        axis_b = replace(axis_b, coordinate_by_node=stationed["AXIS_B"])
+    axis_a, axis_b = (solve_axis(fit, diagnostics, drift, frame_coordinates[fit.axis]) for fit in fits)
     # A node with no equation on either axis is not on the skeleton: the
     # frame alone would pin it, so it keeps no coordinate (stays fabric).
     frame_only = axis_a.frame_only_nodes & axis_b.frame_only_nodes
@@ -447,29 +332,10 @@ def _island_skeleton(island, assembly, relations, geometry, lookups, strip=None,
         for e in runs:
             if e.id in fill_runs and e.shape_kind is PatchChainShapeKind.SURFACE_LINE:
                 diagnostics.append(f"station outside the rigid frame: {e.id} -> fill")
-    if strip_layout is not None and strip.free_end_patch_chain_ids:
-        # A free strip end is left to the fill: its runs still tie the rail
-        # ends across, but its inner nodes keep no coordinate (no pin) and its
-        # runs get no stations (no straight line).
-        free_uses = {str(use) for use in strip.free_end_patch_chain_ids}
-        fill_runs = frozenset(e.id for e in runs if str(e.patch_chain_id) in free_uses)
-        kept = {node_by_run_end[(e.id, role)] for e in runs if e.id not in fill_runs for role in ("START", "END")}
-        inner = {node_by_run_end[(run_id, role)] for run_id in fill_runs for role in ("START", "END")} - kept
-        if inner:
-            axis_a, axis_b = (
-                replace(solve, coordinate_by_node={
-                    node: value for node, value in solve.coordinate_by_node.items() if node not in inner
-                })
-                for solve in (axis_a, axis_b)
-            )
-    if ladder_ties:
-        ladder_outcomes, ladder_ties = quilt_ladders.drop_strips_without_pins(
-            ladder_outcomes, ladder_ties, runs, node_by_run_end,
-            set(axis_a.coordinate_by_node) & set(axis_b.coordinate_by_node), diagnostics,
-        )
+    refused = _unlaid_forms(forms, shapes, roles, signs, node_by_run_end, axis_a, axis_b)
     if development is not None:
         layout = DEVELOPED_FRAME
-    elif strip_layout is not None:
+    elif formed == patch_ids:
         layout = STRIP_LAYOUT
     else:
         layout = FRAME_FREE if frame is None else UNFOLDED_FRAME
@@ -482,290 +348,97 @@ def _island_skeleton(island, assembly, relations, geometry, lookups, strip=None,
         vertex_by_run_end=vertex_by_run_end,
         line_frame_conflicts=line_conflicts,
         bridge_vector_by_run=bridge_vectors,
-        quilt_ladder_by_patch=ladder_outcomes,
-        ladder_ties=ladder_ties,
         fill_run_ids=fill_runs,
-        unmeasured_run_ids=unmeasured,
+        laid_forms=forms,
+        refused_forms=refused,
     )
     if row_solver is not None and layout == UNFOLDED_FRAME and frame_coordinates["AXIS_A"] is not None:
         return row_solver(skeleton, runs, lookups, frame_coordinates, drift)
     return skeleton
 
 
-def _join_marked_rails(partition, runs, line_of, signs, length_by_line, rail_uses, lookups, corners, bridged,
-                       diagnostics):
-    """The mark joins of a frame-free quilt, made together or not at all (plan Slice AL).
-
-    The stitched rail of each ladder strip the quilt could read is made one
-    line (frame_free.join_marked_rails). A line the mark made may yield
-    its length in the solve (plan Slice AM), so the bipartition (and later
-    the orientation) is seeded by the lengths before the joins: a joined line keeps the id of
-    its longest part and counts as that part alone. If the bipartition of
-    the joined lines meets a conflict (a line held on both axes), no join is
-    made: the lines, signs and lengths stay as they were, the bipartition is
-    that of those lines (with its own diagnostics), and one diagnostic names
-    the strips whose rails were not joined. It states only what was seen
-    with the rails joined: the lines without the joins may conflict too, and
-    then the result is the same as without the mark. Returns the lines, signs, seed lengths, axis per line
-    (None: not yet bipartitioned) and the MarkedRail stretches.
-    """
-
-    patch_chain_by_id, source_of = lookups.patch_chain_by_id, lookups.source_of_vertex
-    use_ends = {
-        use: frozenset(
-            source_of.get(str(vertex), str(vertex))
-            for vertex in (patch_chain_by_id[use].start_vertex_id, patch_chain_by_id[use].end_vertex_id)
-        )
-        for uses in rail_uses.values() for use in uses
-    }
-    scratch: list[str] = []
-    joined_line_of, joined_signs, rails = frame_free.join_marked_rails(
-        runs, line_of, signs, length_by_line, rail_uses, use_ends, corners, bridged, scratch,
-    )
-    if not any(rail.line_count > 1 for rail in rails):
-        diagnostics.extend(scratch)
-        return line_of, signs, length_by_line, None, rails
-    kept = set(joined_line_of.values())
-    seed_lengths = {line_id: length for line_id, length in length_by_line.items() if line_id in kept}
-    axis_by_line = partition(joined_line_of, seed_lengths, scratch)
-    if "OBLIQUE" in axis_by_line.values():  # a conflict: the joins are not made
-        patches = sorted({rail.patch_id for rail in rails if rail.line_count > 1})
-        diagnostics.append(f"{frame_free.MARKED_RAILS_KEPT_PREFIX}: {', '.join(patches)}")
-        return line_of, signs, length_by_line, None, ()
-    diagnostics.extend(scratch)
-    return joined_line_of, joined_signs, seed_lengths, axis_by_line, rails
-
-
-def _solve_axis_yielding(fit, marked_lines, diagnostics, roles, signs, drift, frame=None):
-    """Solve one axis; a line the mark made keeps its length unless yielding it helps (plan Slice AM).
-
-    The axis is solved with every soft run (frame_free.MarkedLine run_ids)
-    giving its length equation. While the solve has contradictory equations
-    and marked lines with a signed run on this axis have not yielded, sets
-    of those lines are tried: first each group alone, shortest first by 3D
-    rail length (lines whose lengths tie form one group,
-    frame_free.marked_line_groups), then the shortest k groups together for
-    k = 2 .. n: each group is tried alone before any two groups together,
-    and sets of several groups are always the shortest k. A tried set yields when the solve without
-    its soft runs' length equations has no contradiction left, or strictly
-    fewer contradictory equations among the other runs (not the set's own
-    soft runs) than the solve with them; otherwise it keeps its length and
-    the next set is tried. After a yield the trial starts again with the
-    new solve from the shortest remaining line. A contradiction no set's
-    yield improves stays as solve_axis reports it. Yielding is judged by
-    its effect, not by which equations the least squares flags: a
-    disagreement may show on one long hard run only, and a contradiction
-    between hard lines may smear onto a marked line's runs. Only the kept
-    solve's diagnostics are appended. Cost: a round with m groups left
-    makes at most 2m - 1 trials and every yield takes at least one group,
-    so an axis with n groups takes at most 1 + n^2 solves. The initial
-    fit sets the drift before any trial can yield a length.
-    Returns the kept AxisSolve and, per (chain_id, line_id) of a line that
-    yielded, its frame_free.MarkedYield (the effect of the yield it was
-    part of, at that step: a later yield does not refresh it).
-    """
-
-    def run(yielded):
-        attempt: list[str] = []
-        unmeasured = frozenset(
-            run_id for line in marked_lines if (line.chain_id, line.line_id) in yielded for run_id in line.run_ids
-        )
-        return solve_axis(fit, attempt, drift, frame, unmeasured), attempt
-
-    on_axis = [
-        line for line in marked_lines
-        if any(roles.get(run_id) == fit.axis and run_id in signs for run_id in line.run_ids)
-    ]
-    yielded: dict[tuple[str, str], frame_free.MarkedYield] = {}
-    result, kept_diagnostics = run(yielded)
-    while result.contradiction_by_run:
-        groups = frame_free.marked_line_groups([line for line in on_axis if (line.chain_id, line.line_id) not in yielded])
-        candidates = groups + [tuple(line for group in groups[:k] for line in group) for k in range(2, len(groups) + 1)]
-        for candidate in candidates:
-            keys = {(line.chain_id, line.line_id) for line in candidate}
-            trial, trial_diagnostics = run(yielded.keys() | keys)
-            own = {run_id for line in candidate for run_id in line.run_ids}
-            before = sum(1 for run_id in result.contradiction_by_run if run_id not in own)
-            after = sum(1 for run_id in trial.contradiction_by_run if run_id not in own)
-            if not trial.contradiction_by_run or after < before:
-                note = frame_free.MarkedYield(before - after, len(trial.contradiction_by_run), len(candidate) - 1)
-                yielded.update({key: note for key in keys})
-                result, kept_diagnostics = trial, trial_diagnostics
-                break
-        else:
-            break  # no set's yield improves the contradiction
-    diagnostics.extend(kept_diagnostics)
-    return result, yielded
-
-
-def _fit_axes(runs, roles, signs, node_by_run_end, length_of, bridge_vectors):
-    """Measure both axes once, before any marked rail can yield.
-
-    An unframed band absorbs drift across its width according to its
-    full length. A strip uses each axis separately. A frame sets its own drift.
-    """
+def _fit_axes(runs, roles, signs, node_by_run_end, bridge_vectors, soft, asked):
     return tuple(
-        fit_axis(axis, runs, roles, signs, node_by_run_end, length_of,
-                 {k: vector[i] for k, vector in bridge_vectors.items()})
+        fit_axis(axis, runs, roles, signs, node_by_run_end,
+                 {k: vector[i] for k, vector in bridge_vectors.items()}, soft, asked[axis])
         for i, axis in enumerate(("AXIS_A", "AXIS_B"))
     )
 
 
-def _strip_layout(strip, runs, node_by_run_end, diagnostics, source_edges):
-    """Axis roles, signs and run lengths of a STRAIGHT_STRIP island.
+def _form_sides(form, loops, runs):
+    """The runs of one rail, the end after it, the other rail and the end after that, in the walk of their loop.
 
-    The constraint lists four logical sides in loop order. Sides at positions 0 and
-    2 share one axis, 1 and 3 the other; the constraint's rail pair is AXIS_A
-    (without one, the pair with the longer target). Walking the loop from the
-    positive rail gives +A, +B, -A, -B and the rectangle closes unmirrored. Each
-    run's length is scaled by target / side length, so opposite sides come out
-    equal. Returns None, with a diagnostic, when a use has no runs or the
-    uses do not close the loop in the stated order (the END node of use i is
-    the START node of use i+1); the island then keeps its normal layout.
+    The longer rail comes first: the sheet has its origin there, wherever the loop starts.
     """
-
-    runs_by_use: dict[str, list] = {}
+    by_use = defaultdict(list)
     for e in runs:
-        runs_by_use.setdefault(str(e.patch_chain_id), []).append(e)
-    uses = [str(pc_id) for pc_id in strip.patch_chain_ids]
-    groups = strip.side_patch_chain_ids or tuple((pc,) for pc in uses)
-    if (len(groups) != 4 or any(not side for side in groups)
-            or [str(pc) for side in groups for pc in side] != uses
-            or any(sum(e.length for e in runs_by_use.get(use, ())) <= EPSILON for use in uses)):
-        diagnostics.append(f"strip constraint not applied, a side has no runs: {strip.patch_id}")
-        return None
-    if not _strip_uses_close(uses, runs_by_use, node_by_run_end):
-        diagnostics.append(f"strip constraint not applied, its uses do not close the loop: {strip.patch_id}")
-        return None
-    sides = [[run for pc in group for run in runs_by_use[str(pc)]] for group in groups]
-    if strip.rail_pair is not None:
-        # A change of diagonals can rotate the starting use of the loop.
-        # Choose the positive rail by its own profile, never by face order:
-        # a tie by its first edge in the source (line_lattice.chain_order).
-        place = {edge: i for i, edge in enumerate(source_edges)}
-
-        def rank(index):
-            rail = sides[index]
-            return -fsum(e.length for e in rail), min(place[edge] for e in rail for edge in e.source_edge_ids)
-
-        first_a = min((strip.rail_pair, strip.rail_pair + 2), key=rank)
-    else:
-        first_a = 0 if strip.target_lengths[0] >= strip.target_lengths[1] else 1
-    roles = {e.id: "OBLIQUE" for e in runs}
-    signs: dict[str, float] = {}
-    length_of: dict[str, float] = {}
-    for position, use_runs in enumerate(sides):
-        step = (position - first_a) % 4
-        role = "AXIS_A" if step % 2 == 0 else "AXIS_B"
-        sign = 1.0 if step < 2 else -1.0
-        scale = strip.target_lengths[position % 2] / sum(e.length for e in use_runs)
-        for e in use_runs:
-            roles[e.id] = role
-            signs[e.id] = sign
-            length_of[e.id] = e.length * scale
-    return roles, signs, length_of
+        by_use[e.patch_chain_id].append(e)
+    (first, *_), (second, *_) = form.rails
+    loop = next(loop for loop in loops if first in loop)
+    start = loop.index(first)
+    loop = loop[start:] + loop[:start]
+    half = loop.index(second)
+    sides = (form.rails[0], loop[len(form.rails[0]):half], form.rails[1], loop[half + len(form.rails[1]):])
+    sides = tuple([e for use in side for e in by_use[use]] for side in sides)
+    return sides if fsum(e.length for e in sides[0]) >= fsum(e.length for e in sides[2]) else sides[2:] + sides[:2]
 
 
-def _ladder_layout(ladder_constraint, runs, node_by_run_end, vertex_by_run_end, diagnostics):
-    """Roles, signs, node coordinates and pins of a STRAIGHT_LADDER island, all from the constraint.
+def _asked_lengths(shapes, runs, roles, signs, node_by_run_end, measured_corners):
+    """What each declared form asks of the two axes, after the measured lengths: (start, end, offset, weight).
 
-    The constraint places every boundary vertex occurrence at (u, v): rail A
-    on v = 0, rail B on v = width, profile line i at its u. Runs on a rail
-    take AXIS_A, runs on an end AXIS_B, other runs stay OBLIQUE. Runs follow
-    the loop as the faces wind (DD-51), so when rail A's runs walk from end
-    B to end A every u becomes length - u: walking the loop the strip then
-    turns left at its convex corners and is not mirrored. A run's sign is
-    the direction of its two placed ends along its axis. Returns None, with
-    a diagnostic, when a run end is not placed by the constraint or one
-    solve node would fall on two places; the island then keeps its normal
-    layout.
+    A rail asks for its length, shared by its steps in proportion, an end for its own across the rails. The two
+    rails deform alike, so a difference of theirs is halved. An end that is not square to the rails asks for the
+    vector its two measured corners give it. A thin strip holds its ends and shares its rails, a wide one the other way.
     """
+    asked = {"AXIS_A": [], "AXIS_B": []}
 
-    ladder = ladder_constraint.ladder
-    patch_id = str(ladder_constraint.patch_id)
-    place: dict[str, tuple[str, float, float]] = {}
-    for line in ladder.profile_lines:
-        place[str(line.rail_a.vertex_id)] = (str(line.rail_a.source_vertex_id), line.u, 0.0)
-        place[str(line.rail_b.vertex_id)] = (str(line.rail_b.source_vertex_id), line.u, ladder.width)
-        for vertex, fraction in line.across:
-            place[str(vertex.vertex_id)] = (str(vertex.source_vertex_id), line.u, fraction * ladder.width)
-    if any(vertex_by_run_end.get((e.id, role)) not in place for e in runs for role in ("START", "END")):
-        diagnostics.append(f"ladder constraint not applied, a run end is not on the ladder: {patch_id}")
-        return None
-    rail_a = {str(use) for use in ladder.rail_a_patch_chain_ids}
-    rails = rail_a | {str(use) for use in ladder.rail_b_patch_chain_ids}
-    ends = {str(use) for use in ladder.end_a_patch_chain_ids + ladder.end_b_patch_chain_ids}
-    walked = sum(
-        place[vertex_by_run_end[(e.id, "END")]][1] - place[vertex_by_run_end[(e.id, "START")]][1]
-        for e in runs
-        if str(e.patch_chain_id) in rail_a
-    )
-    if walked == 0.0:
-        diagnostics.append(f"ladder constraint not applied, rail A runs have no length: {patch_id}")
-        return None
+    def lengths(side, axis, stiffness):
+        size = fsum(e.length for e in side)
+        asked[axis].extend((node_by_run_end[e.id, "START"], node_by_run_end[e.id, "END"], signs[e.id] * e.length,
+                            stiffness * size / e.length) for e in side)
 
-    def position(vertex_id: str) -> tuple[float, float]:
-        _source, u, v = place[vertex_id]
-        return (ladder.length - u if walked < 0.0 else u, v)
-
-    roles: dict[str, str] = {}
-    signs: dict[str, float] = {}
-    coordinates: dict[str, dict[str, float]] = {"AXIS_A": {}, "AXIS_B": {}}
-    for e in runs:
-        start, end = (position(vertex_by_run_end[(e.id, role)]) for role in ("START", "END"))
-        use = str(e.patch_chain_id)
-        role = "AXIS_A" if use in rails else "AXIS_B" if use in ends else "OBLIQUE"
-        roles[e.id] = role
-        delta = end[0] - start[0] if role == "AXIS_A" else end[1] - start[1]
-        if role != "OBLIQUE" and delta != 0.0:
-            signs[e.id] = 1.0 if delta > 0.0 else -1.0
-        for run_role, point in (("START", start), ("END", end)):
-            node = node_by_run_end[(e.id, run_role)]
-            for axis_name, value in zip(("AXIS_A", "AXIS_B"), point):
-                if coordinates[axis_name].setdefault(node, value) != value:
-                    diagnostics.append(f"ladder constraint not applied, a solve node falls on two places: {patch_id}")
-                    return None
-    pins = {(vertex_id, patch_id): (source, position(vertex_id)) for vertex_id, (source, _u, _v) in place.items()}
-    return roles, signs, coordinates, pins
+    for first, after, second, behind in shapes:
+        axis = roles[first[0].id]
+        if axis == "OBLIQUE" or any(roles[e.id] != axis or e.id not in signs for e in (*first, *second)):
+            continue
+        cross_axis = "AXIS_B" if axis == "AXIS_A" else "AXIS_A"
+        slender = fsum(e.length for e in (*first, *second)) / fsum(e.length for e in (*after, *behind))
+        for rail, end, other in ((first, after, second), (second, behind, first)):
+            lengths(rail, axis, 1. / slender)
+            if all(roles[e.id] == cross_axis and e.id in signs for e in end):
+                lengths(end, cross_axis, slender)
+                continue
+            corners = measured_corners.get((rail[-1].id, end[0].id)), measured_corners.get((end[-1].id, other[0].id))
+            if None in corners:
+                continue  # an end without a measured corner asks for nothing
+            turn = (pi - corners[0].interior_angle_sum + corners[1].interior_angle_sum) / 2.
+            size, ahead = fsum(e.length for e in end), signs[rail[0].id]
+            left = ahead if axis == "AXIS_A" else -ahead  # the patch lies to the left of its walk
+            nodes = node_by_run_end[end[0].id, "START"], node_by_run_end[end[-1].id, "END"]
+            asked[axis].append((*nodes, ahead * size * cos(turn), slender))
+            asked[cross_axis].append((*nodes, left * size * sin(turn), slender))
+    return asked
 
 
-def _ladder_skeleton(island, layout, node_by_run_end, vertex_by_run_end, line_of, diagnostics):
-    """The skeleton of a ladder island: coordinates straight from the constraint, no solve.
-
-    Every node keeps the place the constraint gives it, so the residual is
-    zero and no length equation is solved. The line check does not
-    apply: the axes come from the constraint, not from the lines.
-    """
-
-    roles, signs, coordinates, pins = layout
-    axes = tuple(AxisSolve(axis_name, coordinates[axis_name], 0.0, (), 0) for axis_name in ("AXIS_A", "AXIS_B"))
-    return IslandSkeleton(
-        island.id, node_by_run_end, roles, axes[0], axes[1], tuple(diagnostics),
-        line_by_run=line_of,
-        orientation_by_run=signs,
-        frame=LADDER_LAYOUT,
-        vertex_by_run_end=vertex_by_run_end,
-        ladder_pins=pins,
-    )
-
-
-def _strip_uses_close(uses, runs_by_use, node_by_run_end) -> bool:
-    """The uses, in the constraint's order, chain END -> START around the loop.
-
-    A use's runs follow the loop direction, so its start node is the one
-    run START that no run of the use ends on, and its end node vice versa.
-    """
-
-    ends_of_use = []
-    for use in uses:
-        starts = [node_by_run_end[(e.id, "START")] for e in runs_by_use[use]]
-        ends = [node_by_run_end[(e.id, "END")] for e in runs_by_use[use]]
-        open_starts = [node for node in starts if node not in ends]
-        open_ends = [node for node in ends if node not in starts]
-        if len(open_starts) != 1 or len(open_ends) != 1:
-            return False
-        ends_of_use.append((open_starts[0], open_ends[0]))
-    return all(ends_of_use[i][1] == ends_of_use[(i + 1) % len(uses)][0] for i in range(len(uses)))
+def _unlaid_forms(forms, shapes, roles, signs, node_by_run_end, axis_a, axis_b):
+    """The forms this island cannot lay, each with its reason."""
+    refused = []
+    for form, (first, _, second, _) in zip(forms, shapes):
+        rails = (*first, *second)
+        if any(roles[e.id] == "OBLIQUE" or e.id not in signs for e in rails):
+            refused.append((form.patch_id, "NOT_TIED_TO_THE_LATTICE"))
+            continue
+        steps = []
+        for e in rails:
+            own, across = (axis_a, axis_b) if roles[e.id] == "AXIS_A" else (axis_b, axis_a)
+            start, end = (node_by_run_end[e.id, role] for role in ("START", "END"))
+            if {start, end} <= own.coordinate_by_node.keys() & across.coordinate_by_node.keys():
+                steps.append(signs[e.id] * (own.coordinate_by_node[end] - own.coordinate_by_node[start]))
+        if len(steps) < len(rails):
+            refused.append((form.patch_id, "CONTRADICTS_MEASURED_LENGTHS"))
+        elif min(steps) <= 0.:
+            refused.append((form.patch_id, "RAIL_COLLAPSES"))
+    return tuple(refused)
 
 
 def _line_id(ids) -> str:

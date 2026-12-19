@@ -12,8 +12,7 @@ Usage:
       --objects Arc,collumn --straighten Arc,collumn --out result.blend \
       [--world-up 0,0,1 | --no-filter] [--angle 45] [--pins-only] [--no-unwrap]
 
-Per object: Pass 0, Pass 1, Pass 2 (Straighten Strips on for --straighten;
-Straighten Bevel Strips on unless --no-bevel-strips), Pass 3 (the user filter
+Per object: Pass 0, Pass 1, Pass 2 (Straighten Strips on for --straighten), Pass 3 (the user filter
 "vertical apart from horizontal", on by default with +Z up; --no-filter runs
 the pipeline default, no filter), the skeleton solve, then the quilts are laid
 into a new UV layer "Scaffold" by the core write boundary
@@ -70,7 +69,6 @@ def main() -> int:
     parser.add_argument("--out", required=True)
     parser.add_argument("--scale", type=float, default=0.25)
     parser.add_argument("--no-unwrap", action="store_true")
-    parser.add_argument("--no-bevel-strips", action="store_true", help="Pass 2 with straighten_bevel_strips off")
     parser.add_argument(
         "--world-up", default="0,0,1",
         help="Pass 3 user filter up axis in world space (default +Z), turned into each object's space by its "
@@ -105,9 +103,7 @@ def _write_object(obj, straighten_strips: bool, args) -> str:
 
     source = read_source_mesh_from_blender(SimpleNamespace(object=obj))
     context = run_pass_1_relations(run_pass_0(source))
-    context = run_pass_2_features(context, FeatureOptions(
-        straighten_strips=straighten_strips, straighten_bevel_strips=not args.no_bevel_strips,
-    ))
+    context = run_pass_2_features(context, FeatureOptions(straighten_strips=straighten_strips))
     world_up = args.world_up
     if world_up is not None:  # FilterOptions.world_up is a direction in the mesh's own space
         from mathutils import Vector

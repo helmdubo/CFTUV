@@ -524,8 +524,8 @@ def apply_stations(context, result, plans):
                                            for v in context.source_snapshot.faces[f].vertex_ids}
                 else:
                     complete = s.frame in ("FRAME_FREE", "STRIP")
-                if (not complete or s.rows_a or s.rows_b or s.ladder_ties
-                        or s.ladder_pins or s.profile_rows or s.profile_grid_pinned or s.station_axis
+                if (not complete or s.rows_a or s.rows_b
+                        or s.profile_rows or s.profile_grid_pinned or s.station_axis
                         or result.has_invalid_skeleton({key})):
                     raise ValueError("EXISTING_GUIDE")
                 pending[key] = _pins(context, result, plan, key, groups[key], stitched[key], slits[key], measured)

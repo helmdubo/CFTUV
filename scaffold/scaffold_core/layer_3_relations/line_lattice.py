@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from heapq import heappop, heappush
 from math import atan2, fsum, isclose, pi
+from types import MappingProxyType
 from typing import Mapping, NamedTuple
 
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
@@ -771,6 +772,7 @@ def mesh_lattice(
     geometry: GeometryFactSnapshot,
     topology: SurfaceModel,
     source: SourceMeshSnapshot,
+    parallel: Mapping[PatchId, tuple[str, ...]] = MappingProxyType({}),
 ) -> MeshLattice:
     """Every patch lattice, the relations of every pair at each node, the skeleton and its conflicts.
 
@@ -787,7 +789,8 @@ def mesh_lattice(
     that is the solver's. The skeleton joins supports by carrying relations
     across straight hinge runs (of a SEAM_SELF Chain and of a slit too). Odd
     cycles and rings are named; choosing the hinge to cut is the planner's.
-    build_relation_snapshot calls it once and stores the result.
+    build_relation_snapshot calls it once and stores the result. parallel names, for a patch with a declared form
+    (Layer 4), its one parallel class: the directions in space of a bent rail say nothing of the sheet.
     """
     index = _Index(relations, geometry, topology, source)
     patches, views = [], []
@@ -796,8 +799,9 @@ def mesh_lattice(
         views.append(view)
         facts = geometry.patch_facts.get(patch_id)
         parallel_uncertain = {}
-        classes = _parallel_classes(view, facts, boundary_normals(view.runs, geometry).get(patch_id), index,
-                                    parallel_uncertain)
+        classes = (tuple((view.line_of[run], run) for run in parallel[patch_id]),) if patch_id in parallel else \
+            _parallel_classes(view, facts, boundary_normals(view.runs, geometry).get(patch_id), index,
+                              parallel_uncertain)
         components = []
         groups = partition_lines(view.runs, view.line_of, view.strength, view.corners, view.bridged,
                                  rank=view.rank, components=components,
@@ -1239,14 +1243,14 @@ def chord_errors(runs, geometry):
     return errors
 
 
-def surface_support(runs, line_of, lengths, stitched, fixed_uses):
+def surface_support(runs, line_of, lengths, stitched):
     """Only a measured side or the very same sewn span can justify stations.
 
     A single tangent can carry a corner. A run of tangents on the same
     curve cannot inherit a straight layout from that corner, nor from
     another side that happens to continue the same island line.
     """
-    fixed = [e for e in runs if e.shape_kind is PatchChainShapeKind.SURFACE_LINE or e.patch_chain_id in fixed_uses]
+    fixed = [e for e in runs if e.shape_kind is PatchChainShapeKind.SURFACE_LINE]
     supports = {line_of[e.id] for e in fixed if e.id in line_of}
     sewn = set(stitched)
     spans = {(e.parent_chain_id, frozenset(e.segment_indices)) for e in fixed if e.parent_chain_id in sewn}
@@ -1258,7 +1262,7 @@ def surface_support(runs, line_of, lengths, stitched, fixed_uses):
         ends[piece] = e.end_source_vertex_id
     free = set()
     for e in runs:
-        if e.shape_kind is PatchChainShapeKind.SURFACE_LINE or e.patch_chain_id in fixed_uses:
+        if e.shape_kind is PatchChainShapeKind.SURFACE_LINE:
             continue
         if (e.parent_chain_id, frozenset(e.segment_indices)) in spans:
             continue
@@ -1364,7 +1368,7 @@ def _parallel_targets(memberships, group, sent):
             yield from (line for line, witness in peers if witness == remaining)
 
 
-def partition_lines(runs, line_of, lengths, corners, bridged=(), *, anchor=None, chords=(), drift=0.,
+def partition_lines(runs, line_of, lengths, corners, bridged=(), *, chords=(), drift=0.,
                     direction_by_run=None, flat=(), patch_facts=None, rank=None, components=None, peers=None):
     """Return the two groups relative to the strongest support, or None on conflict.
 
@@ -1384,7 +1388,7 @@ def partition_lines(runs, line_of, lengths, corners, bridged=(), *, anchor=None,
     component of corners and parallels with two lines or more is partitioned
     from the line rank orders first; components receives (seed, lines) of each
     in the order of lengths. Without rank only the strongest support is
-    partitioned, from the anchor when one is given.
+    partitioned.
     """
     if not lengths:
         return {}
@@ -1430,7 +1434,7 @@ def partition_lines(runs, line_of, lengths, corners, bridged=(), *, anchor=None,
                     parallels[line].append((aligned, loop))
 
     if rank is None:
-        seeds = [anchor if anchor is not None else _support_seed(lengths, edges, parallels)]
+        seeds = [_support_seed(lengths, edges, parallels)]
     else:
         found = [(_strongest(lines, rank), lines) for lines in _components(lengths, edges, parallels)]
         if components is not None:

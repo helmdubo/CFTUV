@@ -57,16 +57,8 @@ class SCAFFOLDGRAPH_Settings(bpy.types.PropertyGroup):
     build_stamp: StringProperty(name="Build Stamp", default="")
     straighten_strips: BoolProperty(
         name="Straighten Strips",
-        description="Pass 2 option: lay accepted strip patches as rectangles (applies on Rebuild and Write UV)",
+        description="Pass 2 option: lay strips and bevel strips straight (applies on Rebuild and Write UV)",
         default=False,
-    )
-    straighten_bevel_strips: BoolProperty(
-        name="Straighten Bevel Strips",
-        description=(
-            "Pass 2 option: lay every bevel strip marked by Face Strength whose rails are not both straight "
-            "on its surface from its ladder as a straight strip (applies on Rebuild and Write UV)"
-        ),
-        default=True,
     )
     split_vertical_from_horizontal: BoolProperty(
         name="Split vertical from horizontal",
@@ -222,7 +214,6 @@ class SCAFFOLDGRAPH_OT_WriteUV(bpy.types.Operator):
             settings = context.scene.scaffold_graph_debug_settings
             options = FeatureOptions(
                 straighten_strips=bool(settings.straighten_strips),
-                straighten_bevel_strips=bool(settings.straighten_bevel_strips),
             )
             world_up, angle = filter_from_settings(settings)
             world_up = object_space_up(getattr(context, "object", None), world_up)
@@ -325,7 +316,6 @@ class SCAFFOLDGRAPH_PT_Panel(bpy.types.Panel):
         )
         col.operator("scaffold_graph_debug.refresh", text="Rebuild", icon="FILE_REFRESH")
         col.prop(settings, "straighten_strips", toggle=True)
-        col.prop(settings, "straighten_bevel_strips", toggle=True)
         col.prop(settings, "split_vertical_from_horizontal", toggle=True)
         row = col.row(align=True)
         axis = row.row(align=True)
