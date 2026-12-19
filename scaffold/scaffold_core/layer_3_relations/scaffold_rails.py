@@ -26,7 +26,6 @@ from scaffold_core.layer_3_relations.model import (
     RunEndpointJunction,
     ScaffoldRailSegment,
 )
-from scaffold_core.layer_3_relations.run_corners import _arriving_leaving
 
 
 STATION_CROSSING_KIND = "SHARED_CHAIN"
@@ -38,30 +37,6 @@ class MemberTraceEndpoints:
 
     start_trace_node_id: str | None
     end_trace_node_id: str | None
-
-
-def _corners(relations, runs, junctions):
-    """Match END to START on the same occurrence, even on a two-use loop."""
-    records = defaultdict(list)
-    for corner in relations.run_corner_relations:
-        pair = _arriving_leaving(corner)
-        if not pair:
-            continue
-        a, b = map(runs.get, pair)
-        junction = junctions.get(corner.run_endpoint_junction_id)
-        if (a and b and junction and len(corner.vertex_ids) == 1
-                and a.patch_id == b.patch_id == corner.patch_id and a.loop_id == b.loop_id
-                and a.end_source_vertex_id == b.start_source_vertex_id == junction.source_vertex_id
-                and corner.vertex_ids[0] in junction.topology_vertex_ids):
-            records[a.patch_chain_id, b.patch_chain_id, corner.vertex_ids[0]].append(corner)
-    return records
-
-
-def unique_turns(relations: RelationSnapshot):
-    """The corner of each pair of terminal runs (arriving, leaving) that is the only one on its occurrence."""
-    runs = {e.id: e for e in relations.patch_chain_directional_evidence}
-    turns = _corners(relations, runs, {j.id: j for j in relations.run_endpoint_junctions})
-    return {_arriving_leaving(cs[0]): cs[0] for cs in turns.values() if len(cs) == 1}
 
 
 def span_terminal(spans, uid, end):

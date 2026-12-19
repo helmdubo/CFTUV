@@ -925,16 +925,15 @@ def _corner_items(look, relations, run_offsets) -> list[dict[str, Any]]:
             category = "RIGHT_CONVEX" if corner.interior_angle_sum < math.pi else "RIGHT_REFLEX"
         else:
             category = "OTHER"
-        positions = [_vertex_position(look, vertex_id) for vertex_id in corner.vertex_ids]
-        positions = [position for position in positions if position is not None]
-        if not positions:
+        position = _source_position(look, corner.source_vertex_id)
+        if position is None:
             continue
         pulls = [
             tuple(run_offsets[run_id]["record"]["offset_vector"])
             for run_id in (corner.first_directional_evidence_id, corner.second_directional_evidence_id)
             if run_id in run_offsets
         ]
-        center = _add(_mean(positions), _mean(pulls) if pulls else (0.0, 0.0, 0.0))
+        center = _add(position, _mean(pulls) if pulls else (0.0, 0.0, 0.0))
         color = CORNER_COLORS[category]
         items.append({
             "corner_id": corner.id,
@@ -1035,15 +1034,16 @@ def _junction_items(look, relations) -> list[dict[str, Any]]:
         if junction.anchor_scaffold_node_id is not None:
             valence_by_node[junction.anchor_scaffold_node_id] += len(junction.incident_run_endpoint_occurrences)
     rows = [
-        ("SCAFFOLD_NODE", node.id, node.vertex_ids, valence_by_node.get(node.id, 0))
+        ("SCAFFOLD_NODE", node.id, [_vertex_position(look, vertex_id) for vertex_id in node.vertex_ids],
+         valence_by_node.get(node.id, 0))
         for node in sorted(relations.scaffold_nodes, key=lambda item: item.id)
     ] + [
-        ("RUN_ENDPOINT_JUNCTION", junction.id, junction.topology_vertex_ids, len(junction.incident_run_endpoint_occurrences))
+        ("RUN_ENDPOINT_JUNCTION", junction.id, [_source_position(look, junction.source_vertex_id)],
+         len(junction.incident_run_endpoint_occurrences))
         for junction in sorted(relations.run_endpoint_junctions, key=lambda item: item.id)
     ]
     items = []
-    for kind, item_id, vertex_ids, valence in rows:
-        positions = [_vertex_position(look, vertex_id) for vertex_id in vertex_ids]
+    for kind, item_id, positions, valence in rows:
         positions = [position for position in positions if position is not None]
         if not positions:
             continue

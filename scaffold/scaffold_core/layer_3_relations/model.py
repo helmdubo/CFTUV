@@ -279,13 +279,9 @@ class RunEndpointJunction:
     """Evidence node for directional-run endpoints inside final PatchChains."""
 
     id: str
-    topology_vertex_ids: tuple[VertexId, ...]
-    source_vertex_id: SourceVertexId | None
+    source_vertex_id: SourceVertexId
     incident_run_endpoint_occurrences: tuple[tuple[str, PatchChainEndpointRole], ...]
-    incident_patch_ids: tuple[PatchId, ...]
     anchor_scaffold_node_id: str | None
-    confidence: float
-    evidence: tuple[Evidence, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -473,23 +469,21 @@ class PatchChainSpan:
 class RunCornerRelation:
     """Evidence-only corner between two directional-run ends in one patch-use view.
 
-    The pair is one that DD-45 in-patch continuation considers at a
-    RunEndpointJunction: same patch and loop, the same vertex occurrence.
-    interior_angle_sum is the patch's own face-fan angle at that occurrence
-    (the DD-45 data). STRAIGHT pairs are exactly the IN_PATCH_GEODESIC
-    crossings. It creates no family, crossing, rail or node.
+    The END of a run and the START of the next run in the walk of their loop.
+    interior_angle_sum is the angle of the patch's own face fan between them,
+    with its Layer 2 error. It creates no family, crossing, rail or node.
     """
 
     id: str
     kind: RunCornerKind
-    run_endpoint_junction_id: str
     patch_id: PatchId
-    vertex_ids: tuple[VertexId, ...]
+    source_vertex_id: SourceVertexId
     first_directional_evidence_id: str
     first_endpoint_role: PatchChainEndpointRole
     second_directional_evidence_id: str
     second_endpoint_role: PatchChainEndpointRole
     interior_angle_sum: float
+    angle_error_radians: float
     confidence: float
     evidence: tuple[Evidence, ...] = ()
     # Rule C mark: the angle lies within its measurement error of the corner

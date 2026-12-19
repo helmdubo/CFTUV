@@ -12,8 +12,9 @@ from dataclasses import replace
 import pytest
 
 from scaffold_core.layer_3_relations import build
+from scaffold_core.layer_3_relations.run_corners import turns
 from scaffold_core.layer_3_relations.scaffold_rails import (
-    PatchChainLines, cut_scaffold_rail, family_contacts, span_terminal, unique_turns,
+    PatchChainLines, cut_scaffold_rail, family_contacts, span_terminal,
 )
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
@@ -56,7 +57,7 @@ def test_a_cut_opens_only_the_requested_transitions_and_twin_stations(reverse):
 
 def _corner(rel, before, after):
     spans = rel.patch_chain_spans
-    return unique_turns(rel)[span_terminal(spans, before.id, -1), span_terminal(spans, after.id, 0)]
+    return turns(rel.run_corner_relations)[span_terminal(spans, before.id, -1), span_terminal(spans, after.id, 0)]
 
 
 def _statuses(graph):
@@ -105,7 +106,7 @@ def test_geodesic_comes_from_the_recorded_corner_even_on_a_partial_border(monkey
     assert any({a, b} == set(p.ordered_member_directional_evidence_ids) for p in _pieces(lines, ()))
     original = build.build_run_corner_relations
     monkeypatch.setattr(build, "build_run_corner_relations",
-                        lambda *args: tuple(c for c in original(*args) if c.id != corner.id))
+                        lambda *args: (tuple(c for c in original(*args)[0] if c.id != corner.id), ()))
     changed = run_pass_1_relations(run_pass_0(source))
     graph = inspect_chain_structure(changed)
     remaining = PatchChainLines(changed.relation_snapshot)

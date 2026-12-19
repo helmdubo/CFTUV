@@ -42,8 +42,8 @@ from scaffold_core.layer_3_relations.model import (
     PatchChainSpan,
     RunCornerKind,
 )
-from scaffold_core.layer_3_relations.run_corners import _arriving_leaving
-from scaffold_core.layer_3_relations.scaffold_rails import span_terminal, unique_turns
+from scaffold_core.layer_3_relations.run_corners import _arriving_leaving, turns
+from scaffold_core.layer_3_relations.scaffold_rails import span_terminal
 
 
 # Split runs of a Chain that also keeps its chord run for another use are
@@ -195,7 +195,7 @@ class BoundaryLines:
     def __init__(self, relations):
         self.spans = relations.patch_chain_spans
         self.runs = {e.id: e for e in relations.patch_chain_directional_evidence}
-        self.corners = unique_turns(relations)
+        self.corners = turns(relations.run_corner_relations)
 
     def terminal(self, use, end, crossing):
         spans = self.spans.get(use.id)
