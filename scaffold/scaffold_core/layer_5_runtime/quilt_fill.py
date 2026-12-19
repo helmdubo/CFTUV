@@ -16,9 +16,9 @@ from dataclasses import dataclass, replace
 from math import dist, fsum, hypot, log, sqrt
 
 from scaffold_core.layer_2_geometry.measures import (
-    cross, dot, float32_half_widths, length, subtract,
+    RESIDUAL_TOLERANCE_PER_SPAN, cross, dot, float32_half_widths, length, subtract,
 )
-from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE, RESIDUAL_TOLERANCE_PER_SPAN
+from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE
 from scaffold_core.layer_5_runtime.conformal import DEFAULT_PROXIMITY, edge_components, solve_conformal
 from scaffold_core.layer_5_runtime.islands import _triangles_overlap
 from scaffold_core.layer_5_runtime.relief_fill import (

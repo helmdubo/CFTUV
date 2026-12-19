@@ -38,6 +38,8 @@ from scaffold_core.layer_2_geometry.measures import (
     direction_roundoff,
     dot,
     float32_half_widths,
+    is_across_the_face,
+    keeps_lengths,
     length,
     max_line_distance,
     normalize,
@@ -45,6 +47,7 @@ from scaffold_core.layer_2_geometry.measures import (
     segment_points,
     polyline_chord_area_vector,
     scale,
+    single_fold,
     subtract,
     triangle_area_normal_centroid,
 )
@@ -65,7 +68,6 @@ def build_geometry_facts(
 
     diagnostics: list[Diagnostic] = []
     widths = {v: float32_half_widths(p.position) for v, p in source.vertices.items()}
-    radii = {v: length(w) for v, w in widths.items()}
     patch_facts = {
         patch.id: _build_patch_geometry_facts(source, patch, diagnostics, widths)
         for patch in topology.patches.values()
@@ -75,8 +77,9 @@ def build_geometry_facts(
         for chain in topology.chains.values()
     }
     selected_face_ids = _selected_face_ids(source)
-    corner_angles = {f: _face_corner_angles(source, f) for f in selected_face_ids
-                     if len(source.faces[f].vertex_ids) >= 3}
+    corners = {f: _face_corner_angles(source, f) for f in selected_face_ids if len(source.faces[f].vertex_ids) >= 3}
+    corner_angles = {f: angles for f, (angles, _) in corners.items()}
+    corner_errors = {f: errors for f, (_, errors) in corners.items()}
     source_vertex_angle_sums = _source_vertex_angle_sums(source, corner_angles)
     source_vertex_boundary_flags = _source_vertex_boundary_flags(source, selected_face_ids)
     vertex_facts = {
@@ -89,7 +92,7 @@ def build_geometry_facts(
         )
         for vertex in topology.vertices.values()
     }
-    local_face_fan_facts = _build_local_face_fan_geometry_facts(source, topology, corner_angles, radii)
+    local_face_fan_facts = _build_local_face_fan_geometry_facts(source, topology, corner_angles, corner_errors)
     patch_chain_facts = _build_patch_chain_geometry_facts(source, topology, chain_facts, patch_facts)
     return GeometryFactSnapshot(
         patch_facts=patch_facts,
@@ -580,39 +583,69 @@ def _source_vertex_angle_sums(
     return dict(angle_sums)
 
 
-def _face_corner_angles(source: SourceMeshSnapshot, source_face_id: SourceFaceId) -> tuple[float, ...]:
-    """Interior angles of a face at its corners, in corner order.
+def _face_corner_angles(
+    source: SourceMeshSnapshot, source_face_id: SourceFaceId
+) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """Interior angles of a face at its corners on its own surface, in corner order, and their errors.
 
-    The angle between the two edges alone reads a reflex corner of an n-gon
-    as its complement to a full turn. The winding of the face gives one of
-    three readings, the nearest one: the plain angle where the corner turns
-    with the face, its complement (reflex) where it turns against it, and pi
-    where the plane of the corner is square to the face. There a fold of the
-    face meets its boundary, and the boundary goes straight on over it. The
-    corners of a simple polygon sum to (n - 2) * pi: when the plain reading
-    is closer to that sum (a self-crossing or strongly folded face, where
-    the winding says nothing), the face keeps the plain reading.
+    A bent face with a single fold (single_fold) is measured: a corner is the
+    sum of its angles in the two flat parts.
+
+    Any other face is read. The angle between the two edges alone reads a
+    reflex corner of an n-gon as its complement to a full turn. The winding
+    of the face gives one of three readings, the nearest one: the plain angle
+    where the corner turns with the face, its complement (reflex) where it
+    turns against it, and pi where the plane of the corner is square to the
+    face. The corners of a simple polygon sum to (n - 2) * pi: when the plain
+    reading is closer to that sum (a self-crossing or strongly folded face,
+    where the winding says nothing), the face keeps the plain reading.
+
+    "Nearest" is a threshold, is_across_the_face: the reading jumps there by
+    the turn of the corner in space. The error of a corner read straight, and
+    of one that its error can carry over the threshold, holds all of that turn.
     """
 
     vertex_ids = source.faces[source_face_id].vertex_ids
     count = len(vertex_ids)
     points = tuple(_source_vertex_point(source, vertex_id) for vertex_id in vertex_ids)
+    edges = tuple(subtract(points[(index + 1) % count], points[index]) for index in range(count))
+    radii = tuple(length(float32_half_widths(point)) for point in points)
+    edge_errors = tuple(direction_roundoff(length(edge), radii[index] + radii[(index + 1) % count])
+                        for index, edge in enumerate(edges))
+    errors = tuple(edge_errors[index - 1] + error for index, error in enumerate(edge_errors))
     plain = tuple(
         angle_between(subtract(points[index - 1], points[index]), subtract(points[(index + 1) % count], points[index]))
         for index in range(count)
     )
     if count <= 3:
-        return plain
+        return plain, errors
     face_normal = _face_fan_normal(source, (source_face_id,))
-    corner_normals = [cross(subtract(points[i], points[i - 1]), subtract(points[(i + 1) % count], points[i]))
-                      for i in range(count)]
+    corner_normals = [cross(edges[index - 1], edge) for index, edge in enumerate(edges)]
     windings = [dot(normal, face_normal) for normal in corner_normals]  # of the length of the normal: 1, 0 or -1
+    spans = tuple(map(length, corner_normals))
     wound = tuple(
-        pi if abs(winding) < length(normal) - abs(winding) else 2.0 * pi - angle if winding < 0.0 else angle
-        for winding, normal, angle in zip(windings, corner_normals, plain)
+        pi if is_across_the_face(winding, span) else 2.0 * pi - angle if winding < 0.0 else angle
+        for winding, span, angle in zip(windings, spans, plain)
     )
     simple_sum = (count - 2) * pi
-    return wound if abs(sum(wound) - simple_sum) <= abs(sum(plain) - simple_sum) else plain
+    read = wound if abs(sum(wound) - simple_sum) <= abs(sum(plain) - simple_sum) else plain
+    positions = dict(zip(vertex_ids, points))
+    flat = {v: subtract(point, scale(face_normal, dot(point, face_normal))) for v, point in positions.items()}
+    fold = None if keeps_lengths(vertex_ids, positions, flat) else single_fold(vertex_ids, positions)
+    if fold:
+        parts = defaultdict(float)
+        for side in fold[0]:
+            rim = [positions[v] for v in side]
+            for index, v in enumerate(side):
+                parts[v] += angle_between(subtract(rim[index - 1], rim[index]),
+                                          subtract(rim[(index + 1) % len(rim)], rim[index]))
+        return tuple(parts[v] for v in vertex_ids), errors
+    # The corner normal is off by its error over the sine of the turn, which its length holds: so much less may wind.
+    reach = (error * length(edges[index - 1]) * length(edges[index]) for index, error in enumerate(errors))
+    return read, tuple(
+        error + pi - angle if is_across_the_face(max(abs(winding) - off, 0.0), span) else error
+        for error, angle, winding, off, span in zip(errors, plain, windings, reach, spans)
+    )
 
 
 def _source_vertex_boundary_flags(
@@ -636,7 +669,7 @@ def _build_local_face_fan_geometry_facts(
     source: SourceMeshSnapshot,
     topology: SurfaceModel,
     corner_angles: dict[SourceFaceId, tuple[float, ...]],
-    radii: dict[SourceVertexId, float],
+    corner_errors: dict[SourceFaceId, tuple[float, ...]],
 ) -> dict[str, LocalFaceFanGeometryFacts]:
     face_to_patch_id = {
         source_face_id: patch.id
@@ -644,15 +677,6 @@ def _build_local_face_fan_geometry_facts(
         for source_face_id in patch.source_face_ids
     }
     selected_face_ids = tuple(face_to_patch_id)
-    corner_errors = {}
-    for face_id in corner_angles:
-        ids = source.faces[face_id].vertex_ids
-        edge_errors = tuple(
-            direction_roundoff(length(subtract(source.vertices[b].position, source.vertices[a].position)),
-                               radii[a] + radii[b])
-            for a, b in zip(ids, ids[1:] + ids[:1])
-        )
-        corner_errors[face_id] = tuple(edge_errors[i - 1] + error for i, error in enumerate(edge_errors))
     edge_incidence = _selected_edge_incidence(source, selected_face_ids)
     boundary_mark_edge_ids = _marked_patch_boundary_edge_ids(source)
     edge_ids_by_vertex: dict[SourceVertexId, list[SourceEdgeId]] = defaultdict(list)

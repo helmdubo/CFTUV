@@ -13,11 +13,10 @@ from math import isclose, isfinite
 
 from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
-from scaffold_core.layer_2_geometry.measures import dot
+from scaffold_core.layer_2_geometry.measures import RESIDUAL_TOLERANCE_PER_SPAN, dot
 from scaffold_core.layer_3_relations.belts import Panels
 from scaffold_core.layer_3_relations.line_lattice import walks
 from scaffold_core.layer_3_relations.model import DihedralKind
-from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE_PER_SPAN
 from scaffold_core.layer_5_runtime.islands import seam_rigidity
 from scaffold_core.pipeline.context import PipelineContext
 from scaffold_core.pipeline.loop_outline import projected_winding

@@ -58,6 +58,7 @@ from scaffold_core.tests.fixtures.cylinder_tube import (
 )
 from scaffold_core.tests.fixtures.extruded_cross import make_extruded_cross_source
 from scaffold_core.tests.fixtures.l_corridor_tunnel import make_l_corridor_tunnel_seamed_folds_source
+from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.fixtures.l_shape import make_two_quad_l_source_with_seam_on_shared_edge
 from scaffold_core.tests.fixtures.single_patch import make_single_quad_source
 from scaffold_core.tests.fixtures.tube_with_cap import make_tube_with_cap_source
@@ -289,7 +290,10 @@ def test_warped_single_face_is_unresolved_with_a_law_mismatch_diagnostic() -> No
 @pytest.mark.parametrize("lift", (0.0, 0.5))
 def test_a_side_straight_on_its_face_has_no_law_mismatch(lift) -> None:
     # Lifted, the face folds across the side: the side turns in depth only, as the law of DD-48 says.
-    relations = _relations(make_single_pentagon_source(lift=lift))
+    # The fold runs from v1 to v4. (The single pentagon has its fold from v0 to v2: its corner v1 turns in the surface.)
+    points = {"v0": (0.0, 0.0, 0.0), "v1": (1.0, 0.0, 0.0), "v2": (2.0, 0.0, lift),
+              "v3": (2.0, 2.0, lift), "v4": (1.0, 2.0, 0.0), "v5": (0.0, 2.0, 0.0)}
+    relations = _relations(_mesh("folded", points, [tuple(points)]))
 
     first = _pieces(relations, "patch_chain:patch:seed:f0:0:0")[0]
     assert first.kind is LINE and first.segment_indices == (0, 1)
