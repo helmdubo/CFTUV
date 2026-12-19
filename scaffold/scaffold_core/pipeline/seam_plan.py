@@ -13,7 +13,7 @@ from math import acos, fsum
 
 from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
-from scaffold_core.layer_2_geometry.measures import dot, normalize, subtract
+from scaffold_core.layer_2_geometry.measures import dot, normalize
 from scaffold_core.layer_3_relations.belts import Panels
 from scaffold_core.layer_3_relations.line_lattice import chain_order, source_order, walks
 from scaffold_core.layer_3_relations.roundoff import structural_match
@@ -141,9 +141,7 @@ class CycleOpening:
 
     cut: str
     alignment: float
-    position: tuple[float, float, float]
-    default_by_position: bool
-    default_by_source: bool = False
+    default_by_source: bool
 
 
 def _support_normal(geo, seam, patch):
@@ -156,18 +154,6 @@ def _support_normal(geo, seam, patch):
     weighted = (tuple(s.length * x for x in n) for s, n in zip(segments, side.segment_side_normals))
     normal = normalize(tuple(map(fsum, zip(*weighted))))
     return normal if any(normal) else None
-
-
-def _support_anchor(a, b, x, y, cosine):
-    """Nearest point of the two support planes' intersection to the rail midpoint."""
-    if x == y:
-        return x
-    centre = tuple((p + q) / 2 for p, q in zip(x, y))
-    det = 1 - cosine * cosine
-    if det <= DEFAULT_FLOAT_EPSILON:
-        return centre
-    u, v = dot(a, subtract(x, centre)), dot(b, subtract(y, centre))
-    return tuple(p + ((u - cosine*v)*m + (v - cosine*u)*n) / det for p, m, n in zip(centre, a, b))
 
 
 def _support_opening(context, rails, bridges, rules, adjacent):
@@ -187,15 +173,6 @@ def _support_opening(context, rails, bridges, rules, adjacent):
     if any(d.kind is SeamDirectiveKind.SPLIT for u in rails if (d := rules.get(u.chain_id))):
         return None
 
-    # Canonicalise only the spatial tie break in units of the belt extent.
-    box = tuple(zip(*(starts + ends)))
-    span = max(max(c) - min(c) for c in box)
-    minima = tuple(map(min, box))
-    def spatial_key(point):
-        return tuple(round((x - lo) / span, 9) for x, lo in zip(point, minima))
-
-    points = {u.chain_id: tuple((x+y)/2 for x, y in zip(a, b)) for u, a, b in zip(rails, starts, ends)}
-    intrinsic = context.filter_snapshot and context.filter_snapshot.options.intrinsic
     order = chain_order(context.topology_snapshot, context.source_snapshot)
     seams = [u.chain_id for u in rails]
     panels = [u.patch_id for u in rails]
@@ -218,15 +195,9 @@ def _support_opening(context, rails, bridges, rules, adjacent):
         b = _support_normal(geo, adjacent[pair[-1]], other)
         if a is None or b is None:
             return None
-        cosine = dot(a, b)
-        position = _support_anchor(a, b, points[pair[0]], points[pair[-1]], cosine)
-        if intrinsic:
-            support = tuple(sorted(len(context.topology_snapshot.patches[p].loop_ids) for p in (patch, other)))
-            tie_key = min(map(order.get, choices))
-        else:
-            support, tie_key = (), spatial_key(position)
-        rank = min(preference.values()), cosine, support, tie_key
-        candidates.append((rank, preference, position))
+        support = tuple(sorted(len(context.topology_snapshot.patches[p].loop_ids) for p in (patch, other)))
+        rank = min(preference.values()), dot(a, b), support, min(map(order.get, choices))
+        candidates.append((rank, preference))
     if not candidates:
         return None
     # Tie relative to the minimum at each priority. Rounding into buckets
@@ -240,18 +211,10 @@ def _support_opening(context, rails, bridges, rules, adjacent):
         best = min(c[0][i] for c in candidates)
         candidates = [c for c in candidates if tied(c[0][i], best)]
     support = min(c[0][2] for c in candidates)
-    peers = [c for c in candidates if c[0][2] == support]
-    key = min(c[0][3] for c in peers)
-    winners = [c for c in peers if c[0][3] == key]
-    if len(winners) != 1:
-        raise ValueError("CYCLE_CUT_AMBIGUOUS_SUPPORT")
-    (score, *_), preference, position = winners[0]
+    peers = {rank[3]: (rank[0], preference) for rank, preference in candidates if rank[2] == support}
+    score, preference = peers[min(peers)]  # a tie: the first seam in source order
     weakest = [k for k, value in preference.items() if tied(value, score)]
-    if len({points[k] for k in weakest}) != len(weakest):
-        raise ValueError("CYCLE_CUT_AMBIGUOUS_RAIL")
-    by_default = len(weakest) > 1 or len(peers) > 1
-    cut = min(weakest, key=order.get if intrinsic else points.get)
-    return CycleOpening(cut, score, position, by_default and not intrinsic, bool(by_default and intrinsic))
+    return CycleOpening(min(weakest, key=order.get), score, len(weakest) > 1 or len(peers) > 1)
 
 
 def _wall_rings(context, structure):

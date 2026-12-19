@@ -345,6 +345,8 @@ def align_axis_rows(solve, frame, drift, equalities, locked):
     values = {components[n]: value for n, value in after.items()}
     worst = 0.0
     for a, b, length, _ in equations:
+        if a not in values:
+            continue  # a group without a frame and off the gauge has no place
         span = values[b] - values[a]
         if span * length <= 0.0:
             return solve, "DIRECTION"

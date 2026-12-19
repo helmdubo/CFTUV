@@ -258,8 +258,8 @@ def apply_profile_rails(context: PipelineContext, result: SolveResult,
             outcomes[island] = ProfileOutcome(island, patch, "REFUSED", "INVALID_SKELETON")
             notes.append(f"PROFILE_RAIL_REFUSED {island} INVALID_SKELETON")
             continue
-        if (island in conflicts or not snapshot or snapshot.frame != "FRAME_FREE" or snapshot.rows_a
-                or snapshot.rows_b or snapshot.profile_grid_pinned):
+        if (island in conflicts or not snapshot or snapshot.frame != "FRAME_FREE"
+                or snapshot.profile_grid_pinned):
             outcomes[island] = ProfileOutcome(island, patch, "REFUSED", "EXISTING_GUIDE")
             notes.append(f"PROFILE_RAIL_REFUSED {island} EXISTING_GUIDE")
             continue
@@ -295,7 +295,9 @@ def apply_profile_rails(context: PipelineContext, result: SolveResult,
             snapshot = replace(snapshot, runs=runs)
             reason = "RELEASED"
             notes.append(f"PROFILE_RAIL_RELEASED {island} {patch} {len(rail)}/{len(pins[patch])}")
-        snapshots[island] = replace(snapshot, profile_rows=(proposal.shell_id, rows), reference_rows=None)
+        # The rows of the solve go with the pins they aligned.
+        snapshots[island] = replace(snapshot, rows_a=(), rows_b=(), profile_rows=(proposal.shell_id, rows),
+                                    reference_rows=None)
         outcomes[island] = ProfileOutcome(island, patch, "APPLIED", reason)
         for new in changes[patch]:
             old = by_site.pop(new.vertex_id, None)
