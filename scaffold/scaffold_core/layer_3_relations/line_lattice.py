@@ -1297,7 +1297,7 @@ def surface_support(runs, line_of, lengths, stitched, fixed_uses):
 
 
 def _support_seed(lengths, edges, parallels):
-    """Rank each connected component once, counting only supported lengths; a tie by the order of lengths."""
+    """Rank each connected component once, counting only supported lengths; a tie within tau by the order of lengths."""
     seen = set()
     visited = set()
     choices = []
@@ -1322,9 +1322,9 @@ def _support_seed(lengths, edges, parallels):
                     pending.append(other)
         choices.append((fsum(lengths[line] for line in members), members))
     weight = max(total for total, _ in choices)
-    candidates = {line for total, lines in choices if isclose(total, weight) for line in lines}
+    candidates = {line for total, lines in choices if relative_match(weight - total, weight) for line in lines}
     longest = max(lengths[line] for line in candidates)
-    return next(line for line in lengths if line in candidates and isclose(lengths[line], longest))
+    return next(line for line in lengths if line in candidates and relative_match(longest - lengths[line], longest))
 
 
 def _components(lengths, edges, parallels):

@@ -50,7 +50,7 @@ DIGITS = re.compile(r"\.\d")
 POSITIONS = {"position", "start_position", "end_position"}
 POSITION_LAYERS = ("layer_3_relations/", "layer_4_features/", "pipeline/", "layer_5_runtime/")
 POSITION_EXEMPT = {"layer_5_runtime/uv_transfer.py", "layer_5_runtime/uv_quality.py", "pipeline/height_layout.py"}
-DEBTS = 3  # CUT-4 paid 3 (two graph relations, the axes of a patch), CUT-3 the classes of the up axis; 7 recorded by LAT-2, 2 by LAT-4 (K5 seed, the law at 5 degrees), 1 by LAT-5 (the spine graph, a long
+DEBTS = 2  # CUT-8a paid the K5 seed, CUT-4 paid 3 (two graph relations, the axes of a patch), CUT-3 the classes of the up axis; 7 recorded by LAT-2, 2 by LAT-4 (K5 seed, the law at 5 degrees), 1 by LAT-5 (the spine graph, a long
 # base for the lattice); LAT-5 paid 2 (Junction, the B-fields), LAT-6a 1 (the spine graph); a paid debt lowers it
 GROUPS = {  # the three phases of the programme; the rest of the package is shared code below them
     "lattice": ("layer_2_geometry/", "layer_3_relations/", "layer_4_features/"),

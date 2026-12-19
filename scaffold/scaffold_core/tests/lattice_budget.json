@@ -341,14 +341,6 @@
         "growth": "LAT-2"
       },
       {
-        "removes": "ничья затравки острова по порядку исходников",
-        "slice": "LAT-7",
-        "why": "K5: partition_lines без rank — путь солвера (frame_free.bipartition_families); _support_seed берёт ничью по isclose 1e-9, затем первую линию в порядке исходников (CUT-1). Решётка (ранг по ярусам τ и порядку рёбер L0) с LAT-4 ничьи решает; затравка острова в фазе I не меняется (test_supports_equal_within_tolerance_keep_the_support_of_source_order, PHASE-II LAT-7)",
-        "anchors": [
-          "layer_3_relations/line_lattice.py::_support_seed"
-        ]
-      },
-      {
         "removes": "LAW_ERROR_MAX: сверка закона поверхности с 3D-поворотом по 5°, не по τ_angle",
         "slice": "LAT-6",
         "why": "LAT-4 (6b) откатан: закон по τ_angle (0,1 рад) меняет квилты u_rounded_wall_noise_top (f110 переходит в квилт f30/f33/f94, тот становится FRAME_FREE; +5 линий без прямых углов в auto, +1 в up_z); Tier 3 шести мешей без изменений. Нужен разбор кусков, которые закон 5..5,73° держит UNRESOLVED",
