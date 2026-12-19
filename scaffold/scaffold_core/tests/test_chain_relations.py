@@ -13,7 +13,7 @@ import pytest
 
 from scaffold_core.pipeline.bevel_binding import bind_bevels
 from scaffold_core.pipeline.chain_relations import enclosures, chain_relations, patch_chain_roles
-from scaffold_core.pipeline.inspection import inspect_chain_structure
+from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests import test_belt_openings
 from scaffold_core.tests.fixtures.non_manifold import make_three_quad_non_manifold_source

@@ -83,7 +83,6 @@ def patch_quad_ladder_relations_with_reasons(
                 patch_id=patch_id,
                 face_count=len(patch.source_face_ids),
                 readings=readings,
-                confidence=1.0,
             )
         )
     return tuple(relations), reasons

@@ -10,7 +10,8 @@ from collections import Counter
 from dataclasses import replace
 from math import cos, sin
 
-from scaffold_core.pipeline.inspection import inspect_chain_structure, inspect_pipeline_context, inspect_semantics
+from scaffold_core.pipeline.chain_structure import inspect_chain_structure
+from scaffold_core.pipeline.inspection import inspect_semantics
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_3_filters
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.test_bevel_belt_loops import _cube
@@ -48,12 +49,11 @@ def test_rows_require_a_shared_panel_and_matching_levels():
     ctx = run_pass_3_filters(context, FilterOptions((0., 0., 1.)))
     groups = _groups(ctx)
     assert Counter(g.kind for g in groups) == {"OPENING_ROW": 4, "STACKED_ROWS": 2}
-    graph = inspect_pipeline_context(ctx, "structure")["structure"]
-    assert len(graph["compounds"]) == 6
+    relations, traits, _ = inspect_semantics(ctx, inspect_chain_structure(ctx))
     for group in groups:
-        assert len({graph["uses"][k]["patch"] for k in group.members}) == 1
-        assert all(graph["uses"][k]["relations"]["outer_loops"] for k in group.members)
-    assert all("PLANAR_WITH_OPENINGS" in p["traits"]["tags"] for p in graph["patches"].values())
+        assert len({ctx.topology_snapshot.patch_chains[k].patch_id for k in group.members}) == 1
+        assert all(relations[k].outer_loops for k in group.members)
+    assert len(traits) == 2 and all("PLANAR_WITH_OPENINGS" in row["tags"] for row in traits.values())
     assert not _groups(run_pass_3_filters(_facades(stagger=True), FilterOptions((0., 0., 1.))))
 
 

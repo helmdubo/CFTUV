@@ -38,20 +38,18 @@ def test_each_adjacent_pair_has_a_plane_but_the_group_does_not():
     result = measure_chain_plane(context, iter((x, y, z)))
     assert result.status == "NONPLANAR" and result.reason == "OUT_OF_PLANE"
     assert result.deviation > result.roundoff
-    assert result.use_ids == (x.id, y.id, z.id)
     for uses in ((z, x, y), (sides["v6", "v2"], sides["v2", "v1"], sides["v1", "v0"])):
-        assert measure_chain_plane(context, uses) == replace(result, use_ids=tuple(u.id for u in uses))
+        assert measure_chain_plane(context, uses) == result
     # Two disjoint straight uses can be skew or coplanar.
     assert measure_chain_plane(context, [x, z]).status == "NONPLANAR"
     assert measure_chain_plane(context, [x, sides["v2", "v3"]]).status == "PLANAR"
 
 
-def test_two_sides_of_one_chain_retain_their_own_ids_and_give_no_unique_plane():
+def test_two_sides_of_one_chain_give_no_unique_plane():
     context, sides = _cube()
     a, b = sides["v0", "v1"], sides["v1", "v0"]
     assert a.chain_id == b.chain_id and a.orientation_sign == -b.orientation_sign
     result = measure_chain_plane(context, (a, b))
-    assert result.use_ids == (a.id, b.id)
     assert result.status == "COLLINEAR" and result.normal is None and result.extent > 0
     with pytest.raises(FrozenInstanceError):
         result.status = "PLANAR"
@@ -113,4 +111,4 @@ def test_incomplete_or_degenerate_use_invalidates_even_a_planar_subset():
         broken = replace(context, geometry_facts=replace(context.geometry_facts, chain_facts=dict(facts)))
         result = measure_chain_plane(broken, [a, b, c])
         assert result.status == "UNRESOLVED" and result.reason == reason
-        assert result.normal is None and result.use_ids == (a.id, b.id, c.id)
+        assert result.normal is None

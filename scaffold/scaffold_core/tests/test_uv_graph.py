@@ -15,7 +15,6 @@ from math import pi
 import pytest
 
 from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
-from scaffold_core.pipeline.inspection import inspect_pipeline_context
 from scaffold_core.pipeline.chain_relations import patch_chain_roles
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.uv_graph import build_uv_graph, patch_chain_labels
@@ -273,8 +272,6 @@ def test_single_use_loops_close_on_their_own_occurrences():
     assert first["from"] == first["to"] != second["to"] == second["from"]
     assert first["twin"] == second["id"]
     reverse = nodes[second["id"]]["attrs"]
-    observed = inspect_pipeline_context(ctx, "structure")["structure"]["uses"]
-    assert list(observed[reverse["patch_chain_id"]]["edges"]) == reverse["source_edge_ids"]
     assert reverse["source_vertex_ids"] == ["v1", "v0", "v3", "v2", "v1"]
     assert reverse["source_edge_ids"] == ["e10", "e7", "e6", "e9"]
     assert reverse["source_face_ids"] == ["f1", "f4", "f3", "f2"]

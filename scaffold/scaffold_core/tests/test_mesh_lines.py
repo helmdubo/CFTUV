@@ -144,7 +144,8 @@ def test_a_line_does_not_turn_back_over_the_tip_of_a_cone():
                                  [("a", "b"), ("a", "c")]))
     tip, = [r for found in relations.line_lattice.node_relations.values() for r in found
             if r.kind is LatticeRelationKind.SAME_CHAIN][:1]
-    corners = [c.interior_angle_sum for c in relations.run_corner_relations if c.source_vertex_id == "a"]
+    at_tip = {e.id for e in relations.patch_chain_directional_evidence if e.end_source_vertex_id == "a"}
+    corners = [c.interior_angle_sum for c in relations.run_corner_relations if c.first_directional_evidence_id in at_tip]
     assert tip and sum(corners) == pytest.approx(pi)
     assert not any(hinge for _, hinge in relations.line_lattice.following.values())
 

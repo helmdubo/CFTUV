@@ -41,9 +41,7 @@ from scaffold_core.layer_2_geometry.measures import (
     length,
     max_line_distance,
     normalize,
-    plane_tilt,
     polygon_vector_error,
-    polyline_plane,
     segment_points,
     polyline_chord_area_vector,
     scale,
@@ -162,23 +160,10 @@ def _build_patch_chain_geometry_facts(
                 continue
             normal, _ = face_normals[side_face_id]
             side_normals.append(normal if length(normal) > EPSILON else None)
-        tilts = (
-            tuple(
-                tilt
-                for normal in side_normals
-                if normal is not None
-                for tilt in (plane_tilt(chain_fact.plane_normal, normal),)
-                if tilt is not None
-            )
-            if chain_fact.plane_normal is not None
-            else ()
-        )
         facts[patch_chain.id] = PatchChainGeometryFacts(
             patch_chain_id=patch_chain.id,
             chain_id=patch_chain.chain_id,
             patch_id=patch_chain.patch_id,
-            tilt_min=min(tilts) if tilts else None,
-            tilt_max=max(tilts) if tilts else None,
             segment_side_face_ids=tuple(side_face_ids),
             segment_side_normals=tuple(side_normals),
             segment_side_normal_errors=tuple(face_normals[f][1] if f is not None else pi for f in side_face_ids),
@@ -430,7 +415,6 @@ def _build_chain_geometry_facts(
         )
 
     points = segment_points(segments)
-    plane_normal, deviation = polyline_plane(points)
 
     return ChainGeometryFacts(
         chain_id=chain.id,
@@ -441,8 +425,6 @@ def _build_chain_geometry_facts(
         shape_hint=shape_hint,
         source_vertex_run=source_vertex_run,
         segments=segments,
-        plane_normal=plane_normal,
-        plane_deviation=deviation,
         chord_deviation=max_line_distance(points, start_point, end_point),
         chord_area_vector=polyline_chord_area_vector(points),
     )
@@ -635,7 +617,7 @@ def _face_corner_angles(source: SourceMeshSnapshot, source_face_id: SourceFaceId
     )
     if count <= 3:
         return plain
-    _area, face_normal = _face_fan_area_normal(source, (source_face_id,))
+    face_normal = _face_fan_normal(source, (source_face_id,))
     wound = tuple(
         2.0 * pi - angle
         if dot(cross(subtract(points[index], points[index - 1]), subtract(points[(index + 1) % count], points[index])), face_normal) < 0.0
@@ -717,7 +699,6 @@ def _build_local_face_fan_geometry_facts(
                     component_index,
                     len(components),
                 )
-                area, normal = _face_fan_area_normal(source, component_face_ids)
                 fan_id = f"local_face_fan:{patch.id}:{vertex_id}"
                 facts[fan_id] = LocalFaceFanGeometryFacts(
                     id=fan_id,
@@ -725,8 +706,7 @@ def _build_local_face_fan_geometry_facts(
                     vertex_id=vertex_id,
                     source_vertex_id=source_vertex_id,
                     source_face_ids=component_face_ids,
-                    area=area,
-                    normal=normal,
+                    normal=_face_fan_normal(source, component_face_ids),
                     interior_angle_sum=_source_vertex_angle_sum(
                         source,
                         source_vertex_id,
@@ -811,11 +791,10 @@ def _vertex_id_for_fan_component(
     return vertex_id
 
 
-def _face_fan_area_normal(
+def _face_fan_normal(
     source: SourceMeshSnapshot,
     source_face_ids: tuple[SourceFaceId, ...],
-) -> tuple[float, Vector3]:
-    total_area = 0.0
+) -> Vector3:
     normal_accumulator = (0.0, 0.0, 0.0)
     for source_face_id in source_face_ids:
         face_points = _face_points(source, source_face_id)
@@ -823,14 +802,13 @@ def _face_fan_area_normal(
             continue
         first = face_points[0]
         for index in range(1, len(face_points) - 1):
-            area, area_vector, _triangle_centroid = triangle_area_normal_centroid(
+            _area, area_vector, _triangle_centroid = triangle_area_normal_centroid(
                 first,
                 face_points[index],
                 face_points[index + 1],
             )
-            total_area += area
             normal_accumulator = add(normal_accumulator, area_vector)
-    return total_area, normalize(normal_accumulator)
+    return normalize(normal_accumulator)
 
 
 def _source_vertex_angle_sum(

@@ -16,12 +16,13 @@ from math import atan2, cos, dist, isclose, pi, radians, sin
 
 import pytest
 
+from scaffold_core.layer_3_relations import roundoff
 from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind as Kind
 from scaffold_core.layer_3_relations.model import PatchChainEndpointRole as Role, RunCornerKind
 from scaffold_core.layer_3_relations.run_corners import build_run_corner_relations
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.inspection import (
-    inspect_lattice, inspect_nodes, inspect_pipeline_context, ring_holonomy,
+    inspect_lattice, inspect_nodes, ring_holonomy,
 )
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.strip_patches import _mesh
@@ -313,15 +314,14 @@ def test_each_pass_of_the_boundary_through_one_vertex_reads_its_own_sector(mirro
     flat["12" if mirrored else "32"] = (1., 1.5) if mirrored else (3., 2.5)
     sheet = _Sheet(flat, {f"f{i}{j}": (f"{i}{j}", f"{i + 1}{j}", f"{i + 1}{j + 1}", f"{i}{j + 1}") for i, j in cells})
     assert len({e.patch_id for e in sheet.runs.values()}) == 1
-    at_22 = [c.interior_angle_sum for c in sheet.context.relation_snapshot.run_corner_relations
-             if c.source_vertex_id == "22"]
-    assert len(at_22) == 2 and abs(at_22[0] - at_22[1]) > .4
+    at_22 = [c for c in sheet.context.relation_snapshot.run_corner_relations
+             if sheet.runs[c.first_directional_evidence_id].end_source_vertex_id == "22"]
+    first, second = (c.interior_angle_sum for c in at_22)
+    assert abs(first - second) > .4
     assert len(_assert_sectors(sheet)) == len(sheet.runs)
     # The arriving run of one pass and the leaving run of the other have no sector between them.
     (arriving, _), (_, leaving) = ((sheet.runs[c.first_directional_evidence_id],
-                                    sheet.runs[c.second_directional_evidence_id])
-                                   for c in sheet.context.relation_snapshot.run_corner_relations
-                                   if c.source_vertex_id == "22")
+                                    sheet.runs[c.second_directional_evidence_id]) for c in at_22)
     corners, (named,) = build_run_corner_relations(
         sheet.context.geometry_facts, (replace(arriving, loop_id="one"), replace(leaving, loop_id="one")))
     assert corners == () and named.entity_ids == (f"{arriving.id}:{leaving.id}",)
@@ -343,7 +343,7 @@ def test_two_runs_with_a_zero_length_edge_between_them_make_no_corner():
     sheet = _Sheet(dict(a=(0., 0.), b=(2., 0.), c=(2., 2.), e=(2., 2.), d=(0., 2.)), {"P": ("a", "b", "c", "e", "d")})
     corners = sheet.context.relation_snapshot.run_corner_relations
     assert len(sheet.runs) == 4
-    assert {c.source_vertex_id for c in corners} == set("abd") and len(corners) == 3
+    assert sorted(sheet.runs[c.first_directional_evidence_id].end_source_vertex_id for c in corners) == ["a", "b", "d"]
 
 
 def test_the_right_corners_of_a_cut_plate_are_orthogonal():
@@ -532,14 +532,14 @@ def test_a_fan_face_without_a_normal_leaves_the_run_unmeasured_and_the_snapshot_
     assert all(r.closure.exact for _, r, _ in _thin_face_in_the_fan(.001, 0.).closed())
 
 
-def test_the_reports_show_why_a_pair_closes_or_turns():
+def test_a_link_turns_by_the_closure_of_its_pair():
     sheet = _Sheet(*_bent_side(shift=6e-4))
-    dump = inspect_pipeline_context(sheet.context, "full")["relations"]["line_lattice"]["node_relations"]
-    closures = [r["closure"] for found in dump.values() for r in found if r["closure"]]
-    assert closures and all(c.keys() == {"angle", "residual_tau", "exact", "uncertain"} for c in closures)
-    assert any(isclose(c["residual_tau"], 3., rel_tol=1e-6) and not c["exact"] for c in closures)
-    links = inspect_pipeline_context(sheet.context, "structure")["structure"]["links"]
-    assert any(l["status"] == "TURN" and isclose(l["closure"]["residual_tau"], 3., rel_tol=1e-6) for l in links)
+    closures = [r.closure for found in sheet.context.relation_snapshot.line_lattice.node_relations.values()
+                for r in found if r.closure]
+    assert any(isclose(c.residual, 3. * roundoff.STRUCTURAL_TOLERANCE, rel_tol=1e-6) and not c.exact for c in closures)
+    links = inspect_chain_structure(sheet.context).links
+    assert any(l.status == "TURN" and isclose(l.relation.closure.residual, 3. * roundoff.STRUCTURAL_TOLERANCE, rel_tol=1e-6)
+               for l in links if l.relation and l.relation.closure)
 
 
 def test_a_border_that_passes_a_vertex_twice_has_no_single_turn_there():

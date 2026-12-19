@@ -912,6 +912,8 @@ def _chain_shape_counts(pieces: list[dict[str, Any]], relations) -> dict[str, in
 def _corner_items(look, relations, run_offsets) -> list[dict[str, Any]]:
     half = CORNER_MARKER_FACTOR * look.unit
     items = []
+    # The first run of a corner arrives at it.
+    vertex_at_end = {run.id: run.end_source_vertex_id for run in relations.patch_chain_directional_evidence}
     for corner in sorted(relations.run_corner_relations, key=lambda item: item.id):
         kind = corner.kind.value
         if kind == "STRAIGHT":
@@ -920,7 +922,7 @@ def _corner_items(look, relations, run_offsets) -> list[dict[str, Any]]:
             category = "RIGHT_CONVEX" if corner.interior_angle_sum < math.pi else "RIGHT_REFLEX"
         else:
             category = "OTHER"
-        position = _source_position(look, corner.source_vertex_id)
+        position = _source_position(look, vertex_at_end[corner.first_directional_evidence_id])
         if position is None:
             continue
         pulls = [

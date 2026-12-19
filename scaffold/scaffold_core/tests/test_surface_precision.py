@@ -15,7 +15,7 @@ import pytest
 from scaffold_core.pipeline.chain_relations import chain_relations
 from scaffold_core.layer_5_runtime.islands import build_islands, seam_rigidity
 from scaffold_core.layer_3_relations.model import DihedralKind
-from scaffold_core.pipeline.inspection import inspect_chain_structure
+from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.test_lattice_invariance import clear_of_tau, envelope_ratio

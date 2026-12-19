@@ -16,7 +16,6 @@ from scaffold_core.pipeline.belt_openings import belt_openings
 from scaffold_core.pipeline.bevel_binding import bind_bevels
 from scaffold_core.pipeline.chain_relations import enclosures
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
-from scaffold_core.pipeline.inspection import inspect_pipeline_context
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.strip_patches import _mesh
 from scaffold_core.tests.test_bevel_belt_loops import _cube
@@ -53,11 +52,6 @@ def _window(omit=None, offset=0., with_binding=False):
 
 def test_partial_outer_geometry_cannot_be_closed_by_an_implicit_chord():
     context, binding = _window(with_binding=True)
-    graph = inspect_pipeline_context(context, "structure", binding=binding)["structure"]
-    i, = (i for i, item in enumerate(graph["opening_observations"]) if item["status"] == "THROUGH_OPENING")
-    item = graph["opening_observations"][i]
-    assert {p for p, data in graph["patches"].items() if i in data["reveals"]} == set(item["reveals"])
-    assert sum(i in data["openings"] for data in graph["patches"].values()) == 2
     facts = context.geometry_facts
     outer = next(f for f in facts.chain_facts.values() if len(f.segments) == 4)
     for segments in (outer.segments[:-1], outer.segments[::-1]):

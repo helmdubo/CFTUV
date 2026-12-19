@@ -10,6 +10,7 @@ Rules:
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import FrozenInstanceError, replace
 from math import cos, hypot, pi, sin
 from pathlib import Path
@@ -41,7 +42,6 @@ from scaffold_core.layer_4_features.model import (
 from scaffold_core.layer_5_runtime.islands import STITCH_LEAVING_STRIP_REASON
 from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.layer_5_runtime.skeleton import STRIP_LAYOUT
-from scaffold_core.pipeline.inspection import inspect_pipeline_context
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features
 from scaffold_core.tests.fixtures.cylinder_tube import make_cylinder_tube_without_caps_with_one_seam_source
 from scaffold_core.tests.fixtures.strip_patches import (
@@ -439,22 +439,18 @@ def test_needs_straightening_threshold_is_one_percent() -> None:
     assert strip_needs_straightening(curved)
 
 
-def test_inspection_lists_feature_counts() -> None:
+def test_the_option_changes_only_the_strip_that_waits_for_it() -> None:
     base = _pass_1(_load_capture("artist_arch_bevel.json"))
-    report = inspect_pipeline_context(run_pass_2_features(base, ON))["features"]
-    assert report["options"] == {"straighten_strips": True, "straighten_bevel_strips": True}
-    assert report["candidate_count"] == 5
-    assert report["accepted_count"] == 1
-    assert report["suppressed_by_reason"] == {"already a rectangle": 2, "long sides are straight on the surface": 2}
-    assert report["constraint_count"] == 1
-    assert report["constraints"][0]["patch_id"] == ARCH_FRONT
-    assert "features" not in inspect_pipeline_context(base)
-    # With the option off the shapes keep their grade; only the strip waits for the option.
-    off = inspect_pipeline_context(run_pass_2_features(base))["features"]
-    assert off["accepted_count"] == 0 and off["constraint_count"] == 0
-    assert off["suppressed_by_reason"] == {
-        "already a rectangle": 2, "long sides are straight on the surface": 2, "option off": 1,
-    }
+    assert base.feature_snapshot is None
+
+    def graded(*options):
+        features = run_pass_2_features(base, *options).feature_snapshot
+        reasons = [i.suppression_reason.value if i.suppression_reason else i.status.value for i in features.instances]
+        return len(features.candidates), Counter(reasons), [c.patch_id for c in features.constraints]
+
+    shapes = {"already a rectangle": 2, "long sides are straight on the surface": 2}
+    assert graded(ON) == (5, {**shapes, FeatureInstanceStatus.ACCEPTED.value: 1}, [ARCH_FRONT])
+    assert graded() == (5, {**shapes, "option off": 1}, [])
 
 
 # ------------------------------------------------------------------ guard

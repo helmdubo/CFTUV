@@ -7,13 +7,12 @@ Rules:
 - Run on the real pipeline with and without optional bevel binding.
 """
 
-import json
 from dataclasses import replace
 from math import cos, pi, sin
 
 import pytest
 
-from scaffold_core.pipeline.inspection import inspect_chain_structure, inspect_pipeline_context
+from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.tests.fixtures.capped_prism import make_capped_square_prism_all_seams_source
 from scaffold_core.tests.fixtures.closed_shared_loop import make_closed_shared_boundary_loop_source
@@ -92,21 +91,6 @@ def test_a_spine_goes_on_where_the_line_of_the_lattice_turns_with_the_patch_behi
     # Without a lid behind them both agree.
     wall = [l for l in inspect_chain_structure(_wall()).links if l.status == "CONTINUES"]
     assert len(wall) == 4 and all(l.goes_on for l in wall)
-
-
-def test_inspection_opt_in_indexes_paths_without_reclassifying_loop_uses():
-    ctx = _wall()
-    assert "structure" not in inspect_pipeline_context(ctx)
-    report = json.loads(json.dumps(inspect_pipeline_context(ctx, "structure"), allow_nan=False))["structure"]
-    assert report["uses"].keys() == ctx.topology_snapshot.patch_chains.keys()
-    rims = [i for i, s in enumerate(report["spines"]) if s["status"] == "OPEN"]
-    belt, = (b for b in report["belts"] if b["rows"][0]["first"] in report["spines"][rims[0]]["uses"])
-    assert [r["second"] for r in belt["rows"]][::-1] == report["spines"][rims[1]]["uses"]
-    for index in rims:
-        for uid in report["spines"][index]["uses"]:
-            use = report["uses"][uid]
-            assert index in report["patches"][use["patch"]]["spines"]
-            assert uid in report["loops"][use["loop"]]["uses"]
 
 
 def test_a_line_goes_on_over_a_seam_bent_on_one_side():
