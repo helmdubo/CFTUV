@@ -7,8 +7,9 @@ Rules:
 - Groups are local to this view. They carry neither a sign nor a coordinate.
 - The lattice (G0 DD-56) reads only the relation snapshot, the Layer 2 facts and the
   Layer 0 edge order: no drift or solver metric, plan, solver mode, feature or filter. It is built
-  once, last in build_relation_snapshot, and stored as RelationSnapshot.line_lattice; every reader
-  reads that record. Every pair has a relation; whether it carries a
+  last in build_relation_snapshot and stored as RelationSnapshot.line_lattice; every reader
+  reads that record. Where a strip is straightened, Layer 4 builds it again on the sheet of the
+  declared form (form.declared_relations): a second record, for that sheet alone. Every pair has a relation; whether it carries a
   group is a separate field. Conflicts (odd cycles, rings) are named, never resolved.
 - By rule C a tolerance alone decides a relation of the lattice. Lengths within the
   line tolerance tie and a tie is decided by source order (the smallest Layer 0 edge
@@ -789,7 +790,8 @@ def mesh_lattice(
     that is the solver's. The skeleton joins supports by carrying relations
     across straight hinge runs (of a SEAM_SELF Chain and of a slit too). Odd
     cycles and rings are named; choosing the hinge to cut is the planner's.
-    build_relation_snapshot calls it once and stores the result. parallel names, for a patch with a declared form
+    build_relation_snapshot calls it and stores the result; form.declared_relations calls it again for the
+    sheet of a declared form. parallel names, for a patch with a declared form
     (Layer 4), its one parallel class: the directions in space of a bent rail say nothing of the sheet.
     """
     index = _Index(relations, geometry, topology, source)
