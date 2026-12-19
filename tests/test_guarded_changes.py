@@ -17,6 +17,7 @@ START = {
     TEST: "def test_a():\n    x = value(skew=.0015)\n    assert x > .0005\n",
     "tests/data/mesh.json": "[1]\n",
     "core.py": "LIMIT = 1\n",
+    guard.CORE + "solve.py": "DRIFT = 1.e-3\n",
     "scaffold/G0.md": "v1\n",
     guard.BUDGET: json.dumps({"budget": {"solver": {"round_calls": 7}}, "note": 1}),
 }
@@ -43,9 +44,12 @@ def _found(tmp_path, monkeypatch, changes):
 
     git("init", "-q")
     commit(START)
-    git("tag", "base")
+    git("branch", "base")
     commit(changes)
-    return guard.findings("base", "HEAD")
+    git("branch", "work")
+    git("checkout", "-q", "base")
+    commit({"tests/test_a.py": "# main went on without this branch\n"})
+    return guard.findings("base", "work")
 
 
 @pytest.mark.parametrize("path, text, line", [
@@ -54,8 +58,13 @@ def _found(tmp_path, monkeypatch, changes):
     (TEST, "import pytest\n@pytest.mark.xfail\n" + START[TEST], "+ @pytest.mark.xfail"),
     (TEST, None, "файл удалён"),
     ("tests/data/mesh.json", "[2]\n", "изменены эталонные данные"),
-    ("scaffold/G0.md", "v2\n", "меняются сами правила или допуски"),
-    (".github/workflows/new.yml", "on: push\n", "меняются сами правила или допуски"),
+    ("scaffold/G0.md", "v2\n", "меняются сами правила"),
+    (".github/workflows/new.yml", "on: push\n", "меняются сами правила"),
+    ("scaffold/conftest.py", "collect_ignore = ['tests']\n", "меняются сами правила"),
+    (guard.CORE + "solve.py", "DRIFT = 2.e-3\n", "- DRIFT = 1.e-3"),
+    (TEST, START[TEST].replace("    assert", "    if x:\n        assert"), "- assert x > .0005"),
+    (TEST, START[TEST].replace("    assert", "    return\n    assert"), "+ return"),
+    (TEST, "pytest.importorskip('numpy')\n" + START[TEST], "+ pytest.importorskip('numpy')"),
     (guard.BUDGET, START[guard.BUDGET].replace("7", "8"), "solver / round_calls: 7 -> 8"),
 ])
 def test_a_weakened_check_is_shown_to_the_owner(tmp_path, monkeypatch, path, text, line):
@@ -71,6 +80,15 @@ def test_a_weakened_check_is_shown_to_the_owner(tmp_path, monkeypatch, path, tex
 ])
 def test_ordinary_work_does_not_call_the_owner(tmp_path, monkeypatch, changes):
     assert _found(tmp_path, monkeypatch, changes) == {}
+
+
+@pytest.mark.parametrize("changes, code", [({TEST: None}, 3), ({"core.py": "LIMIT = 2\n"}, 0)])
+def test_the_exit_code_tells_a_finding_from_a_failure(tmp_path, monkeypatch, changes, code):
+    """The label of the owner lets code 3 pass and nothing else; a Python error gives 1."""
+    _found(tmp_path, monkeypatch, changes)
+    assert guard.main("base", "work") == code
+    with pytest.raises(subprocess.CalledProcessError):
+        guard.main("base", "no-such-commit")
 
 
 def test_every_guarded_file_exists():

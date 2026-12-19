@@ -2,14 +2,15 @@ name: Guarded changes
 
 # PR, который ослабляет проверки или меняет правила, ждёт владельца (tools/guarded_changes.py).
 # Решение владельца — метка `owner-approved`. Она действует на то, что он видел: после нового коммита
-# её надо снять и поставить снова, поэтому пропускает только само событие её установки.
+# (или другой метки, или правки описания) её надо снять и поставить снова: пропускает только само событие установки.
+# Сбой скрипта метка не пропускает.
 #
 # pull_request_target берёт этот файл и скрипт из main, поэтому PR не может отключить проверку у себя.
 # Код из PR здесь не извлекается и не исполняется: его коммиты только читает git.
 
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
 
 permissions:
   contents: read
@@ -37,7 +38,7 @@ jobs:
           python tools/guarded_changes.py "$BASE" "$HEAD" > found.txt || status=$?
           cat found.txt
           { echo '```'; cat found.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          if [ "$status" = 1 ] && [ "$APPROVED" = true ]; then
+          if [ "$status" = 3 ] && [ "$APPROVED" = true ]; then
             echo "Владелец посмотрел и согласен."
             exit 0
           fi

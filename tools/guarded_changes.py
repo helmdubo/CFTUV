@@ -2,7 +2,7 @@
 
     python tools/guarded_changes.py <base> <head>
 
-Печатает находки и выходит с кодом 1, если они есть. Решает владелец: .github/workflows/guarded-changes.yml
+Печатает находки и выходит с кодом 3, если они есть (1 и 2 — сбой самого скрипта, метка его не пропускает). Решает владелец: .github/workflows/guarded-changes.yml
 пропускает такой PR только меткой. Находка не значит, что правка плоха: она значит, что её должен увидеть человек.
 """
 
@@ -14,9 +14,13 @@ from collections import Counter
 from pathlib import PurePosixPath
 
 BUDGET = "scaffold/scaffold_core/tests/lattice_budget.json"
-RULES = ("AGENTS.md", "pytest.ini", "scaffold/AGENTS.md", "scaffold/G0.md", "scaffold/SKILL.md",
-         "scaffold/scaffold_core/layer_3_relations/roundoff.py", "tools/guarded_changes.py")
-SWITCHED_OFF = re.compile(r"\b(xfail|skip|skipif|importorskip)\b")
+RULES = ("AGENTS.md", "scaffold/AGENTS.md", "scaffold/G0.md", "scaffold/SKILL.md", "tests/test_architecture.py",
+         "tools/guarded_changes.py")
+SETTINGS = ("conftest.py", "pytest.ini")  # wherever they are, new ones too: they can switch a whole folder off
+CORE = "scaffold/scaffold_core/"
+CHECKS = re.compile(r"\b(assert|raises|parametrize|approx)\b")
+SWITCHED_OFF = re.compile(r"\b(xfail|skip|skipif|importorskip|except)\b|^\s*(return|continue)$")
+THRESHOLD = re.compile(r"^_?[A-Z][A-Z0-9_]*\b[^=]*=.*\d")
 
 
 def _git(*args):
@@ -40,11 +44,21 @@ def raised_budget(before, after):
     return [f"{' / '.join(k)}: {old.get(k, 0)} -> {n}" for k, n in new.items() if n > old.get(k, 0)]
 
 
+def _lines(text):
+    """With their indent: a check put under a new condition is another check."""
+    return Counter(line.rstrip() for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#"))
+
+
 def weakened_test(before, after):
-    """Lines an existing test lost, wherever they stood, and the switches it gained. A moved line is not lost."""
-    old, new = (Counter(line.strip() for line in text.splitlines() if line.strip()) for text in (before, after))
-    return ([f"- {line}" for line in old - new if not line.startswith("#")]
-            + [f"+ {line}" for line in new - old if SWITCHED_OFF.search(line)])
+    """The switches an existing test gained, then the lines it lost, checks first. A moved line is not lost."""
+    old, new = _lines(before), _lines(after)
+    lost = sorted(old - new, key=lambda line: not CHECKS.search(line))
+    return [f"+ {line.strip()}" for line in new - old if SWITCHED_OFF.search(line)] + [f"- {line.strip()}" for line in lost]
+
+
+def moved_threshold(before, after):
+    """The named numbers of the core that changed."""
+    return [f"- {line}" for line in _lines(before) - _lines(after) if THRESHOLD.search(line)]
 
 
 def findings(base, head):
@@ -53,10 +67,14 @@ def findings(base, head):
     fields = _git("diff", "--name-status", "--no-renames", "-z", start, head).decode("utf8").split("\0")
     found = {}
     for status, path in zip(fields[::2], fields[1::2]):
-        if path in RULES or path.startswith(".github/"):
-            found[path] = ["меняются сами правила или допуски"]
-        elif "tests" not in PurePosixPath(path).parts or status == "A":
+        parts = PurePosixPath(path).parts
+        if path in RULES or parts[0] == ".github" or parts[-1] in SETTINGS:
+            found[path] = ["меняются сами правила"]
+        elif status == "A":
             continue
+        elif not {"tests", "fixtures"} & set(parts):
+            if status == "M" and path.startswith(CORE) and path.endswith(".py"):
+                found[path] = moved_threshold(_text(start, path), _text(head, path))
         elif status == "D":
             found[path] = ["файл удалён"]
         elif path == BUDGET:
@@ -72,12 +90,13 @@ def main(base, head):
     found = findings(base, head)
     for path, lines in found.items():
         print(f"\n{path}")
-        for line in lines[:12]:
+        shown = max(12, sum(line[0] == "+" or bool(CHECKS.search(line)) for line in lines))
+        for line in lines[:shown]:
             print(f"    {line[:160]}")
-        if len(lines) > 12:
-            print(f"    ... ещё {len(lines) - 12}")
+        if len(lines) > shown:
+            print(f"    ... ещё {len(lines) - shown} строк без проверок")
     print(f"\nНужно решение владельца, файлов: {len(found)}" if found else "Проверки не ослаблены.")
-    return bool(found)
+    return 3 if found else 0
 
 
 if __name__ == "__main__":
