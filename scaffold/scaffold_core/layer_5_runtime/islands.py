@@ -48,7 +48,7 @@ from scaffold_core.layer_3_relations.run_corners import turns
 from scaffold_core.layer_4_features.form import sheet_relations
 from scaffold_core.layer_4_features.model import WindowProfile
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE_PER_SPAN
-from scaffold_core.layer_5_runtime.transition_frame import TransportFrame, develop_transition
+from scaffold_core.layer_5_runtime.transition_frame import TransportFrame, develop_fold, develop_transition
 from scaffold_core.user_filters.model import SeamDirective, SeamDirectiveChange, SeamDirectiveKind
 
 STITCH_LEAVING_STRIP_REASON = "a straightened strip leaves its island"
@@ -954,6 +954,9 @@ def _initial_placements(context, rigidity: SeamRigidity, transitions):
     topology = context.topology_snapshot
     position = {str(vertex_id): vertex.position for vertex_id, vertex in source.vertices.items()}
     transitions = {t.patch_id: t for t in transitions}
+    neighbours = defaultdict(dict)
+    for a in context.relation_snapshot.patch_adjacencies.values():
+        neighbours[a.first_patch_id][a.chain_id], neighbours[a.second_patch_id][a.chain_id] = a.second_patch_id, a.first_patch_id
     placements, invalid, refusals = {}, set(), {}
     for patch_id, patch in topology.patches.items():
         key = str(patch_id)
@@ -973,7 +976,8 @@ def _initial_placements(context, rigidity: SeamRigidity, transitions):
                     invalid.add(key)
                 placements[key] = None
                 continue
-        elif not rigid:
+        elif not rigid and not (chart := develop_fold([source.faces[f].vertex_ids for f in patch.source_face_ids],
+                                                      position, neighbours[key])):
             placements[key] = None
             continue
         normal = (0., 0., 1.) if chart else normalize(rigidity.normal_by_patch[key])

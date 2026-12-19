@@ -15,6 +15,7 @@ import pytest
 
 from dev.tools.scaffold_graph_debug.snapshot_io import load_source_snapshot
 from scaffold_core.layer_5_runtime.islands import StitchOutcome, build_islands, seam_rigidity
+from scaffold_core.layer_5_runtime.transition_frame import develop_fold
 from scaffold_core.pipeline.passes import run_pass_3_filters
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.test_transition_constraints import _context
@@ -148,3 +149,42 @@ def test_building_walls_keep_their_seams_in_every_place():
             k: replace(v, position=place(v.position)) for k, v in source.vertices.items()})))
         seams.append({d.chain_id: d.outcome for d in contacts})
     assert len(seams[0]) > 1000 and all(s == seams[0] for s in seams)
+    assert seams[0]['chain:e2871'] is StitchOutcome.OVERLAP  # f1415 unfolds over the wall beside its window
+
+
+@pytest.mark.parametrize('length,outcome', ((.4, StitchOutcome.TREE), (1., StitchOutcome.OVERLAP)))
+def test_a_folded_face_is_checked_for_overlap_like_a_flat_one(length, outcome):
+    # A strip, one face, rises 0.5 m from the lower side of a notch 1 m high and folds over it.
+    # Unfolded it is 0.9 m long and fits the notch, or 1.5 m and lies on the wall above it.
+    points = dict(zip('opbaqrst', ((0., 0., 0.), (2., 0., 0.), (2., 1., 0.), (1., 1., 0.),
+                                   (1., 2., 0.), (2., 2., 0.), (2., 3., 0.), (0., 3., 0.))))
+    points.update(c=(2., 1., .5), d=(2., 1. - length, .5), e=(1., 1. - length, .5), f=(1., 1., .5))
+    d, = _intrinsic_contacts(_context(_mesh('notch', points, [tuple('opbaqrst'), tuple('abcdef')], (('a', 'b'),))))
+    assert d.outcome is outcome and d.overlap_checked
+
+
+def _fold_points(points, start=0):
+    names = tuple(points)
+    chart = develop_fold([names[start:] + names[:start]], points, {})
+    return chart and chart.points
+
+
+@pytest.mark.parametrize('start', range(6))
+def test_a_face_folded_on_a_slant_unfolds_without_distortion_from_any_corner(start):
+    # The fold b-e runs across on a slant: the two sides turn 1 rad about it.
+    from math import cos, dist, sin
+    flat = dict(a=(0., 0.), b=(1., 0.), c=(3., 0.), d=(3., 1.), e=(1.5, 1.), f=(0., 1.))
+    along = 1.25 ** -.5 * .5, 1.25 ** -.5
+    def bend(x, y):
+        u, v = (x - 1.) * along[0] + y * along[1], (x - 1.) * along[1] - y * along[0]
+        v, z = (v * cos(1.), v * sin(1.)) if v > 1.e-9 else (v, 0.)
+        return 1. + u * along[0] + v * along[1], u * along[1] - v * along[0], z
+    points = _fold_points({k: bend(*p) for k, p in flat.items()}, start)
+    assert all(dist(points[a], points[b]) == pytest.approx(dist(flat[a], flat[b]), abs=1.e-9) for a in flat for b in flat)
+
+
+def test_a_face_without_one_fold_has_no_frame():
+    assert _fold_points(dict(a=(0., 0., 0.), b=(1., 0., 0.), c=(1., 1., .3), d=(0., 1., 0.))) is None  # either diagonal
+    strip = dict(a=(0., 0., 0.), b=(1., 0., 0.), c=(1., 0., 1.), d=(1., 1., 1.), e=(1., 1., 0.), f=(0., 1., 0.))
+    assert _fold_points(strip) and _fold_points(strip | dict(d=(1.001, 1., 1.)))  # a twist of 1 mm keeps the lengths
+    assert _fold_points(strip | dict(d=(1.1, 1., 1.))) is None  # twisted: neither side of b-e is flat
