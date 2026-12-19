@@ -5,6 +5,8 @@ Rules:
 - Index existing evidence by final PatchChain occurrence, before cuts or solve.
 - A shared plane does not prove continuation. Opposite sides need not be parallel.
 - Projected containment is independent of G1 loop order and does not prove a through opening.
+- The role of a pChain in the display is a query to the stored lattice (G0 DD-56), not to the planner's spines.
+  No decision reads it.
 """
 
 from __future__ import annotations
@@ -16,8 +18,11 @@ from typing import TYPE_CHECKING
 from scaffold_core.ids import BoundaryLoopId, PatchChainId
 from scaffold_core.layer_1_topology.model import BoundaryLoopKind
 from scaffold_core.layer_2_geometry.measures import add, length, subtract
+from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind
+from scaffold_core.layer_3_relations.model import PatchChainEndpointRole, PatchChainShapeKind, RunCornerKind
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
 from scaffold_core.layer_3_relations.roundoff import straight_chord_error, structural_match
+from scaffold_core.layer_5_runtime.axis_solve import component_roots
 from scaffold_core.pipeline.belt_openings import projection_contains
 from scaffold_core.pipeline.bevel_belts import _loop_points, _projected_winding
 from scaffold_core.pipeline.context import PipelineContext
@@ -51,13 +56,67 @@ class ChainRelations:
     reason: str | None
 
 
-def patch_chain_roles(structure: ChainStructure) -> dict[PatchChainId, tuple[str, ...]]:
-    """Roles in compound paths, by oriented use. A rib can carry another spine."""
-    paths = [path for path in structure.spines if len(path.uses) > 1]
-    roles = {u.id: ("Spine",) for path in paths for u, part in path.portions() if part is None}
-    for uid in dict.fromkeys(r.id for path in paths for r, part in path.portions(True) if part is None):
-        roles[uid] = roles.get(uid, ()) + ("Rib",)
-    return roles
+@dataclass(frozen=True)
+class ChainRoles:
+    """pieces: per use one role for each of its patch_chain_spans: "Spine" on a line of two or more sides, "Rib" on
+    a line of one side that stands square to another line of its patch, None where nothing ties the piece.
+    compound: the number of lines of two or more sides. inexact: the ties whose closure is not exact, each as its
+    two run ends (use, physical segment slot, whether it is the end of the walk)."""
+
+    pieces: dict[PatchChainId, tuple[str | None, ...]]
+    compound: int
+    inexact: tuple[tuple[tuple[PatchChainId, int, bool], ...], ...]
+
+
+def patch_chain_roles(relations) -> ChainRoles:
+    """The roles the lattice gives the surface-line pieces (G0 DD-56): a carrying STRAIGHT pair joins two pieces in
+    one line, a carrying RIGHT pair inside a patch (a corner or a bridged corner) ties two lines. The joint of two
+    pieces of one side is such a pair too. The class decides; the closure only marks."""
+    mesh = relations.line_lattice
+    if mesh is None:
+        raise ValueError("CHAIN_ROLES_REQUIRE_LINE_LATTICE")
+    spans = relations.patch_chain_spans
+    piece = {run: (uid, i) for uid, parts in spans.items() for i, part in enumerate(parts)
+             if part.kind is PatchChainShapeKind.SURFACE_LINE for run in part.directional_evidence_ids}
+    runs = {e.id: e for e in relations.patch_chain_directional_evidence}
+    ends = defaultdict(list)
+    for junction in relations.run_endpoint_junctions:
+        for run, role in junction.incident_run_endpoint_occurrences:
+            ends[junction.anchor_scaffold_node_id or junction.id, run].append(role)
+
+    def slot(run, role):
+        e = runs[run]
+        last = role is PatchChainEndpointRole.END
+        return e.patch_chain_id, e.segment_indices[-1 if last == (e.orientation_sign > 0) else 0], last
+
+    straight, square, inexact = [], [], []
+    for r in (*(r for patch in mesh.patches for r in patch.relations if r.kind is LatticeRelationKind.BRIDGED_CORNER),
+              *(r for found in mesh.node_relations.values() for r in found
+                if r.kind in (LatticeRelationKind.CORNER, LatticeRelationKind.ACROSS_HINGE))):
+        pair = piece.get(r.first_run_id), piece.get(r.second_run_id)
+        if not r.carries or None in pair or pair[0] == pair[1]:
+            continue
+        if r.angle_kind is RunCornerKind.STRAIGHT:
+            straight.append(pair)
+        elif r.kind is not LatticeRelationKind.ACROSS_HINGE:
+            square.append(pair)
+        else:
+            continue
+        if r.node_id is not None and (r.closure is None or not r.closure.exact):
+            inexact.append(tuple(slot(run, role) for run in (r.first_run_id, r.second_run_id)
+                                 for role in ends[r.node_id, run]))
+    line = component_roots(straight, piece.values())
+    sides = defaultdict(set)
+    for key in line:
+        sides[line[key]].add(key[0])
+    tied = {line[key] for pair in square for key in pair}
+
+    def role(key):
+        root = line.get(key)
+        return None if root is None else "Spine" if len(sides[root]) > 1 else "Rib" if root in tied else None
+
+    return ChainRoles({uid: tuple(role((uid, i)) for i in range(len(parts))) for uid, parts in spans.items()},
+                      sum(len(uses) > 1 for uses in sides.values()), tuple(inexact))
 
 
 def _parallel(first, second):

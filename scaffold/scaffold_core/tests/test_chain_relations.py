@@ -39,7 +39,7 @@ def test_noisy_rings_keep_their_paths_and_oriented_ribs_after_oblique_rotation(r
         context = run_pass_1_relations(run_pass_0(mesh))
         graph = inspect_chain_structure(context)
         rows = chain_relations(context, graph)
-        roles = patch_chain_roles(graph)
+        roles = patch_chain_roles(context.relation_snapshot).pieces
         paths = [s for s in graph.spines if len(s.uses) > 1]
         assert len(paths) == 4 and sum(loop.rectangular for loop in graph.loops) == 4
         for s in paths:
@@ -54,23 +54,22 @@ def test_noisy_rings_keep_their_paths_and_oriented_ribs_after_oblique_rotation(r
     assert readings[0] == readings[1]
 
 
-def test_crossing_panel_rows_retain_both_roles_without_promoting_single_paths():
-    roles = patch_chain_roles(inspect_chain_structure(_panels(1.)))
-    assert len(roles) == 24 and set(roles.values()) == {("Spine", "Rib")}
-    graph = inspect_chain_structure(_window())
-    singles = tuple(s for s in graph.spines if s.status == "SINGLE")
-    assert singles and not patch_chain_roles(replace(graph, spines=singles))
+def test_crossing_panel_rows_are_spines_both_ways_and_a_border_has_its_roles_by_piece():
+    roles = patch_chain_roles(_panels(1.).relation_snapshot).pieces
+    assert len(roles) == 28 and {role for pieces in roles.values() for role in pieces} == {"Spine"}
+    context = _window()
+    graph, spans = inspect_chain_structure(context), context.relation_snapshot.patch_chain_spans
     # The exterior now continues across both ends of the window panel.
     # The two terminals of either C-shaped border are distinct witnesses.
     paths = [s for s in graph.spines if s.member_spans]
     assert len(paths) == 2
-    roles = patch_chain_roles(graph)
+    roles = patch_chain_roles(context.relation_snapshot).pieces
     for path in paths:
         (a, left), (middle, whole), (b, right) = path.portions()
-        assert left and right and whole is None and "Spine" in roles[middle.id]
-        assert a.id not in roles and b.id not in roles
-        assert (left.key, "Spine") in graph.span_roles[a.id]
-        assert (right.key, "Spine") in graph.span_roles[b.id]
+        assert left and right and whole is None and roles[middle.id] == ("Spine",)
+        for use, part in ((a, left), (b, right)):
+            by_key = {span.key: role for span, role in zip(spans[use.id], roles[use.id], strict=True)}
+            assert by_key[part.key] == "Spine" and "Rib" in by_key.values()
 
 
 def test_all_occurrences_keep_loop_order_spines_local_ribs_and_unassigned_reasons():

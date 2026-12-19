@@ -113,7 +113,6 @@ def _lattice(top, ids, incidence, result, relations):
 def _occurrences(context, structure, semantics, ids, labels, islands, add):
     top, geometry = context.topology_snapshot, context.geometry_facts
     relations, traits, groups = semantics
-    structure_roles = patch_chain_roles(structure)
     shapes = defaultdict(list)
     for piece in context.relation_snapshot.patch_chain_shape_relations:
         shapes[piece.patch_chain_id].append(piece.kind.value)
@@ -136,7 +135,7 @@ def _occurrences(context, structure, semantics, ids, labels, islands, add):
                          length_error=loop.length_errors[i], angle_error_radians=loop.angle_errors[i],
                          loop_status=loop.status, loop_reason=loop.reason, rectangular=loop.rectangular)
             rel = relations[uid]
-            attrs.update(surface_line=surface_lines[i], structure_roles=structure_roles.get(uid, ()), constraint_status=[],
+            attrs.update(surface_line=surface_lines[i], constraint_status=[],
                          patch_traits=traits[patch]["tags"], twin_status=rel.twin_status,
                          surface_pieces=shapes[uid], twin_surface_pieces=shapes.get(rel.twin, ()),
                          path_reason=rel.reason, outer_loops=rel.outer_loops, opening_loops=rel.opening_loops)
@@ -536,7 +535,7 @@ def _constraints(context, result, ids, nodes, add, quality):
 def _run_support(context, ids, nodes, transfers, structure, station_support):
     """Local G3 contacts coexist with G5 transfers. Neither implies a compound path."""
     g3, top = context.relation_snapshot, context.topology_snapshot
-    local = structure.span_roles
+    roles = patch_chain_roles(g3).pieces
     measured_uses = {uid for uid, _ in station_support}
     contacts = defaultdict(set)
     for corner in g3.run_corner_relations:
@@ -576,11 +575,12 @@ def _run_support(context, ids, nodes, transfers, structure, station_support):
         if missing:
             spans.append(dict(segments=missing, frame=None, kind=None, status="NO_RUN", relations=[]))
         attrs["run_coverage"] = dict(applied=len(applied), total=count, spans=sorted(spans, key=lambda s: s["segments"]))
-        if uid in local:
-            attrs["structure_intervals"] = _plain([
-                dict(segments=[slots[i] for i in part.segment_indices], endpoints=part.endpoints,
-                     terminal_edges=part.terminal_edges, role=role)
-                for (_, role), part in local[uid].items()])
+        # The roles of the lattice. A side of several pieces has them by piece: none speaks for the whole side.
+        parts = g3.patch_chain_spans.get(uid, ())
+        attrs["structure_roles"] = [role for role in roles.get(uid, ()) if role] if len(parts) == 1 else []
+        if len(parts) > 1 and any(roles[uid]):
+            attrs["structure_intervals"] = [dict(segments=[slots[i] for i in part.segment_indices], role=role)
+                                            for part, role in zip(parts, roles[uid], strict=True) if role]
         if uid in structure.boundary_spans or uid in measured_uses:
             attrs["boundary_spans"] = [
                 dict(segments=[slots[k] for k in s.segment_indices], kind=s.kind.value,
