@@ -217,7 +217,6 @@ def test_structure_nodes_pins_and_corners_follow_their_records(case) -> None:
             assert item["category"] == ("RIGHT_CONVEX" if item["interior_angle_sum"] < math.pi else "RIGHT_REFLEX")
         else:
             assert item["category"] == "OTHER"
-    assert len(layers["Scaffold_L3_Families"]) == len(relations.patch_chain_directional_evidence)
 
 
 def test_bridged_right_corner_is_drawn_once_at_its_bridge_run_midpoint() -> None:
@@ -702,41 +701,16 @@ def test_seams_lift_along_both_patch_normals(case) -> None:
     assert checked > 0
 
 
-@pytest.mark.parametrize("case", ("artist_cyl32", "extruded_cross"))
-def test_families_share_one_colour_and_differ_between_families(case) -> None:
-    context, _solve, payload = _run(case)
-    relations = context.relation_snapshot
-    family_of = {
-        member: family.id for family in relations.connected_direction_families for member in family.member_directional_evidence_ids
-    }
-    colours: dict[str, set] = {}
-    for item in payload["layers"]["Scaffold_L3_Families"]:
-        assert item["family_id"] == family_of.get(item["run_id"])
-        if item["family_id"] is not None:
-            colours.setdefault(item["family_id"], set()).add(tuple(item["strokes"][0]["color"]))
-    assert len(colours) >= 2
-    assert all(len(values) == 1 for values in colours.values())
-    assert len({next(iter(values)) for values in colours.values()}) == len(colours)
-
-
 @pytest.mark.parametrize("case", ("artist_cyl32", "beveled_corner"))
-def test_junction_markers_one_per_node_and_endpoint_junction(case) -> None:
+def test_junction_markers_one_per_endpoint_junction(case) -> None:
     context, _solve, payload = _run(case)
-    relations = context.relation_snapshot
     items = payload["layers"]["Scaffold_L3_Junctions"]
-    assert sorted((item["kind"], item["id"]) for item in items) == sorted(
-        [("SCAFFOLD_NODE", node.id) for node in relations.scaffold_nodes]
-        + [("RUN_ENDPOINT_JUNCTION", junction.id) for junction in relations.run_endpoint_junctions]
-    )
-    for item in items:
+    assert items and sorted(item["id"] for item in items) == sorted(
+        junction.id for junction in context.relation_snapshot.run_endpoint_junctions)
+    for item in items:  # a 3D "*": four body diagonals
         segments = [_sub(stroke["points"][1], stroke["points"][0]) for stroke in item["strokes"]]
-        if item["kind"] == "SCAFFOLD_NODE":  # a 3D "+": one segment along each axis
-            assert len(segments) == 3
-            assert sorted(max(range(3), key=lambda k: abs(segment[k])) for segment in segments) == [0, 1, 2]
-            assert all(sum(1 for value in segment if abs(value) > 1e-12) == 1 for segment in segments)
-        else:  # a 3D "*": four body diagonals
-            assert len(segments) == 4
-            assert all(sum(1 for value in segment if abs(value) > 1e-12) == 3 for segment in segments)
+        assert len(segments) == 4
+        assert all(sum(1 for value in segment if abs(value) > 1e-12) == 3 for segment in segments)
 
 
 def test_report_shows_the_user_filter_and_the_quilts() -> None:

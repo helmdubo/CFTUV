@@ -339,24 +339,16 @@ def test_fully_seamed_box_unfolds_as_one_consistent_island() -> None:
     assert all(area > 0.0 for area in areas)
 
 
-def test_island_lines_split_families_at_seams_the_island_cuts() -> None:
-    context = run_pass_1_relations(run_pass_0(make_capped_square_prism_all_seams_source()))
+def test_an_island_line_ends_at_a_seam_the_island_cuts() -> None:
+    # Both rims of a tube of two patches are closed lines of the mesh. The island stitches one seam and cuts the
+    # other: there its lines end, so their runs are signed and give length equations.
+    context = run_pass_1_relations(run_pass_0(make_cylinder_tube_without_caps_with_two_seams_source()))
     result = run_skeleton_solve(context)
     stitched = set(result.assembly.islands[0].stitched_chain_ids)
-    line_by_run = result.skeletons[0].line_by_run
-
-    split_families = tuple(
-        family
-        for family in context.relation_snapshot.connected_direction_families
-        if len({line_by_run[member] for member in family.member_directional_evidence_ids}) > 1
-    )
-    assert split_families
-    for family in split_families:
-        assert any(
-            record.first_patch_id != record.second_patch_id
-            and str(record.shared_chain_id) not in stitched
-            for record in family.crossing_records
-        )
+    skeleton, = result.skeletons
+    following = context.relation_snapshot.line_lattice.following
+    assert len(stitched) == 1 and {hinge for _, hinge in following.values() if hinge} > stitched
+    assert set(following) <= set(skeleton.orientation_by_run) and not any("closed island line" in d for d in skeleton.diagnostics)
 
 
 def test_t_vertex_wall_island_has_consistent_lines_and_axes() -> None:
@@ -1811,15 +1803,10 @@ def _without_join(monkeypatch):
         line_of, signs, frame_free.line_lengths(runs, line_of, set(stitched))))
 
 
-def test_the_two_families_of_an_arc_seam_are_joined_run_by_run_without_a_stand_in(monkeypatch) -> None:
-    # plan Slice AK: a curved seam with several runs, which no Layer 3 family crosses.
+def test_the_two_sides_of_an_arc_seam_are_joined_run_by_run_without_a_stand_in(monkeypatch) -> None:
+    # plan Slice AK: a curved seam with several runs. The lattice never joins its two sides.
     context = run_pass_1_relations(run_pass_0(make_band_on_sloped_strip_arc_source()))
     evidence = {e.id: e for e in context.relation_snapshot.patch_chain_directional_evidence}
-    family_of = {
-        member: family.id
-        for family in context.relation_snapshot.connected_direction_families
-        for member in family.member_directional_evidence_ids
-    }
     result = run_skeleton_solve(context)
     (skeleton,) = result.skeletons
     (island,) = result.assembly.islands
@@ -1832,7 +1819,6 @@ def test_the_two_families_of_an_arc_seam_are_joined_run_by_run_without_a_stand_i
     assert len(by_segments) == 12 and all(len(pair) == 2 for pair in by_segments.values())
     for first, second in by_segments.values():
         assert evidence[first].patch_id != evidence[second].patch_id
-        assert family_of[first] != family_of[second]  # Layer 3 keeps the two sides apart
         assert skeleton.line_by_run[first] == skeleton.line_by_run[second]  # one UV line
     assert not [d for d in skeleton.diagnostics if "disagree" in d or "contradictory" in d]
 
@@ -1854,10 +1840,6 @@ def test_joining_stitched_sides_does_not_turn_the_frame_free_islands_of_the_cube
     from dev.tools.scaffold_graph_debug.snapshot_io import load_source_snapshot
     from scaffold_core.pipeline.passes import run_pass_3_filters
     from scaffold_core.user_filters.model import FilterOptions
-    from scaffold_core.layer_3_relations import direction_families
-
-    # Exercise the join itself where there is no prior G3 shared station.
-    monkeypatch.setattr(direction_families, "_shared_chain_crossings", lambda *args: ())
 
     source = load_source_snapshot(DATA / "bevel_cases" / "a_cube_s3.capture.json")
     context = run_pass_3_filters(run_pass_2_features(run_pass_1_relations(run_pass_0(source))), FilterOptions(world_up=None))

@@ -58,7 +58,7 @@ class _Sheet:
         self.runs = {e.id: e for e in rel.patch_chain_directional_evidence}
         self.at = {}
         for junction in rel.run_endpoint_junctions:
-            self.at[junction.anchor_scaffold_node_id or junction.id] = junction.source_vertex_id
+            self.at[junction.id] = junction.source_vertex_id
 
     def closed(self):
         """(node vertex, relation, the angle at the node between the flat chords of its two runs)."""

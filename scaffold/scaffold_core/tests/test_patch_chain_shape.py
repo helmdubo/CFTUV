@@ -14,7 +14,6 @@ from pathlib import Path
 
 import pytest
 
-from scaffold_core.pipeline.inspection import graph_records
 from scaffold_core.ids import (
     BoundaryLoopId,
     ChainId,
@@ -35,6 +34,8 @@ from scaffold_core.layer_2_geometry.facts import (
     PatchChainGeometryFacts,
 )
 from scaffold_core.layer_3_relations import build as relations_build
+from scaffold_core.layer_3_relations.chain_refinement import build_chain_directional_runs
+from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind
 from scaffold_core.layer_3_relations.patch_chain_shape import (
     LAW_MISMATCH_CODE,
@@ -555,8 +556,8 @@ def test_every_directional_occurrence_belongs_to_its_own_shape_piece() -> None:
         context = run_pass_1_relations(run_pass_0(source))
         relations = context.relation_snapshot
         pieces = {piece.id: piece for piece in relations.patch_chain_shape_relations}
-        records = graph_records(context.topology_snapshot, context.geometry_facts, relations)
-        runs = {run.id: run for run in records.chain_directional_runs}
+        runs = {run.id: run for run in build_chain_directional_runs(
+            context.topology_snapshot, context.geometry_facts, relations.patch_chain_shape_relations)}
         occurrences = {e.id: e for e in relations.patch_chain_directional_evidence}
         for uid, spans in relations.patch_chain_spans.items():
             for span in spans:
@@ -583,7 +584,8 @@ def test_missing_shape_proof_cannot_create_a_hinge_or_stations(monkeypatch) -> N
     ctx = run_pass_1_relations(run_pass_0(source))
     relations = ctx.relation_snapshot
     assert all(e.shape_kind == UNRESOLVED for e in relations.patch_chain_directional_evidence)
-    assert not any(c.kind == "SHARED_CHAIN" for f in relations.connected_direction_families for c in f.crossing_records)
+    assert not any(r.carries for found in relations.line_lattice.node_relations.values() for r in found
+                   if r.kind is LatticeRelationKind.SAME_CHAIN)
     assert not run_skeleton_solve(ctx).vertices
 
 

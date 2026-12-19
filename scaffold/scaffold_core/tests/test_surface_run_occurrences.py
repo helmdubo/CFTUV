@@ -11,10 +11,10 @@ from math import cos, dist, pi, sin
 
 import pytest
 
-from scaffold_core.pipeline.inspection import graph_records
 from scaffold_core.layer_3_relations.build import build_relation_snapshot
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind
 from scaffold_core.layer_4_features.model import FeatureOptions
+from scaffold_core.layer_5_runtime.islands import seam_rigidity
 from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.quilt_plan import solve_quilts
@@ -44,7 +44,6 @@ def test_equal_competing_node_continuations_cannot_choose_an_end_of_the_diameter
     ctx, result = _solve(_mesh("half", vertices, cap + wall if cap_first else wall + cap,
                                tuple(zip(high, high[1:]))))
     assert len(result.uv_cut_chain_ids) == 1 and not result.stitched_chain_ids
-    assert all(len(f.patch_ids) == 1 for f in ctx.relation_snapshot.connected_direction_families)
 
 
 def _tube(n, caps_first, seam):
@@ -75,9 +74,8 @@ def test_caps_and_cut_side_keep_separate_shape_and_own_tangents(n, caps_first, s
     assert len({round(y, 8) for y in v}) == 2
     assert max(u) - min(u) == pytest.approx(2*n*sin(pi/n))
     assert max(v) - min(v) == pytest.approx(1.)
-    assert all(len(f.patch_ids) == 1 for f in rel.connected_direction_families)
+    assert not any(hinge for _, hinge in rel.line_lattice.following.values())
     fans = {(f.patch_id, f.vertex_id): f for f in ctx.geometry_facts.local_face_fan_facts.values()}
-    samples = graph_records(top, ctx.geometry_facts, rel).patch_chain_endpoint_samples
     for pc in top.patch_chains.values():
         if len(top.chains[pc.chain_id].source_edge_ids) == 1:
             continue
@@ -86,14 +84,11 @@ def test_caps_and_cut_side_keep_separate_shape_and_own_tangents(n, caps_first, s
         assert all(e.shape_kind is expected and any(e.direction) for e in runs)
         assert all(a.end_source_vertex_id == b.start_source_vertex_id for a, b in zip(runs, runs[1:]))
         for run, vertex, role in ((runs[0], pc.start_vertex_id, "START"), (runs[-1], pc.end_vertex_id, "END")):
-            sample, = [s for s in samples
-                       if s.directional_evidence_id == run.id and s.endpoint_role.value == role]
-            assert sample.vertex_id == vertex
+            end = run.start_source_vertex_id if role == "START" else run.end_source_vertex_id
+            assert top.vertices[vertex].source_vertex_ids == (end,)
             assert run.source_edge_ids[0] in {
                 edge for f in fans[pc.patch_id, vertex].source_face_ids for edge in ctx.source_snapshot.faces[f].edge_ids
             }
-            sign = 1 if role == "START" else -1
-            assert sample.tangent_away_from_vertex == pytest.approx(tuple(sign*x for x in run.direction))
 
 
 @pytest.mark.parametrize("marked", (False, True))
@@ -209,5 +204,4 @@ def test_two_surface_lines_transport_only_across_a_physical_hinge(kink):
     hinge, = rel.patch_adjacencies.values()
     sides = [e for e in rel.patch_chain_directional_evidence if e.parent_chain_id == hinge.chain_id]
     assert len(sides) == 2 and all(e.shape_kind is PatchChainShapeKind.SURFACE_LINE for e in sides)
-    shared = [c for f in rel.connected_direction_families for c in f.crossing_records if c.kind == "SHARED_CHAIN"]
-    assert len(shared) == int(kink == 0.)
+    assert (str(hinge.chain_id) in seam_rigidity(ctx).straight_chain_ids) == (kink == 0.)

@@ -236,9 +236,10 @@ def _view(source):
 @pytest.mark.parametrize("make,inner", [
     (lambda: make_notched_sheet_source(False), {}),
     (make_box_corner_source, {"0": pi / 2}),
+    (lambda: make_box_corner_source(seams=("a", "c")), {"0": pi / 2}),  # the Chain bends there: no corner of a loop
 ])
 def test_the_nodes_layer_marks_every_node_and_the_border_by_its_turn(make, inner):
-    # LAT-6a: every ScaffoldNode and bend is a marker. A node inside the mesh carries the defect the lattice shows
+    # LAT-6a: every corner and bend is a marker. A node inside the mesh carries the defect the lattice shows
     # (2 pi minus its face angles); a node on the border of the mesh carries the turn of the border, pi minus its
     # face angles, where a corner of the open side had no star. On a disc the turns and the defects sum to 2 pi.
     prepared, view = _view(make())
@@ -248,11 +249,13 @@ def test_the_nodes_layer_marks_every_node_and_the_border_by_its_turn(make, inner
     assert border and all(m.defect is None and m.turn is not None for m in border.values())
     assert all(m.turn is None for v, m in markers.items() if v not in border)
     assert fsum(m.turn for m in border.values()) + fsum(inner.values()) == pytest.approx(2 * pi, abs=1e-9)
-    # The records of the lattice are the source: no ScaffoldNode or bend is missing.
+    # The records of the lattice are the source: no corner or bend is missing.
     relations = prepared.context.relation_snapshot
-    nodes = {v for n in relations.scaffold_nodes for v in n.source_vertex_ids}
-    nodes |= {j.source_vertex_id for j in relations.run_endpoint_junctions if j.anchor_scaffold_node_id is None}
-    assert markers.keys() == nodes
+    vertices = prepared.context.topology_snapshot.vertices
+    corners = {v for c in relations.loop_corners for v in vertices[c.vertex_id].source_vertex_ids}
+    bends = {j.source_vertex_id for j in relations.run_endpoint_junctions} - corners
+    assert markers.keys() == corners | bends
+    assert {v for v, m in markers.items() if m.kind == "BEND"} == bends - border.keys()
 
 
 def _piece_kinds(prepared):

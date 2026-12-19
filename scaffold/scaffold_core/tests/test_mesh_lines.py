@@ -16,7 +16,9 @@ from dev.tools.scaffold_graph_debug.snapshot_io import load_source_snapshot
 from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind, walks
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind, RunCornerKind
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
-from scaffold_core.tests.fixtures.beveled_wall_corner import make_beveled_wall_corner_source
+from scaffold_core.tests.fixtures.beveled_wall_corner import (
+    make_beveled_wall_corner_source, make_rounded_wall_corner_two_segment_source,
+)
 from scaffold_core.tests.fixtures.capped_prism import (
     make_capped_decagon_prism_odd_strips_source, make_capped_hex_prism_uneven_strips_source,
     make_capped_square_prism_all_seams_source,
@@ -32,7 +34,6 @@ from scaffold_core.tests.fixtures.single_patch import make_single_quad_source
 from scaffold_core.tests.fixtures.strip_patches import _mesh
 from scaffold_core.tests.fixtures.t_vertex_wall import make_t_vertex_wall_source
 from scaffold_core.tests.fixtures.tube_with_cap import make_tube_with_cap_source
-from scaffold_core.tests.test_direction_families import _load_source_snapshot
 
 DATA = Path(__file__).resolve().parent / "data"
 
@@ -66,6 +67,7 @@ def _edges(relations):
     (make_l_corridor_tunnel_seamed_folds_source, [(3, ("f_ceiling", "f_floor", "f_wall"), False)] * 2),
     (make_l_corridor_tunnel_single_patch_source, [(3, ("f_floor",), False)] * 2),
     (make_beveled_wall_corner_source, [(3, ("f_chamfer", "f_wall_a", "f_wall_b"), False)] * 2),
+    (make_rounded_wall_corner_two_segment_source, [(4, ("f_round_1", "f_wall_a", "f_wall_b"), False)] * 2),
     (make_cylinder_tube_without_caps_with_two_seams_source, [(4, ("f0", "f2"), True)] * 2),
     # One SEAM_SELF Chain: a rim ends at its seam, it never goes on through it.
     (make_extruded_cross_source, [(12, ("f_side_0",), False)] * 2),
@@ -74,9 +76,9 @@ def _edges(relations):
     (make_capped_square_prism_all_seams_source, []),
     # A strip of two sides over the corner of the same lid: its rim is one Chain that bends, its line goes on.
     (make_capped_hex_prism_uneven_strips_source, [(6, ("f0", "f2"), True)] * 2),
-    (lambda: _load_source_snapshot("artist_cyl_multiseam.json"),
+    (lambda: load_source_snapshot(DATA / "artist_cyl_multiseam.json"),
      [(32, ("f0", "f12", "f17", "f22", "f26", "f6"), True)] * 2),
-    (lambda: _load_source_snapshot("artist_cyl32.json"), [(32, ("f0", "f6"), True)] * 2),
+    (lambda: load_source_snapshot(DATA / "artist_cyl32.json"), [(32, ("f0", "f6"), True)] * 2),
 ])
 def test_lines_go_on_through_hinges_and_folds(make, expected):
     assert _summary(_relations(make())) == expected

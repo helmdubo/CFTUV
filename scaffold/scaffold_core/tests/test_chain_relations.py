@@ -20,7 +20,7 @@ from scaffold_core.tests.fixtures.non_manifold import make_three_quad_non_manifo
 from scaffold_core.tests.fixtures.strip_patches import _mesh
 from scaffold_core.tests.test_bevel_binding import REQUEST, _grid
 from scaffold_core.tests.test_loop_sides import _window
-from scaffold_core.tests.test_scaffold_graph import make_segmented_cylinder_tube_without_caps_with_one_seam_source
+from scaffold_core.tests.fixtures.cylinder_tube import make_segmented_cylinder_tube_without_caps_with_one_seam_source
 from scaffold_core.tests.test_surface_paths import _wall
 from scaffold_core.tests.test_surface_precision import _panels
 from scaffold_core.tests.test_wall_belts import _walls

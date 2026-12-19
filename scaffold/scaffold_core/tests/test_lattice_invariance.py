@@ -36,7 +36,6 @@ import pytest
 
 from scaffold_core.layer_3_relations.chain_refinement import side_status_index
 from scaffold_core.layer_3_relations import line_lattice
-from scaffold_core.layer_3_relations.patch_chain_endpoint_samples import build_patch_chain_endpoint_samples
 from scaffold_core.layer_3_relations.loop_sides import loop_sides
 from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE
 from scaffold_core.layer_3_relations.surface_paths import surface_paths
@@ -54,7 +53,7 @@ ENVELOPE = 3000.  # R of the program: the farthest vertex from the origin over t
 UNREACHED = "UNREACHED"  # a line the partition never decided: no group and no conflict
 CLEAR = .3  # rule C promises invariance only for residuals at least 0.3 tau away from tau
 MICRON = 1.e-6
-RECORDS = ("shapes", "corners", "bridged", "families", "links", "spines", "features", "inside", "pairs", "defects")
+RECORDS = ("shapes", "corners", "bridged", "links", "spines", "features", "inside", "pairs", "defects")
 
 
 def premise(condition, what):
@@ -133,13 +132,10 @@ def near_tau(residuals):
 
 
 def lattice_of(context, relations=None):
-    """The lattice of the mesh (G0 DD-56), built on demand as its readers build it, with the end samples of the
-    runs, which the relation snapshot does not store."""
+    """The lattice of the mesh (G0 DD-56), built on demand as pass 1 builds it."""
     relations = context.relation_snapshot if relations is None else relations
-    samples = build_patch_chain_endpoint_samples(context.topology_snapshot, context.geometry_facts,
-                                                 relations.patch_chain_directional_evidence)
     return line_lattice.mesh_lattice(relations, context.geometry_facts, context.topology_snapshot,
-                                     context.source_snapshot, samples)
+                                     context.source_snapshot)
 
 
 def damaged(context, **records):
@@ -234,7 +230,7 @@ def _excused(key, item, m):
     """Whether a differing record of a signature is marked, itself or through the records it is made from.
 
     A run's shape comes from its use's pieces; corners and lines from runs; links and sides from loop sides;
-    spines from links; families also from hinge axes; L4 records from profiles, flatness, contacts and shapes.
+    spines from links; L4 records from profiles, flatness, contacts and shapes.
     The lattice also from its own relations: the groups of a patch and of the skeleton, the pairs inside a patch
     and at a node and the rings from the marked pairs (pair), a defect from its own mark (defect); the seed and
     the groups of a support from its tier (support), the root and the skeleton groups of a region from its tier
@@ -248,7 +244,7 @@ def _excused(key, item, m):
         return use(item[0]) in m["shape"]
     if key in ("corners", "bridged"):
         return tuple(item[:2]) in m["corner"] or any(use(run) in m["shape"] for run in item[:2])
-    if key in ("families", "lines"):
+    if key == "lines":
         return any(run in corner_runs or use(run) in m["shape"] | m["chain"] for run in item)
     if key in ("inside", "pairs"):  # inside a patch, or at the node item names first
         pair = item[:2] if key == "inside" else item[1:3]
@@ -390,8 +386,6 @@ def relation_signature(context):
                                 for c in relations.run_corner_relations)),
         "bridged": tuple(sorted((b.arriving_directional_evidence_id, b.leaving_directional_evidence_id)
                                 for b in relations.run_bridged_corner_relations)),
-        "families": tuple(sorted(tuple(sorted(f.member_directional_evidence_ids))
-                                 for f in relations.connected_direction_families)),
         "links": tuple(sorted((link.before.id, link.after.id, link.status) for link in links)),
         "spines": tuple(sorted((spine.status, tuple(u.id for u in spine.uses)) for spine in spines)),
         "lines": tuple(sorted(tuple(sorted(line)) for patch in patches for line in lattice[patch])),

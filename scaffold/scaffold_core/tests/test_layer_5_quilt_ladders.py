@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from dev.tools.scaffold_graph_debug.snapshot_io import load_source_snapshot
+from scaffold_core.layer_3_relations.line_lattice import walks
 from scaffold_core.layer_3_relations.model import RunCornerKind
 from scaffold_core.layer_4_features.model import FeatureConstraintKind, FeatureKind
 from scaffold_core.layer_5_runtime import frame_free, quilt_ladders
@@ -159,15 +160,13 @@ def test_the_bottom_strip_f36_keeps_its_rails_together_in_its_quilt(monkeypatch)
     solve = run_skeleton_solve(up)
     island, skeleton = _skeleton(solve, F36)
     # plan Slice AK: the two sides of each stitched Chain of the quilt are one line where they cover the
-    # same segments; Layer 3 keeps the seams' sides in different families (a family does not cross a
-    # seam with several runs), so here the join, not Layer 3, makes them one.
-    family_of = {m: f.id for f in up.relation_snapshot.connected_direction_families for m in f.member_directional_evidence_ids}
+    # same segments; the lattice keeps the two sides of a seam apart, so here the join makes them one.
     by_side: dict[tuple, list] = {}
     for e in up.relation_snapshot.patch_chain_directional_evidence:
         if str(e.parent_chain_id) in island.stitched_chain_ids and e.id in skeleton.orientation_by_run:
             by_side.setdefault((str(e.parent_chain_id), tuple(sorted(e.segment_indices))), []).append(e.id)
     pairs = [ids for ids in by_side.values() if len(ids) == 2]
-    assert pairs and any(family_of.get(a) != family_of.get(b) for a, b in pairs)
+    assert pairs
     assert all(skeleton.line_by_run[a] == skeleton.line_by_run[b] for a, b in pairs)
     ladder = _ladder(up, F36).ladder
     # Neither rigid junction can acquire the band's frame through the curved strip.
@@ -711,9 +710,11 @@ def _rail_runs(context, skeleton, uses):
     return sorted((e for e in runs if e.id in skeleton.axis_role_by_run), key=lambda e: min(e.segment_indices))
 
 
-def _families(context, runs):
-    family_of = {m: f.id for f in context.relation_snapshot.connected_direction_families for m in f.member_directional_evidence_ids}
-    return {family_of.get(e.id) for e in runs}
+def _lines(context, runs):
+    following = {run: into for run, (into, _) in context.relation_snapshot.line_lattice.following.items()}
+    every = [e.id for e in context.relation_snapshot.patch_chain_directional_evidence]
+    line_of = {run: i for i, (ids, _) in enumerate(walks(every, following)) for run in ids}
+    return {line_of[e.id] for e in runs}
 
 
 def test_a_marked_rail_that_contradicts_only_lines_layer_3_holds_yields_its_length_and_takes_stations() -> None:
@@ -724,7 +725,7 @@ def test_a_marked_rail_that_contradicts_only_lines_layer_3_holds_yields_its_leng
     island, skeleton = _skeleton(solve, patch_id)
     assert skeleton.frame == FRAME_FREE and _stitched(context, island, ladder.rail_a_patch_chain_ids)
     rail = _rail_runs(context, skeleton, ladder.rail_a_patch_chain_ids)
-    assert len(rail) == 5 and len(_families(context, rail)) == 5  # Layer 3: five lines
+    assert len(rail) == 5 and len(_lines(context, rail)) == 5  # the lattice: five lines
     # One island line; its runs (and the neighbour's runs on the same segments) give no length equation.
     stitched_chain = str(rail[0].parent_chain_id)
     sides = [e for e in context.relation_snapshot.patch_chain_directional_evidence if str(e.parent_chain_id) == stitched_chain]

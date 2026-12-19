@@ -20,7 +20,7 @@ from math import acos, asin, atan2, pi, radians
 from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
 from scaffold_core.layer_2_geometry.measures import EPSILON, cross, direction_roundoff, dot, interval_chord, length
-from scaffold_core.layer_3_relations.model import DihedralKind, EndpointDirectionRelationKind, RunCornerKind
+from scaffold_core.layer_3_relations.model import DihedralKind, RunCornerKind
 
 # tau, equality: a residual in radians or a relative length that is zero. It never relaxes a winding or contact
 # certificate.
@@ -185,20 +185,6 @@ def is_perpendicular(u, v):
     """Two directions are at a right angle within tau_angle (a zero vector is perpendicular to every one)."""
     angle = vector_angle(u, v)
     return angle is None or angle_kind(angle) is RunCornerKind.RIGHT
-
-
-def direction_kind(direction_dot):
-    """The relation of two outward unit rays at a vertex by the angle predicate (formerly cos 0.996 and |cos| 0.2):
-    the angle between them STRAIGHT is OPPOSITE_COLLINEAR, RIGHT is ORTHOGONAL, within tau_angle of 0 SAME_RAY."""
-    angle = acos(max(-1., min(1., direction_dot)))
-    kind = angle_kind(angle)
-    if kind is RunCornerKind.STRAIGHT:
-        return EndpointDirectionRelationKind.OPPOSITE_COLLINEAR
-    if angle_match(angle):
-        return EndpointDirectionRelationKind.SAME_RAY_COLLINEAR
-    if kind is RunCornerKind.RIGHT:
-        return EndpointDirectionRelationKind.ORTHOGONAL
-    return EndpointDirectionRelationKind.OBLIQUE
 
 
 def is_surface_corner(turn):

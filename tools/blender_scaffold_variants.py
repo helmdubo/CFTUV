@@ -277,15 +277,12 @@ def relation_tables(plan, face_ids, vertex_ids, result):
         signatures[key] = tuple(sorted(side))
         for span in r.patch_chain_spans.get(key, ()):
             spans.append((sorted(side[i] for i in span.segment_indices), span.kind.value))
-    pairs = getattr(r, "scaffold_node_incident_edge_relations", None)
-    if pairs is None:  # the relation snapshot stores no graph records since LAT-5: rebuild them for the table
-        from cftuv.envelope_wall_cut import _scaffold
-        pairs = _scaffold(inspection=True).graph_records(t, g, r).scaffold_node_incident_edge_relations
-    node_vertices = {n.id: sorted(map(vertex, n.source_vertex_ids)) for n in r.scaffold_nodes}
-    for p in pairs:
-        a, b = p.first_patch_chain_id, p.second_patch_chain_id
-        nodes.append(([] if a == b else node_vertices[p.scaffold_node_id],
-                      sorted((signatures[a], signatures[b])), p.kind.value))
+    use_of = {run.id: run.patch_chain_id for run in r.patch_chain_directional_evidence}
+    node_vertex = {j.id: [vertex(j.source_vertex_id)] for j in r.run_endpoint_junctions}
+    for node, pairs in r.line_lattice.node_relations.items():
+        for p in pairs:
+            a, b = use_of[p.first_run_id], use_of[p.second_run_id]
+            nodes.append(([] if a == b else node_vertex[node], sorted((signatures[a], signatures[b])), p.kind.value))
     patches = {k: min(map(face, p.source_face_ids)) for k, p in t.patches.items()}
     fans = defaultdict(list)
     for (f, v), occurrence in result.vertex_by_face_corner.items():

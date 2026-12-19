@@ -25,7 +25,7 @@ from scaffold_core.tests.fixtures.strip_patches import _mesh
 from scaffold_core.tests.test_bevel_belt_loops import _cube
 from scaffold_core.tests.test_lattice_invariance import without_step
 from scaffold_core.tests.test_loop_sides import _window
-from scaffold_core.tests.test_scaffold_graph import make_segmented_cylinder_tube_without_caps_with_one_seam_source
+from scaffold_core.tests.fixtures.cylinder_tube import make_segmented_cylinder_tube_without_caps_with_one_seam_source
 
 
 def _wall(angle=pi / 2, tilt=0., reverse=False):
@@ -348,7 +348,6 @@ def test_a_link_whose_closure_cannot_be_measured_is_unresolved_and_named():
     # The lattice keeps the pair's class, names it in a diagnostic and gives no closure; the link that reads the
     # pair is UNRESOLVED, the chain structure still builds, every other link keeps its status.
     from scaffold_core.layer_3_relations.line_lattice import mesh_lattice
-    from scaffold_core.layer_3_relations.patch_chain_endpoint_samples import build_patch_chain_endpoint_samples
     from scaffold_core.layer_3_relations.chain_refinement import span_terminal
 
     context = run_pass_1_relations(run_pass_0(make_box_corner_source()))
@@ -359,9 +358,7 @@ def test_a_link_whose_closure_cannot_be_measured_is_unresolved_and_named():
     broken = replace(geometry, patch_chain_facts={
         **geometry.patch_chain_facts,
         side_id: replace(side, segment_side_normals=(None,) * len(side.segment_side_normals))})
-    samples = build_patch_chain_endpoint_samples(context.topology_snapshot, geometry,
-                                                 rel.patch_chain_directional_evidence)
-    lattice = mesh_lattice(rel, broken, context.topology_snapshot, context.source_snapshot, samples)
+    lattice = mesh_lattice(rel, broken, context.topology_snapshot, context.source_snapshot)
     diagnostic, = lattice.diagnostics
     assert diagnostic.code == "LATTICE_CLOSURE_UNMEASURED"
     graph = inspect_chain_structure(replace(context, relation_snapshot=replace(rel, line_lattice=lattice)))

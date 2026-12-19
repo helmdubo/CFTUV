@@ -112,7 +112,7 @@ def by_place(context, signature):
         **dict.fromkeys(("corners", "inside"), lambda value: tuple(
             (unordered((a, b)), kind) for a, b, kind in value)),
         "pairs": lambda value: tuple((at(node), unordered((a, b)), *at(tuple(rest))) for node, a, b, *rest in value),
-        **dict.fromkeys(("families", "lines", "rings"), lambda value: tuple(map(unordered, value))),
+        **dict.fromkeys(("lines", "rings"), lambda value: tuple(map(unordered, value))),
     }
     return {key: again.get(key, at)(value) for key, value in signature.items()}
 
