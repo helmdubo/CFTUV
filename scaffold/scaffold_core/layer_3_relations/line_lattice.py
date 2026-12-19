@@ -183,7 +183,8 @@ class PatchLattice:
 
     A line without a group either lies in no support (support None) or is a
     conflict its support could not decide (support set). relations are the
-    carrying pairs inside the patch between different lines.
+    carrying pairs inside the patch between different lines. main_line_id:
+    the strongest line, in a support or not (the longest; a tie by source order).
     """
 
     patch_id: PatchId
@@ -191,6 +192,7 @@ class PatchLattice:
     supports: tuple[LatticeSupport, ...]
     ungrouped_line_ids: tuple[str, ...]
     relations: tuple[LatticeRelation, ...] = ()
+    main_line_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -271,8 +273,7 @@ class MeshLattice:
     @property
     def direction_by_run(self) -> dict[str, tuple]:
         """The direction of every run inside its patch: the patch, the support of its line and its group there. A
-        line without a group stands for itself. The main direction of a patch is the seed of its first, strongest
-        support: (patch, 0, 0)."""
+        line without a group stands for itself."""
         return {run: (p.patch_id, line.id, None) if line.group is None else (p.patch_id, line.support, line.group)
                 for p in self.patches for line in p.lines for run in line.run_ids}
 
@@ -628,7 +629,8 @@ def _patch_record(patch_id, view: _PatchLines, groups, components, classes, inde
         for line in view.ordered
     )
     return PatchLattice(patch_id, lines, tuple(supports),
-                        tuple(line.id for line in lines if line.group is None), relations)
+                        tuple(line.id for line in lines if line.group is None), relations,
+                        _strongest(view.ordered, view.rank) if view.ordered else None)
 
 
 def _patch_relations(view: _PatchLines, classes, index, parallel_uncertain):
