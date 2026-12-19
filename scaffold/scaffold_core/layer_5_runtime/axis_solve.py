@@ -8,8 +8,9 @@ Rules:
 - An equation's sign is its run's sign alone (lines, stitched
   joins, corner orientation, or a frame or strip layout); the solve never
   turns a sign by a 3D direction (plan Slice AM).
-- Every connected group of equations is solved with its own gauge; no
-  singular block is left to the dense solver.
+- Every connected group of equations stands on its own first component, so
+  none is singular. It is eliminated by degree: the order of the names or of
+  the source never decides how long it takes.
 - An OBLIQUE bridge run of a bridged right corner may add one equation
   per axis with its given offset (frame-free islands; skeleton.py).
 - The lengths of a declared form are asked, not measured: they share what the measured equations leave free.
@@ -26,13 +27,13 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
+from heapq import heapify, heappop, heappush
 from math import isfinite
 from typing import Mapping
 
 from scaffold_core.layer_2_geometry.measures import RESIDUAL_TOLERANCE_PER_SPAN
 
 RESIDUAL_TOLERANCE = 1e-5
-GAUGE_WEIGHT = 1e6
 
 
 @dataclass(frozen=True)
@@ -369,27 +370,53 @@ def _lstsq(equations, asked=()):
 
 
 def _least_squares(equations):
-    """Least squares per equation group; each group gauges its first component."""
+    """Least squares per equation group; the first component of each stands at zero."""
 
     coords: dict[str, float] = {}
     groups = []
     for nodes, rows in _equation_groups(equations):
         groups.append(nodes)
-        index = {node: i for i, node in enumerate(nodes)}
-        n = len(nodes)
-        ata = [[0.0] * n for _ in range(n)]
-        atb = [0.0] * n
-        for start, end, value, weight in rows:
-            for (a, ca) in ((index[end], 1.0), (index[start], -1.0)):
-                atb[a] += ca * value * weight
-                for (b, cb) in ((index[end], 1.0), (index[start], -1.0)):
-                    ata[a][b] += ca * cb * weight
-        # gauge: pin the group's first node to zero
-        ata[0][0] += GAUGE_WEIGHT
-        solution = _solve_dense(ata, atb)
-        coords.update({node: solution[index[node]] for node in nodes})
+        coords.update(_group_coordinates(nodes, rows))
     residuals = [coords[end] - coords[start] - value for start, end, value, _ in equations]
     return coords, residuals, groups
+
+
+def _group_coordinates(nodes, equations):
+    """The component with the fewest neighbours left goes first, the first one at a tie; then the places are read back.
+
+    In another order each step joins more neighbours to each other, and the work grows with the cube of the group.
+    """
+    rows, right = {node: defaultdict(float) for node in nodes}, dict.fromkeys(nodes, 0.0)
+    for start, end, value, weight in equations:
+        if start != end:
+            for a, b, sign in ((start, end, -1.0), (end, start, 1.0)):
+                rows[a][a] += weight
+                rows[a][b] -= weight
+                right[a] += sign * value * weight
+    place = {node: i for i, node in enumerate(nodes)}
+    for node in nodes:
+        rows[node].pop(nodes[0], None)
+    heap = [(len(rows[node]), place[node], node) for node in nodes[1:]]
+    heapify(heap)
+    done = {}
+    while heap:
+        size, _, node = heappop(heap)
+        row = rows[node]
+        if node in done or size != len(row):
+            continue
+        done[node] = row
+        for other in row.keys() - {node}:
+            target = rows[other]
+            factor = target.pop(node) / row[node]
+            right[other] -= factor * right[node]
+            for k, v in row.items():
+                if k != node:
+                    target[k] -= factor * v
+            heappush(heap, (len(target), place[other], other))
+    coords = {nodes[0]: 0.0}
+    for node, row in reversed(done.items()):
+        coords[node] = (right[node] - sum(v * coords[k] for k, v in row.items() if k != node)) / row[node]
+    return coords
 
 
 def _solve_dense(matrix, vector):
