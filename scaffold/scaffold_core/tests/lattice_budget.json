@@ -81,7 +81,7 @@
     },
     "plan": {
       "tolerance_calls": 17,
-      "float_thresholds": 26,
+      "float_thresholds": 25,
       "named_threshold_compares": 64,
       "raw_value_keys": 11,
       "round_calls": 8,
@@ -175,7 +175,7 @@
         "pipeline/height_layout.py": 18,
         "pipeline/patch_traits.py": 1,
         "pipeline/relief_stations.py": 2,
-        "user_filters/build.py": 4,
+        "user_filters/build.py": 3,
         "user_filters/model.py": 1
       },
       "named_threshold_compares": {

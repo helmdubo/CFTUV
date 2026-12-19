@@ -309,9 +309,7 @@ KNOWN_ERROR_DECISIONS = {
     ("pipeline/height_layout.py", "measure"): (1, "RESIDUAL", "a height residual, a diagnostic"),
     ("pipeline/patch_traits.py", "_profile"): (1, "LAT-6", "a fit error decides a profile trait"),
     ("pipeline/profile_rails.py", "_matches"): (1, "LAT-6", "errors separate rail points"),
-    ("user_filters/build.py", "_swaps_wall_axes"): (2, "LAT-6", "a hinge angle error gates a wall swap"),
     ("user_filters/build.py", "_structural_axis"): (2, "LAT-6", "an uncertainty ties the filter axis"),
-    ("user_filters/build.py", "near_limit"): (1, "LAT-6", "an error marks a patch near the filter limit"),
 }
 ERROR_NAME = re.compile(r"(^|_)(error|errors|uncertainty|roundoff)(_|$)", re.I)
 ERROR_MEASURES = {"float32_radius", "direction_roundoff", "straight_chord_error", "radius", "float32_half_widths",
