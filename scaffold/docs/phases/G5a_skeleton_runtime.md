@@ -15,10 +15,10 @@ A recognition threshold alone cannot impose a UV equality or choose a stitch.
 
 ```text
 Layer 1 topology, Layer 2 facts (incl. per-vertex angle defect,
-LocalFaceFan), Layer 3: ConnectedDirectionFamily v1 (per-use, geodesic),
+LocalFaceFan), Layer 3: the mesh lattice (MeshLattice.following and
+direction_by_run, G0 DD-56),
 RunEndpointJunction, ScaffoldNode/PatchAdjacency/ScaffoldJunction,
-PatchChainDirectionalEvidence, PatchAxes, ScaffoldRail v1 through the
-island cut view (cut_scaffold_rail, plan Slice O).
+PatchChainDirectionalEvidence.
 User-filter stage (pass 3): FilterSnapshot.directives (SeamDirective) only;
 never the patch classes or the world vertical.
 ```
@@ -87,10 +87,10 @@ islands.py   - island assembly: spanning tree of stitch decisions.
   not listed.
 
 skeleton.py  - selection-wide solve:
-  nodes = ScaffoldNode UNION RunEndpointJunction (rail atoms);
+  nodes = ScaffoldNode UNION RunEndpointJunction;
   one equation per RUN per axis connecting ITS OWN endpoints
   (the spike's chain-endpoint bug is contract-forbidden);
-  axes = island-local AXIS_A/AXIS_B projected from families in the
+  axes = island-local AXIS_A/AXIS_B projected from the island lines in the
   island's unfolded frame (stitch-tree parallel transport);
   dense least squares per axis and per connected group of equations
   (axis_solve.py, plan Slice Z); in a rigid frame every group is
@@ -104,16 +104,17 @@ skeleton.py  - selection-wide solve:
   skeleton._island_drift; before, the span along the solved axis), taken
   once with every signed run (plan Slice AM); in a strip island, of each
   axis' own span;
-  signs: every equation takes its run's sign as given (rails, joins,
+  signs: every equation takes its run's sign as given (lines, joins,
   corner orientation, frame or strip layout); the solve compares no 3D
   directions (plan Slice AM; before, it turned an equation between the
   same two cross components by the dot product of run directions);
   spread safety: contradictory components -> UNCONSTRAINED, excluded,
   their vertices unpinned; residual reported;
-  island rails: Layer 3 cuts each family's ScaffoldRail by the island
-  (its runs and stitched hinges) and orders the pieces; the pieces are
-  the island lines (plan Slice Q), Layer 5 checks them against the frame
-  and never orders a line. In an island without a rigid frame the lines of
+  island lines: the lines of the lattice (MeshLattice.following) cut where
+  the island does not stitch the hinge (CUT-3). The runs of a line run one
+  way, along their uses; a line the island leaves closed has no ends and
+  stays unsigned, with a diagnostic. A framed island checks its lines
+  against the frame. In every island the lines of
   the two sides of a stitched Chain are then joined (plan Slice AK,
   frame_free.join_stitched_lines), and the stitched rail of a marked
   ladder strip the quilt could read is made one line (plan Slice AL,
@@ -134,18 +135,18 @@ frame_free.py - the consumer of right corners in islands without a rigid
   frame (plan Slices X, AA, AD; split out of skeleton.py in Slice AF):
   axis bipartition, line orientation by the corner turn law, bridge
   vectors, the diagnostic for lines the corners never reach.
-  join_stitched_lines (plan Slice AK, G0 DD-47), run after the rail signs
+  join_stitched_lines (plan Slice AK, G0 DD-47), run after the line signs
   and before the bipartition: two signed runs of two different uses of a
   stitched Chain with the same segment_indices are one line; their
   relative factor is o_a * o_b * s_a * s_b (orientation signs of the uses,
-  rail signs of the runs) in a union-find with parity. Runs that overlap
+  line signs of the runs) in a union-find with parity. Runs that overlap
   only in part are not joined. A pair that contradicts lines already
   joined keeps the line's orientation, with the diagnostic "stitched
   Chain sides disagree on their line orientation: ... -> one line, it
   keeps the orientation it had". A joined line keeps the id and
   orientation of its longest part (tie: the first in source order) and counts its
-  stitched Chain once, and so does a line the cut view built across a
-  seam. It reads Layer 3 run fields, rail signs and the island's
+  stitched Chain once, and so does a line that goes on across a
+  seam. It reads Layer 3 run fields, line signs and the island's
   stitched Chains only; it walks nothing.
   join_marked_rails (plan Slice AL, G0 DD-47), run after
   join_stitched_lines and before the bipartition: for each stitched use
@@ -291,10 +292,8 @@ uv_transfer.py - the ONLY bpy write boundary (G5 rule).
 5. node/frame agreement (plan Slice N): in an island with a rigid unfolded
    frame, the occurrences unioned into one solve node coincide in that
    frame (node_frame_mismatches is a validation output);
-6. rail/line/frame agreement (plan Slice O): every island line with more
-   than one run is exactly one island rail segment, and in an island with
-   a rigid unfolded frame an ordered island rail runs one way along its
-   axis (rail sign times frame sign is constant; rail_frame_conflicts is a
+6. line/frame agreement: in an island with a rigid unfolded frame an open
+   island line runs one way along its axis (rail_frame_conflicts is a
    validation output).
 7. pin/frame agreement (plan Slice Z): in an island with a rigid unfolded
    frame every pinned run-end node lies within the island's drift of its
@@ -354,15 +353,11 @@ skeleton.py:
   selection-wide skeleton solve over ScaffoldNode UNION
   RunEndpointJunction atoms;
   one length equation per directional run endpoint pair;
-  island lines and rails (plan Slices N, O, Q): the Layer 3 cut view
-  keeps only crossings inside one patch or through a hinge stitched in
-  the island, so a family that crosses a cut seam splits into several
-  lines, and it orders every piece through its stations, so
-  a ring opens exactly at the seam the island leaves cut; branches and
-  uncut loops stay unordered with diagnostics; IslandSkeleton.rail_segments
-  holds the pieces, and the checks of invariant 6 go to
-  IslandSkeleton.rail_frame_conflicts (the solve does not use rail order
-  yet);
+  island lines (CUT-3): a line of the lattice goes on inside one patch or
+  through a hinge stitched in the island, so it splits at a cut seam and
+  a ring opens exactly at the seam the island leaves cut; a closed line
+  stays unsigned with a diagnostic; the check of invariant 6 goes to
+  IslandSkeleton.rail_frame_conflicts;
   rigid unfolded frame when no island patch is curved: each patch is
   rotated into the root plane along the stitch tree (rotation about the
   hinge Chain); the frame crosses only straight hinges (the Layer 3
