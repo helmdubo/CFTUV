@@ -15,9 +15,13 @@ from scaffold_core.pipeline import bevel_binding, bevel_joins
 from scaffold_core.pipeline.bevel_binding import BevelBinding, BevelChainKind, bevel_chain_roles, bind_bevels
 from scaffold_core.pipeline.bevel_joins import check_bevel_joins
 from scaffold_core.pipeline.chain_structure import ChainStructure
+from scaffold_core.pipeline.display.uv_graph import build_uv_graph
 from scaffold_core.pipeline.passes import run_pass_2_features, run_pass_3_filters
+from scaffold_core.pipeline.quilt_plan import solve_quilts
 from scaffold_core.tests.fixtures.bevel_patches import make_corner_bevel_source
-from scaffold_core.tests.fixtures.planning import plan_belt_cut, plan_bevel_joins, plan_quilts, ring_openings, solve_opened
+from scaffold_core.tests.fixtures.planning import (
+    cycle_openings, plan_belt_cut, plan_bevel_joins, plan_quilts, ring_openings, solve_opened,
+)
 from scaffold_core.tests.fixtures.quad_ladders import make_quad_grid_source
 from scaffold_core.tests.test_bevel_binding import _context
 from scaffold_core.user_filters.model import FilterOptions, PatchClass, SeamDirectiveKind
@@ -384,8 +388,30 @@ def test_no_belt_cut_on_a_regular_box():
     from scaffold_core.tests.test_bevel_belt_loops import _cube
     ctx, binding = _cube()
     filtered = run_pass_3_filters(run_pass_2_features(ctx), FilterOptions((0, 0, 1)))
-    plan = plan_bevel_joins(filtered, binding)
-    assert plan_belt_cut(plan, binding) is None
+    assert plan_belt_cut(plan_bevel_joins(filtered, binding), binding) is None
+    plan = plan_quilts(filtered, binding)
+    assert not any("BELT_CUT" in note for note in plan.notes)  # an upright ring does not even ask
+    opening, = cycle_openings(plan)
+    result, _ = solve_quilts(plan, structural_rows=True)
+    graph = build_uv_graph(plan.context, binding, result, quilt_plan=plan)
+    missing = {tuple(n["attrs"]["decision"]["missing"]): n["state"] for n in graph["nodes"]
+               if n["attrs"].get("proposal") == "JOIN_BEVELS" and n["attrs"]["decision"]["missing"]}
+    assert missing == {(opening.cut,): "SUPERSEDED"}  # by the opening of the ring, not refused
+
+
+def test_a_belt_cut_moves_only_an_opening_beside_its_end_and_only_in_a_belt_joined_all_round():
+    plan, binding = _curved_belt()
+    proposal = plan_belt_cut(plan, binding)
+    chains = plan.topology_snapshot.patch_chains
+    far = min(proposal.rails - {chains[u].chain_id for u in proposal.anchor_use_ids})
+    with pytest.raises(ValueError, match="BELT_CUT_UNSUPPORTED"):
+        bevel_joins.belt_proposal(plan, binding, far)
+    filters = plan.filter_snapshot
+    directives = tuple(replace(d, kind=SeamDirectiveKind.SPLIT, rule="user") if d.chain_id == far else d
+                       for d in filters.directives)
+    with pytest.raises(ValueError, match="BELT_CUT_UNSUPPORTED"):
+        bevel_joins.belt_proposal(replace(plan, filter_snapshot=replace(filters, directives=directives)), binding,
+                                  proposal.previous_cut)
 
 
 def _curved_input(lean=.13, bend=.12, side=1, inner=True, top_bend=None):
