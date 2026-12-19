@@ -111,7 +111,7 @@ def test_bridge_retains_both_targets_even_when_the_solve_rejects_them(turns, sol
 
 @pytest.mark.parametrize("stitched,already", [(True, False), (False, True)])
 def test_row_preserves_both_extensions_and_interpolation_weights(stitched, already):
-    ctx = _notch(stitched=stitched, skew=0.000001 if already else 0.0015)
+    ctx = _notch(stitched=stitched, skew=0.000001 if already else 0.00009)
     result = run_skeleton_solve(ctx, structural_rows=True)
     (island,) = result.constraints
     rows = island.rows_a if stitched else island.rows_b

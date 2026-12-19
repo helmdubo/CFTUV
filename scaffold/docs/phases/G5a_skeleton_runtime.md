@@ -103,6 +103,11 @@ skeleton.py  - selection-wide solve:
   of the larger of its two axis spans, on both axes (plan Slice AK,
   skeleton._island_drift; before, the span along the solved axis), taken
   once with every signed run (plan Slice AM);
+  lean (slice AX-3): a run on an axis welds its two ends into one
+  coordinate across it. In the rigid frame a line with a run that leaves
+  its axis by more than tau of its length is no weld: each run of the line
+  gives its measured vector, as a bridge does, and keeps role and sign.
+  Without a frame the weld stays: past a bend there is no common axis;
   signs: every equation takes its run's sign as given (lines, joins,
   corner orientation or frame); the solve compares no 3D
   directions (plan Slice AM; before, it turned an equation between the
