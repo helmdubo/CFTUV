@@ -14,9 +14,8 @@ from math import atan2, dist, fsum, hypot, tau
 from statistics import median
 
 from scaffold_core.layer_2_geometry.measures import (
-    cross, direction_roundoff, dot, float32_radius, length, subtract,
+    RESIDUAL_TOLERANCE_PER_SPAN, cross, direction_roundoff, dot, float32_radius, length, subtract,
 )
-from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE_PER_SPAN
 from scaffold_core.layer_5_runtime.islands import station_depth
 from scaffold_core.layer_5_runtime.self_seams import SELF_SEAM_REL_TOLERANCE, slit_paths
 from scaffold_core.layer_5_runtime.uv_quality import (

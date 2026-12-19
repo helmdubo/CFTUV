@@ -50,7 +50,9 @@ from dataclasses import dataclass, field, replace
 from math import cos, dist, fsum, pi, sin
 from typing import Any, Mapping
 
-from scaffold_core.layer_2_geometry.measures import cross, dot, max_station_error, normalize, subtract
+from scaffold_core.layer_2_geometry.measures import (
+    RESIDUAL_TOLERANCE_PER_SPAN, cross, dot, max_station_error, normalize, subtract,
+)
 from scaffold_core.layer_3_relations.line_lattice import boundary_normals, chord_errors, surface_support, walks
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind
 from scaffold_core.layer_3_relations.roundoff import is_parallel
@@ -60,7 +62,6 @@ from scaffold_core.layer_4_features.model import DeclaredForm
 from scaffold_core.layer_5_runtime import frame_free
 from scaffold_core.layer_5_runtime.axis_solve import (
     RESIDUAL_TOLERANCE,
-    RESIDUAL_TOLERANCE_PER_SPAN,
     AxisSolve,
     component_roots,
     fit_axis,

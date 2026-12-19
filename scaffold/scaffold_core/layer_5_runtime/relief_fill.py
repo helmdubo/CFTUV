@@ -18,9 +18,11 @@ try:
 except ImportError:
     np = None
 
-from scaffold_core.layer_2_geometry.measures import cross, dot, length, subtract, triangle_signs
+from scaffold_core.layer_2_geometry.measures import (
+    RESIDUAL_TOLERANCE_PER_SPAN, cross, dot, length, subtract, triangle_signs,
+)
 from scaffold_core.layer_3_relations.roundoff import relative_match
-from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE_PER_SPAN, component_roots
+from scaffold_core.layer_5_runtime.axis_solve import component_roots
 from scaffold_core.layer_5_runtime.uv_quality import (
     score_chart, signed_double_area as _area, source_area, storage_step, stored_uv,
 )

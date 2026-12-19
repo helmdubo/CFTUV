@@ -29,14 +29,9 @@ from dataclasses import dataclass, field, replace
 from math import isfinite
 from typing import Mapping
 
+from scaffold_core.layer_2_geometry.measures import RESIDUAL_TOLERANCE_PER_SPAN
+
 RESIDUAL_TOLERANCE = 1e-5
-# Modelling drift the solve absorbs: 1 mm per metre (plan Slice S) of the
-# island: of its rigid frame's extent, or without a frame of the larger of
-# its two axis spans (skeleton.py); larger residuals are contradictions.
-# The same budget bounds an angle defect at a stitch (islands.py, wall_belts.py):
-# a defect of d radians laid over a span L drifts by d * L (LAT-4: one name,
-# formerly also STITCH_DEFECT_TOLERANCE).
-RESIDUAL_TOLERANCE_PER_SPAN = 1e-3
 GAUGE_WEIGHT = 1e6
 
 

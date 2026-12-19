@@ -13,11 +13,12 @@ from dataclasses import dataclass, replace
 from math import copysign, fsum, hypot
 from statistics import median
 
-from scaffold_core.layer_2_geometry.measures import cross, dot, normalize, scale, vertex_vector
+from scaffold_core.layer_2_geometry.measures import (
+    RESIDUAL_TOLERANCE_PER_SPAN, cross, dot, normalize, scale, vertex_vector,
+)
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
 from scaffold_core.layer_3_relations.relief import SharedInterval, relief_families
 from scaffold_core.layer_5_runtime.constraints import LevelAnchor
-from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE_PER_SPAN
 from scaffold_core.layer_5_runtime.pins import PinChange, PinnedVertex
 from scaffold_core.layer_5_runtime.self_seams import SELF_SEAM_REL_TOLERANCE, self_seam_edges
 from scaffold_core.layer_5_runtime.slit_fill import slit_drift
