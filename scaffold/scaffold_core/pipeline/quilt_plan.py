@@ -77,10 +77,6 @@ def prepare_quilts(context: PipelineContext, binding: BevelBinding | None = None
     structure = inspect_chain_structure(context, binding) if automatic or binding else None
     if binding and not binding.strips:
         notes, binding = ("BEVEL_JOIN_NO_STRIPS",), None
-    elif (binding and automatic and (filters := context.filter_snapshot) and filters.options.intrinsic
-          and not filters.patch_classes):
-        # Keep the measured contacts in structure. No automatic support owns this tie.
-        notes, binding = ("BEVEL_JOIN_AXIS_UNRESOLVED",), None
     proposals = bevel_proposals(context, binding, structure=structure) if binding else ()
     if automatic:
         proposals += tuple(slope_proposals(context)) + tuple(wall_proposals(context, structure=structure))

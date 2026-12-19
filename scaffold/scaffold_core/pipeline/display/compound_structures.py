@@ -110,4 +110,4 @@ def compound_structures(context, graph, relations, traits):
         for patch in context.topology_snapshot.patches.values():
             if (patch.id in vertical and len(patch.loop_ids) >= 2
                     and not {"BEVEL_STRIP", "BEVEL_JUNCTION", "BAND"}.intersection(traits[patch.id]["tags"])):
-                yield from _facade_rows(context, patch, relations, normalize(filters.axis_for(patch.id)))
+                yield from _facade_rows(context, patch, relations, normalize(filters.options.world_up))

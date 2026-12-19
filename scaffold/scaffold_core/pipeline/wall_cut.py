@@ -157,7 +157,7 @@ def _local_context(context, seam, patches, chains, cycle):
     if any(len(incidence[e]) > 2 for e in edges):
         raise ValueError("WALL_CUT_NOT_A_CLOSED_BELT")
     _check_rims(context, faces, cycle, len(vertices) - len(edges) + len(faces),
-                normalize(context.filter_snapshot.axis_for(seam.first_patch_id)))
+                normalize(context.filter_snapshot.options.world_up))
 
     # G5's overlap tolerance uses the extent of all source vertices.
     local = _structure(replace(

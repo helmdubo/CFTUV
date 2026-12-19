@@ -70,8 +70,8 @@ UNREAD = {
         "PatchLattice": "relations",
         "SkeletonRegion": "odd_cycle seed_line_id",
     },
-    # Features. The height rules of user_filters read the neighbours of a bevel strip under a world up, the manual
-    # unwrap; the button gives no world up. The rest is for the overlay, the inspection and the UV graph.
+    # Features. The height rules of user_filters read the neighbours of a bevel strip by mark, the manual unwrap;
+    # the button reads no mark. The rest is for the overlay, the inspection and the UV graph.
     "FEATURES": {
         "BevelInstance": "column_count corner_kind end_a_patch_chain_ids end_b_patch_chain_ids faces_per_column "
                          "joined_strips other_neighbour_patch_ids rail_a_neighbour_patch_ids "
@@ -105,12 +105,13 @@ UNREAD = {
         "PatchChainGeometryFacts": "patch_chain_id patch_id",
         "PatchGeometryFacts": "patch_id",
         "SegmentDihedral": "source_edge_id",
+        "Shell": "id",
         "SourceMeshSnapshot": "checksum",
         "SurfaceModel": "id",
         "VertexGeometryFacts": "vertex_id",
     },
 }
-UNREAD_COUNT = 97  # 146 of CUT-5; CUT-F removed the ladder layout and the feature constraint, CUT-6 the dump with their fields
+UNREAD_COUNT = 98  # 146 of CUT-5; CUT-F removed the ladder layout and the feature constraint, CUT-6 the dump with their fields; CUT-8h: Shell.id
 
 
 def _records():
@@ -161,11 +162,14 @@ def _press_the_button():
         (run_pass_1_relations(run_pass_0(make_perforated_wall_source())), None),
     ]
     for context, binding in cases:
+        source = context.source_snapshot
         if binding:
             context = replace(context, bound_bevel_roles=binding.feature_roles)
         for straighten in (False, True):
             features = run_pass_2_features(context, FeatureOptions(straighten_strips=straighten))
-            plan = plan_quilts(run_pass_3_filters(features, FilterOptions(intrinsic=True)), binding)
+            # The rails of the grid are the border of its sheet: nothing is there to join, so its plan gets no roles.
+            plan = plan_quilts(run_pass_3_filters(features, FilterOptions(world_up=(0., 0., 1.))),
+                               binding if source is not grid.source_snapshot else None)
             solve_quilts(plan, structural_rows=True)
     plan_quilts(*_curved_input())  # by its own filters: the inclined belt asks for the links
 

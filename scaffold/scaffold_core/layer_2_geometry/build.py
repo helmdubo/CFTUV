@@ -338,7 +338,6 @@ def _build_patch_geometry_facts(
         centroid=scale(centroid_accumulator, 1.0 / total_area),
         area_vector_length=0.5 * length(normal_accumulator),  # the cross products are twice the areas
         normal_error_radians=direction_roundoff(length(normal_accumulator), length(error)),
-        area_vector_error=scale(error, 0.5),
         face_normals=tuple(face_normals),
         face_areas=tuple(face_areas),
     )

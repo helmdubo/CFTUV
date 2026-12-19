@@ -559,13 +559,9 @@ def _ordered_contacts(context, rigidity, directives):
     Compare to the first contact of the group, never chain near-equalities.
     Keep a witness of any remaining symmetry before choosing a representative.
     """
-    topology, geometry = context.topology_snapshot, context.geometry_facts
+    topology = context.topology_snapshot
     rows = context.relation_snapshot.patch_adjacencies.values()
-    options = getattr(getattr(context, "filter_snapshot", None), "options", None)
-    if not getattr(options, "intrinsic", False):
-        return sorted(rows, key=lambda a: _tree_edge_priority(a, rigidity, geometry, directives)), set()
-
-    priorities = {a.id: _tree_edge_priority(a, rigidity, geometry, directives, True) for a in rows}
+    priorities = {a.id: _tree_edge_priority(a, rigidity, directives) for a in rows}
     rows = sorted(rows, key=lambda a: priorities[a.id])
 
     def neighbours(row):
@@ -600,31 +596,15 @@ def _ordered_contacts(context, rigidity, directives):
     return rows, tied
 
 
-def _tree_edge_priority(adjacency, rigidity: SeamRigidity, geometry, directive_by_adjacency=None, intrinsic=False) -> tuple:
-    """Rigid, other, requested. Explicit spatial filters keep the existing placement policy."""
+def _tree_edge_priority(adjacency, rigidity: SeamRigidity, directive_by_adjacency=None) -> tuple:
+    """Rigid, other, requested; the longer seam first. Equal lengths are settled by _ordered_contacts."""
 
     directive = (directive_by_adjacency or {}).get(str(adjacency.id))
     rigid = is_rigid_seam(
         rigidity, str(adjacency.chain_id), str(adjacency.first_patch_id), str(adjacency.second_patch_id)
     )
     group = JOIN_SEAM_GROUP if directive and directive.kind is SeamDirectiveKind.JOIN else (0 if rigid else 1)
-    if intrinsic:
-        return group, -adjacency.shared_length
-    segments = geometry.chain_facts[adjacency.chain_id].segments
-    # Arc-length centroid is independent of the direction and of splitting a
-    # straight edge. Geometrically coincident keys stay in source order.
-    size = adjacency.shared_length
-    centre = tuple(fsum((s.start_position[i] + s.end_position[i]) * s.length for s in segments)
-                   / (2 * size) for i in range(3)) if size > EPSILON else ()
-    ends = tuple(sorted((segments[0].start_position, segments[-1].end_position))) if segments else ()
-    return (group, -float(f"{size:.{JOIN_LENGTH_DIGITS}g}"), centre, ends)
-
-
-# Significant digits of a joined seam's 3D length in its sort key, so the key
-# does not depend on the mesh's scale. Rounding is not a tolerance: two
-# lengths on either side of a rounding step still order apart, and the
-# lengths are only as exact as the mesh's float32 vertex positions.
-JOIN_LENGTH_DIGITS = 9
+    return group, -adjacency.shared_length
 
 
 JOIN_SEAM_GROUP = 2  # after the rigid (0) and the other (1) seams

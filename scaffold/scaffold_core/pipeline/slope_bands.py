@@ -68,7 +68,7 @@ def _candidates(context, seams, rules):
 
     def trace(left, right):
         centre = left.patch_id
-        up = filters.axis_for(centre)
+        up = filters.options.world_up
         axes = direction(left), direction(right)
         if None in axes or axes[0] == axes[1]:
             return

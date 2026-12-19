@@ -157,20 +157,6 @@ def test_open_slab_without_existing_boundaries_is_not_a_network():
         assert not _infer(_context(replace(slab, marks=marks))).strips
 
 
-def test_ambiguous_intrinsic_axis_preserves_evidence_and_ordinary_assembly():
-    original, _ = _cube()
-    context = _context(_split(original.source_snapshot))
-    binding = _infer(context)
-    features = run_pass_2_features(replace(context, bound_bevel_roles=binding.feature_roles))
-    classified = run_pass_3_filters(features, FilterOptions(intrinsic=True))
-    plan = plan_quilts(classified, binding)
-    assert plan.binding is None and plan.structure.bevel_binding is binding
-    assert len(plan.structure.bevel_transitions) == 12
-    result, notes = solve_quilts(plan, structural_rows=False)
-    assert "BEVEL_JOIN_AXIS_UNRESOLVED" in notes
-    assert result.uv_cut_source_edge_ids == plan_quilts(classified).topology.uv_cut_source_edge_ids
-
-
 def test_exact_contact_tie_is_independent_of_coordinate_basis():
     ctx, binding = _cross()
     expected = _winner(ctx, binding)
@@ -200,13 +186,13 @@ def test_excluded_contact_anchors_identical_owners_after_edge_id_permutation(ang
                              for k, f in source.faces.items()},
                       marks=tuple(replace(m, target_id=rename[m.target_id]) for m in source.marks))
 
-    def owners(context):
+    def owners(context, up):
         binding = _infer(context)
         features = run_pass_2_features(replace(context, bound_bevel_roles=binding.feature_roles))
-        plan = plan_quilts(run_pass_3_filters(features, FilterOptions(intrinsic=True)), binding)
+        plan = plan_quilts(run_pass_3_filters(features, FilterOptions(world_up=up)), binding)
         result = {frozenset(context.source_snapshot.edges[s.edge_id].vertex_ids)
                   for c in binding.contacts for s in c.sides if s.use.chain_id in plan.topology.stitched_chain_ids}
         assert len(result) == 8
         return result
 
-    assert owners(original) == owners(_context(changed))
+    assert owners(original, (0., 0., 1.)) == owners(_context(changed), rotated(0., 0., 1.))

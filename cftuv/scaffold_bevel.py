@@ -303,9 +303,8 @@ def retry_local(roles, inferred, action, warnings, error, trace):
     if isinstance(error, LocalRefusals):
         subset, failures = error.subset, error.failures
     else:
-        split = getattr(roles, "split", None)
-        if (not inferred or not str(error).startswith(_LOCAL_FAILURE)
-                or split and len(list(_components(split.topology))) > 1):
+        # No network owns this refusal, so the whole guess goes. It never takes the unwrap with it.
+        if not inferred or not str(error).startswith(_LOCAL_FAILURE):
             raise error
         subset, failures = None, [error]
     counts = Counter(str(exc) for exc in failures)

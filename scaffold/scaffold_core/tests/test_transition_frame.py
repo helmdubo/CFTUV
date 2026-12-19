@@ -90,7 +90,7 @@ def test_unsupported_twist_keeps_the_same_contact_under_edge_renaming(straighten
         plan = plan_quilts(context)
         result, _ = solve_quilts(plan, structural_rows=True)
         accepted, = result.stitched_chain_ids
-        assert set(context.geometry_facts.chain_facts[accepted].source_vertex_run) == {"b1", "t1"}
+        assert set(context.geometry_facts.chain_facts[accepted].source_vertex_run) == {"b7", "t7"}  # of two equal seams the first in the source is sewn last
         refused, = (d for d in result.assembly.decisions if not d.accepted)
         assert refused.outcome is StitchOutcome.FRAME_BARRIER and not refused.gate_bypassed
 
