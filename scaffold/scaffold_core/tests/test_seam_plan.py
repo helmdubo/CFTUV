@@ -84,8 +84,8 @@ def _assert_opening(data, pair):
     plan = plan_quilts(context, binding)
     opening, = cycle_openings(plan)
     assert _walls_beside(context.topology_snapshot, owners, opening.cut) == pair
-    assert opening.default_by_position
-    assert any(s.startswith(f"CYCLE_CUT_DEFAULT_LOCAL_POSITION {opening.cut} ") for s in plan.notes)
+    assert opening.default_by_source
+    assert f"CYCLE_CUT_DEFAULT_SOURCE_ORDER {opening.cut}" in plan.notes
     assert len(plan.topology.assembly.islands) == 1
     decision, = (d for d in plan.topology.assembly.decisions if not d.accepted)
     assert decision.chain_id == opening.cut
@@ -112,7 +112,8 @@ def test_a_sharp_corner_and_a_bound_transition_open_between_the_same_walls(rever
             panels.append((f"corner{i}", arc[:-1]))
             x, y = arc[-1]
         panels.append((f"wall{i}", [(x, y)]))
-    _assert_opening(_belt(panels, reverse), {"wall0", "wall3"})
+    # All four corners tie. The first face of the source is wall 0, or the bevel behind it, or wall 3 in reverse.
+    _assert_opening(_belt(panels, reverse), {"wall0", "wall3" if segments or reverse else "wall1"})
 
 
 @pytest.mark.parametrize("reverse", [False, True])
@@ -125,7 +126,7 @@ def test_arc_density_does_not_choose_a_different_end(reverse, n):
         ("inner", [(-2.5*cos(a), 2.5*sin(a)) for a in angles]),
         ("right", [(2.5, 0.)]),
     ]
-    _assert_opening(_belt(panels, reverse), {"outer", "left"})
+    _assert_opening(_belt(panels, reverse), {"outer", "right"})
 
 
 def test_symmetric_intrinsic_ring_reports_source_tie_without_sorting_world_axes():
@@ -137,7 +138,7 @@ def test_symmetric_intrinsic_ring_reports_source_tie_without_sorting_world_axes(
         plan = plan_quilts(replace(context, filter_snapshot=replace(
             filters, options=replace(filters.options, intrinsic=True))))
         opening, = cycle_openings(plan)
-        assert not opening.default_by_position and opening.default_by_source
+        assert opening.default_by_source
         assert f"CYCLE_CUT_DEFAULT_SOURCE_ORDER {opening.cut}" in plan.notes
         cuts.append(opening.cut)
     assert cuts[0] == cuts[1]
@@ -228,7 +229,7 @@ def test_wall_rings_open_in_source_order_not_in_the_order_of_ids():
     context = run_pass_3_filters(run_pass_2_features(run_pass_1_relations(run_pass_0(
         _named_mesh("rings", points, faces, seams)))), FilterOptions((0., 0., 1.)))
     openings = cycle_openings(plan_quilts(context))
-    assert [o.position[0] // 9. for o in openings] == [0., 1.]
+    assert [{v[0] for v in context.geometry_facts.chain_facts[o.cut].source_vertex_run} for o in openings] == [{"b"}, {"a"}]
     for other in _same_lines_stored_otherwise(context):
         assert cycle_openings(plan_quilts(other)) == openings
 

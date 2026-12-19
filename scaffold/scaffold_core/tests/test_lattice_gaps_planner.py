@@ -140,9 +140,7 @@ def test_micron_noise_keeps_the_axis_signs_of_equal_runs(seed):
     assert noisy_signs == signs
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-II LAT-6: with an explicit world_up the ring keeps one cut for every rotation 0-90 degrees, tie by "
-    "source order [K7; seam_plan opens the cycle by spatial_key, a position]"))
+# Closed by CUT-8e (K7): with an explicit up too, equal corners of a ring are decided by source order.
 def test_explicit_up_keeps_one_cut_decided_by_source_order():
     cuts = {}
     for degrees in range(0, 91, 5):

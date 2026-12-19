@@ -99,8 +99,6 @@ def assemble_quilts(prepared: QuiltInput) -> QuiltPlan:
     openings = cycle_proposals(context, structure) if structure else ()
     context, cycles = resolve_seams(context, openings)
     notes, refinements = list(prepared.notes), []
-    notes.extend(f"CYCLE_CUT_DEFAULT_LOCAL_POSITION {p.evidence.cut} {p.evidence.position}"
-                 for p in cycles if p.evidence.default_by_position)
     notes.extend(f"CYCLE_CUT_DEFAULT_SOURCE_ORDER {p.evidence.cut}"
                  for p in cycles if p.evidence.default_by_source)
     if binding and automatic:
