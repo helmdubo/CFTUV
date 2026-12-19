@@ -143,7 +143,7 @@ frame_free.py - the consumer of right corners in islands without a rigid
   joined keeps the line's orientation, with the diagnostic "stitched
   Chain sides disagree on their line orientation: ... -> one line, it
   keeps the orientation it had". A joined line keeps the id and
-  orientation of its longest part (tie: the smallest id) and counts its
+  orientation of its longest part (tie: the first in source order) and counts its
   stitched Chain once, and so does a line the cut view built across a
   seam. It reads Layer 3 run fields, rail signs and the island's
   stitched Chains only; it walks nothing.

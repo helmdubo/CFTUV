@@ -75,7 +75,7 @@ def join_stitched_lines(runs, line_of, signs, stitched_chain_ids, diagnostics):
     the island's stitched Chains. Returns the joined line map, the signs
     relative to it and the length of each line; the inputs are not changed.
     A joined line keeps the id and the orientation of its longest part (tie:
-    the smallest id), so the longest line that seeds the bipartition and the
+    the first in source order), so the longest line that seeds the bipartition and the
     line orientation is the line it was before the join. A joined line is as
     long as its parts without the second side of each joined pair: the
     stitched Chain is laid once, not twice.
@@ -89,8 +89,7 @@ def join_stitched_lines(runs, line_of, signs, stitched_chain_ids, diagnostics):
     part_length = line_lengths(runs, line_of, set(stitched_chain_ids))
     pairs: list = []
     second_sides: list = []  # per pair joined across two lines: its second side, laid on the first
-    for chain_id in sorted(runs_by_chain):
-        members = sorted(runs_by_chain[chain_id], key=lambda e: e.id)
+    for members in runs_by_chain.values():
         for index, first in enumerate(members):
             for second in members[index + 1:]:
                 if str(first.patch_chain_id) == str(second.patch_chain_id):
@@ -117,11 +116,12 @@ def _join_lines(pairs, line_of, signs, part_length, what, diagnostics):
     lines are already one and whose parity contradicts it is reported (what
     names the pair's kind); the line keeps the orientation it had. A joined
     line keeps the id and orientation of its longest part (part_length; tie:
-    the smallest id). Returns None when nothing is joined, else the joined
+    the first in source order). Returns None when nothing is joined, else the joined
     line map, the signs relative to it and the summed part lengths per line.
     """
 
     parent: dict[str, tuple[str, float]] = {}
+    place = {line_id: i for i, line_id in enumerate(part_length)}
 
     def find(line_id):
         root, parity = parent.get(line_id, (line_id, 1.0))
@@ -141,7 +141,7 @@ def _join_lines(pairs, line_of, signs, part_length, what, diagnostics):
                     " -> one line, it keeps the orientation it had"
                 )
             continue
-        kept, joined = sorted((first_root, second_root), key=lambda line_id: (-part_length.get(line_id, 0.0), line_id))
+        kept, joined = sorted((first_root, second_root), key=lambda line_id: (-part_length.get(line_id, 0.0), place.get(line_id, len(place))))
         parent[joined] = (kept, first_parity * second_parity * relative)
     if not parent:
         return None
@@ -151,7 +151,8 @@ def _join_lines(pairs, line_of, signs, part_length, what, diagnostics):
         joined_line_of[run_id] = root
         if run_id in joined_signs:
             joined_signs[run_id] = parity * joined_signs[run_id]
-    length_by_line: dict[str, float] = {}
+    # A joined line stands where the part it keeps stood: a shorter part before it must not move it forward.
+    length_by_line = {line_id: 0.0 for line_id in part_length if find(line_id)[0] == line_id}
     for line_id, length in part_length.items():
         root = find(line_id)[0]
         length_by_line[root] = length_by_line.get(root, 0.0) + length
@@ -456,7 +457,10 @@ def _node_at(e, source_vertex, node_by_run_end) -> str:
 
 
 def line_lengths(runs, line_of, stitched_chain_ids=()) -> dict[str, float]:
-    """The length of each island line: the sum of its runs' lengths, the two sides of a stitched Chain once."""
+    """The length of each island line: the sum of its runs' lengths, the two sides of a stitched Chain once.
+
+    The lines come in the order of their first runs, the order of the source: it decides between equal lines.
+    """
 
     length_by_line: dict[str, float] = {}
     laid = set()
@@ -546,7 +550,7 @@ def orient_lines_by_corners(
     That fixes the product of the two lines' factors. A RunBridgedCornerRelation
     is read the same way: its arriving run arrives, its leaving run leaves,
     and its combined angle says convex or reflex. Factors propagate by
-    BFS from the longest line (tie: id), each corner read once. A line
+    BFS from the longest line (tie: the first in source order), each corner read once. A line
     given two different factors is a conflict: its runs lose their signs (no
     length equations) and the island gets one diagnostic per such line. A
     signed axis line that the corners do not tie to the longest line keeps
@@ -585,7 +589,7 @@ def orient_lines_by_corners(
     factor_by_line: dict[str, float] = {}
     conflicts: set[str] = set()
     read: set[int] = set()
-    longest_first = sorted(length_by_line, key=lambda line_id: (-length_by_line[line_id], line_id))
+    longest_first = sorted(length_by_line, key=lambda line_id: -length_by_line[line_id])
     tied: set[str] = set()  # the lines the corners tie to the longest linked line
     for seed in longest_first:
         if seed not in links or seed in factor_by_line:
@@ -595,7 +599,7 @@ def orient_lines_by_corners(
         pending = deque([seed])
         while pending:
             current = pending.popleft()
-            for neighbor, relative, index in sorted(links[current]):
+            for neighbor, relative, index in links[current]:
                 if index in read:
                     continue
                 read.add(index)
