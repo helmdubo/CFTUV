@@ -159,15 +159,6 @@ task_routes:
     - docs/phases/G3_derived_relations.md
     - docs/agent_handoff.md
     - docs/architecture/design_decisions.md
-  patch_chain_endpoint_relations:
-    - docs/phases/G3_derived_relations.md
-    - docs/architecture/design_decisions.md
-    - docs/layers/layer_1_topology.md
-    - docs/agent_handoff.md
-  endpoint_relations:
-    - docs/phases/G3_derived_relations.md
-    - docs/architecture/design_decisions.md
-    - docs/agent_handoff.md
   patch_chain:
     - docs/layers/layer_1_topology.md
     - docs/architecture/segmentation_shell_policy.md
@@ -178,23 +169,9 @@ task_routes:
     - docs/architecture/design_decisions.md
     - docs/layers/layer_1_topology.md
     - docs/agent_handoff.md
-  scaffold_node:
+  lattice:
+    - G0.md
     - docs/phases/G3_derived_relations.md
-    - docs/architecture/design_decisions.md
-    - docs/agent_handoff.md
-  scaffold_graph:
-    - docs/phases/G3_derived_relations.md
-    - docs/architecture/design_decisions.md
-    - docs/agent_handoff.md
-  scaffold_junction:
-    - docs/phases/G3_derived_relations.md
-    - docs/architecture/design_decisions.md
-    - docs/agent_handoff.md
-  scaffold_graph_overlay:
-    - docs/phases/G3_derived_relations.md
-    - docs/architecture/design_decisions.md
-    - docs/agent_rules/blender_boundaries.md
-    - docs/agent_handoff.md
 
 layer_order:
   - layer_0_source

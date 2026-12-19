@@ -92,8 +92,8 @@ python dev/tools/blender_smoke/run_smoke.py <file.blend> --seamed --write-uv \
 
 An unchanged run prints two lines. Rewrite the baseline with
 `--update-baseline` only when a behavior change is intended, and record the
-diff in the plan. Hard Tier 3 invariants: `opposite_side_families`,
-`axis_violations`, `seam_mismatches` and `foreign_loops_changed` are 0.
+diff in the plan. Hard Tier 3 invariants: `axis_violations`,
+ `seam_mismatches` and `foreign_loops_changed` are 0.
 
 Real-mesh Tier 2 captures from `buildings.blend` live in
 `scaffold_core/tests/data/artist_walls_*.json`; dump new ones with

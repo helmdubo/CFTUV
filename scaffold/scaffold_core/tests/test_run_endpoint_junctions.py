@@ -61,7 +61,6 @@ def test_beveled_wall_corner_exposes_mid_chain_run_endpoint_junctions() -> None:
     relations = context.relation_snapshot
 
     wall_a_corner_a3 = _junction_by_source(relations, "a3")
-    assert wall_a_corner_a3.anchor_scaffold_node_id is None
     assert wall_a_corner_a3.incident_run_endpoint_occurrences == (
         (
             "patch_chain_directional_evidence:patch_chain:patch:seed:f_wall_a:0:0:0",
@@ -74,7 +73,6 @@ def test_beveled_wall_corner_exposes_mid_chain_run_endpoint_junctions() -> None:
     )
 
     wall_a_corner_a0 = _junction_by_source(relations, "a0")
-    assert wall_a_corner_a0.anchor_scaffold_node_id is None
     assert wall_a_corner_a0.incident_run_endpoint_occurrences == (
         (
             "patch_chain_directional_evidence:patch_chain:patch:seed:f_wall_a:0:0:1",
@@ -88,8 +86,6 @@ def test_beveled_wall_corner_exposes_mid_chain_run_endpoint_junctions() -> None:
 
     wall_b_corner_b0 = _junction_by_source(relations, "b0")
     wall_b_corner_b1 = _junction_by_source(relations, "b1")
-    assert wall_b_corner_b0.anchor_scaffold_node_id is None
-    assert wall_b_corner_b1.anchor_scaffold_node_id is None
     assert wall_b_corner_b0.incident_run_endpoint_occurrences == (
         (
             "patch_chain_directional_evidence:patch_chain:patch:seed:f_wall_b:0:0:0",
@@ -111,8 +107,9 @@ def test_beveled_wall_corner_exposes_mid_chain_run_endpoint_junctions() -> None:
         ),
     )
 
+    # A wall and the chamfer meet at the ends of each seam: two runs of each end there.
     for source_vertex_id in ("a1", "a2", "c0", "c1"):
-        assert _junction_by_source(relations, source_vertex_id).anchor_scaffold_node_id is not None
+        assert len(_junction_by_source(relations, source_vertex_id).incident_run_endpoint_occurrences) == 4
 
 
 def test_l_corridor_single_patch_has_junction_at_every_closed_border_turn() -> None:
@@ -126,9 +123,6 @@ def test_l_corridor_single_patch_has_junction_at_every_closed_border_turn() -> N
         str(junction.source_vertex_id)
         for junction in relations.run_endpoint_junctions
     } == {"g0", "g1", "g2", "g3", "w0", "w1", "t0", "t1"}
-    assert _junction_by_source(relations, "g0").anchor_scaffold_node_id is not None
-    for source_vertex_id in ("w0", "g1", "g2", "g3", "w1", "t0", "t1"):
-        assert _junction_by_source(relations, source_vertex_id).anchor_scaffold_node_id is None
 
 
 def test_every_canonical_directional_evidence_endpoint_has_one_junction() -> None:
@@ -149,6 +143,11 @@ def test_every_canonical_directional_evidence_endpoint_has_one_junction() -> Non
 
         assert set(endpoint_occurrences) == expected_occurrences
         assert len(endpoint_occurrences) == len(expected_occurrences)
+        runs = {e.id: e for e in relations.patch_chain_directional_evidence}
+        assert all(junction.source_vertex_id == (runs[run].start_source_vertex_id if role is PatchChainEndpointRole.START
+                                                 else runs[run].end_source_vertex_id)
+                   for junction in relations.run_endpoint_junctions
+                   for run, role in junction.incident_run_endpoint_occurrences)
 
 
 def test_run_endpoint_junctions_are_full_detail_inspection_only() -> None:
@@ -168,14 +167,4 @@ def test_run_endpoint_junctions_are_full_detail_inspection_only() -> None:
         for junction in relations["run_endpoint_junctions"]
         if junction["source_vertex_id"] == "a3"
     )
-    assert mid_chain_junction["anchor_scaffold_node_id"] is None
     assert len(mid_chain_junction["incident_run_endpoint_occurrences"]) == 2
-
-def test_junction_anchor_equals_a_scan_over_all_scaffold_nodes() -> None:
-    # The builder indexes nodes by vertex; the anchor must still be the
-    # smallest id among all nodes holding the junction vertex.
-    for make_source in CANONICAL_FIXTURES:
-        relations = _run(make_source()).relation_snapshot
-        for junction in relations.run_endpoint_junctions:
-            matches = [node.id for node in relations.scaffold_nodes if junction.source_vertex_id in node.source_vertex_ids]
-            assert junction.anchor_scaffold_node_id == (min(matches) if matches else None)

@@ -18,8 +18,9 @@ def test_relation_signature_observes_two_banks_and_ignores_a_cyclic_origin():
         g = NS(chain_facts={0: NS(source_vertex_run=order + order[:1])},
                patch_chain_facts={k: NS(segment_side_face_ids=[f] * 3)
                                   for k, f in zip("ab", ("f0", twin_face))})
-        p = NS(first_patch_chain_id="a", second_patch_chain_id="a", kind=NS(value=kind))
-        r = NS(scaffold_nodes=[], scaffold_node_incident_edge_relations=[p], patch_chain_spans={})
+        p = NS(first_run_id="r", second_run_id="r", kind=NS(value=kind))
+        r = NS(patch_chain_directional_evidence=[NS(id="r", patch_chain_id="a")], run_endpoint_junctions=[
+                   NS(id="n", source_vertex_id="v0")], line_lattice=NS(node_relations={"n": [p]}), patch_chain_spans={})
         c = NS(topology_snapshot=t, geometry_facts=g, relation_snapshot=r, source_snapshot=NS(
             faces={"f0": NS(vertex_ids=ring), "f1": NS(vertex_ids=ring[::-1])}))
         level = NS(sites=[NS(patch=0, vertex="v0", face=bank)])

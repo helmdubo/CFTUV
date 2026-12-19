@@ -80,8 +80,8 @@ feature facts, pin facts or UV solve facts.
 
 ## G3 relations policy
 
-Layer 3 derives relations including adjacency, continuation, alignment,
-junctions, direction families, traces and rails. Relation contracts remain
+Layer 3 derives relations: adjacency, the shape of a side, corners and the
+lattice of lines (DD-56). Relation contracts remain
 frozen under [G0.md](G0.md). `WorldOrientation` remains deferred. The world
 vertical is an option of the user-filter stage (DD-55).
 

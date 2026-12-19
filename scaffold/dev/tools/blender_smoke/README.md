@@ -115,7 +115,6 @@ about 3 s to the run.
   `scaffold_core/tests/data/bevel_cases/` with their Face Strength marks and
   ground truth; it never saves a .blend.
 - `probes/` holds capture replays for measuring open items:
-  `probes/cross_island.py DIR` (families across islands),
   `probes/diag_census.py DIR` (island diagnostics, OBLIQUE runs) and
   `probes/chain_shape.py DIR` (PatchChain shape pieces, law mismatches).
 
@@ -123,8 +122,6 @@ about 3 s to the run.
 
 ```text
 faces, shells, patches, chains       Layer 0/1 scope actually read
-families, family_max                 ConnectedDirectionFamily count and size
-opposite_side_families               FAMILY_SPANS_OPPOSITE_PATCH_SIDES diagnostics (must be 0)
 islands, pinned                      G5a assembly and pinned vertices
 solve_diagnostics, first_solve_...   Layer 5 degradation diagnostics
 axis_violations, seam_mismatches     G5a invariants (must be 0)
@@ -159,7 +156,7 @@ island does not stitch, G0 DD-47) against the frame:
 
 ```text
 closed_island_lines                  lines the island leaves without ends: unsigned
-rail_frame_conflicts                 lines that run against the frame (must be 0)
+line_frame_conflicts                 lines that run against the frame (must be 0)
 ```
 
 Corner turn metrics read the Layer 3 RIGHT run corners and bridged right

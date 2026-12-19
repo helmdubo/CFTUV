@@ -697,7 +697,7 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
     for edge in getattr(result, "self_seam_edges", ()):
         if edge.slit:
             slits[result.assembly.island_by_patch_id[edge.patch_id]].append(edge)
-    conflicts = {s.island_id for s in getattr(result, "skeletons", ()) if s.rail_frame_conflicts}
+    conflicts = {s.island_id for s in getattr(result, "skeletons", ()) if s.line_frame_conflicts}
     marked = []
     for snapshot in result.constraints:
         island = snapshot.island_id

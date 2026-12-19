@@ -180,7 +180,7 @@ def test_axis_requires_the_actual_longitudinal_tree_and_cuts():
         with pytest.raises(ValueError, match="SLOPE_BAND_INVALID_SKELETON"):
             check_slope_frames(bands, invalid)
     centre = result.assembly.island_by_patch_id[band.centre_patch_id]
-    for target, field in ((island, "rail_frame_conflicts"), (centre, "node_frame_mismatches")):
+    for target, field in ((island, "line_frame_conflicts"), (centre, "node_frame_mismatches")):
         conflicting = tuple(replace(s, **{field: ("conflict",)}) if s.island_id == target else s
                             for s in result.skeletons)
         with pytest.raises(ValueError, match="SLOPE_BAND_FRAME_CONFLICT"):

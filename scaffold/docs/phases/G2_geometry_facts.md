@@ -17,8 +17,6 @@ Forbidden in G2:
 - Layer 3 Relations
 - Layer 4 Feature Grammar
 - Layer 5 Runtime/Solve
-- AlignmentClass
-- PatchAxes
 - WorldOrientation
 - DihedralKind
 - FeatureRule / FeatureCandidate / FeatureInstance / FeatureConstraint
@@ -139,8 +137,6 @@ V_FRAME
 WALL
 FLOOR
 SLOPE
-AlignmentClass
-PatchAxes
 WorldOrientation
 DihedralKind
 Feature

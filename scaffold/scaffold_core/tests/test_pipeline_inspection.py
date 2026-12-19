@@ -12,21 +12,9 @@ import ast
 import json
 from pathlib import Path
 
-import pytest
-
-from scaffold_core.layer_1_topology.model import SurfaceModel
-from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot
-from scaffold_core.layer_3_relations.model import RelationSnapshot
-from scaffold_core.pipeline.inspection import (
-    graph_records,
-    inspect_pipeline_context,
-    scaffold_graph_to_node_link_dict,
-)
+from scaffold_core.pipeline.inspection import inspect_pipeline_context
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.closed_shared_loop import make_closed_shared_boundary_loop_source
-from scaffold_core.tests.fixtures.cylinder_tube import (
-    make_cylinder_tube_without_caps_with_one_seam_source,
-)
 from scaffold_core.tests.fixtures.l_shape import make_two_patch_source_with_two_edge_seam_run
 from scaffold_core.tests.fixtures.single_patch import make_single_quad_source
 
@@ -39,7 +27,6 @@ FORBIDDEN_TOKENS = frozenset({
     "WALL",
     "FLOOR",
     "SLOPE",
-    "AlignmentClass",
     "WorldOrientation",
     "Feature",
     "Runtime",
@@ -161,15 +148,6 @@ def test_inspection_default_output_is_compact() -> None:
         "chain_directional_run_count": 4,
         "patch_chain_directional_evidence_count": 8,
         "loop_corner_count": 2,
-        "patch_chain_endpoint_sample_count": 16,
-        "patch_chain_endpoint_relation_count": 24,
-        "scaffold_node_count": 2,
-        "scaffold_edge_count": 2,
-        "scaffold_junction_count": 2,
-        "scaffold_node_incident_edge_relation_count": 2,
-        "shared_chain_patch_chain_relation_count": 1,
-        "alignment_class_count": 2,
-        "patch_axes_count": 2,
         # The top square is cut at its four corners; the box rim is one line.
         "patch_chain_shape_relation_count": 5,
         "patch_chain_shape_kind_counts": {
@@ -195,43 +173,6 @@ def test_inspection_default_output_is_compact() -> None:
         "lattice_ring_count": 1,
         "lattice_defect_count": 4,
     }
-
-
-def test_scaffold_graph_node_link_export_is_networkx_compatible_multigraph() -> None:
-    context = run_pass_1_relations(
-        run_pass_0(make_cylinder_tube_without_caps_with_one_seam_source())
-    )
-
-    report = inspect_pipeline_context(context, detail="full")
-    data = report["scaffold_graph_node_link"]
-
-    json.dumps(data)
-    assert data["directed"] is False
-    assert data["multigraph"] is True
-
-    node_ids = [node["id"] for node in data["nodes"]]
-    assert len(node_ids) == 2  # canonical one-seam tube: two seam endpoint nodes
-    assert len(set(node_ids)) == 2
-    junction_kinds = [node["junction_kind"] for node in data["nodes"]]
-    assert junction_kinds.count("SELF_SEAM") == 2
-    assert all(len(node["position"]) == 3 for node in data["nodes"])
-
-    links = data["links"]
-    assert len(links) == 4  # canonical one-seam tube: four ScaffoldEdges
-    assert len({link["key"] for link in links}) == 4
-    assert all(link["source"] in node_ids for link in links)
-    assert all(link["target"] in node_ids for link in links)
-    assert all(link["patch_chain_id"] for link in links)
-
-
-def test_scaffold_graph_node_link_export_returns_none_without_graph() -> None:
-    relations = RelationSnapshot()
-    records = graph_records(SurfaceModel(id="empty"), GeometryFactSnapshot(), relations)
-    assert records.scaffold_edges == ()
-    assert scaffold_graph_to_node_link_dict(relations, records) is None
-    # The relation snapshot does not store the graph (LAT-5): read for it, it fails, it is never silently empty.
-    with pytest.raises(AttributeError):
-        scaffold_graph_to_node_link_dict(relations, relations)
 
 
 def test_inspection_reports_pass_stage_timings() -> None:

@@ -50,7 +50,7 @@ DIGITS = re.compile(r"\.\d")
 POSITIONS = {"position", "start_position", "end_position"}
 POSITION_LAYERS = ("layer_3_relations/", "layer_4_features/", "pipeline/", "layer_5_runtime/")
 POSITION_EXEMPT = {"layer_5_runtime/uv_transfer.py", "layer_5_runtime/uv_quality.py", "pipeline/height_layout.py"}
-DEBTS = 6  # CUT-3 paid the AlignmentClass of the up axis; 7 recorded by LAT-2, 2 by LAT-4 (K5 seed, the law at 5 degrees), 1 by LAT-5 (the spine graph, a long
+DEBTS = 3  # CUT-4 paid 3 (two graph relations, the axes of a patch), CUT-3 the classes of the up axis; 7 recorded by LAT-2, 2 by LAT-4 (K5 seed, the law at 5 degrees), 1 by LAT-5 (the spine graph, a long
 # base for the lattice); LAT-5 paid 2 (Junction, the B-fields), LAT-6a 1 (the spine graph); a paid debt lowers it
 GROUPS = {  # the three phases of the programme; the rest of the package is shared code below them
     "lattice": ("layer_2_geometry/", "layer_3_relations/", "layer_4_features/"),
@@ -355,7 +355,7 @@ def test_the_debts_do_not_grow_and_each_is_still_owed(budget):
     ("if x < roundoff.STRUCTURAL_TOLERANCE: pass\n", "if x < 1e-4: pass\n"),
     ("from r import angle_match\nok = all(map(angle_match, xs))\n", "ok = all(angle_match(x) for x in xs)\n"),
     ("ok = angle_match\nok(a)\nok(b)\n", "angle_match(a)\nangle_match(b)\n"),
-    ("from s import roundoff\nks = map(roundoff.direction_kind, ds)\n", "ks = [direction_kind(d) for d in ds]\n"),
+    ("from s import roundoff\nks = map(roundoff.angle_kind, ds)\n", "ks = [angle_kind(d) for d in ds]\n"),
 ])
 def test_a_rewrite_never_hides_a_decision_place(hidden, plain):
     path = "layer_3_relations/x.py"
@@ -372,17 +372,17 @@ def test_a_wrapper_counts_once_like_a_function_that_compares_with_a_named_thresh
 
 
 def test_the_tolerance_predicates_are_the_deciding_public_functions_of_roundoff():
-    # LAT-4 review, second round: the counted names follow roundoff; direction_kind decides by tau_angle too.
+    # LAT-4 review, second round: the counted names follow roundoff.
     derived = roundoff_predicates(ast.parse(ROUNDOFF_FILE.read_text(encoding="utf-8")))
     assert {"structural_match", "relative_match", "angle_match", "angle_kind", "is_line", "is_direction_line",
-            "is_parallel", "is_perpendicular", "is_same_direction", "direction_kind", "is_surface_corner"} <= derived
+            "is_parallel", "is_perpendicular", "is_same_direction", "is_surface_corner"} <= derived
     marks_and_measures = {"uncertain_near", "relative_uncertain", "angle_uncertain", "uncertain_within",
                           "line_measures", "structural_measures", "beyond_angle", "nearest_right", "corner_residual",
                           "vector_angle", "accumulated_turn"}
     assert not derived & marks_and_measures
     assert derived <= TOLERANCE_CALLS
-    probe = ast.parse("from scaffold_core.layer_3_relations.roundoff import direction_kind\n"
-                      "def _probe(d):\n    return direction_kind(d)\n")
+    probe = ast.parse("from scaffold_core.layer_3_relations.roundoff import is_parallel\n"
+                      "def _probe(u, v):\n    return is_parallel(u, v)\n")
     assert _count(probe, "layer_3_relations/relief.py")["tolerance_calls"] == 1
 
 

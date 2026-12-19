@@ -106,7 +106,7 @@ Topology coalescing and any future geometry-based Chain refinement must:
   (see DD-30).
 
 Refinement, if introduced, lives in Layer 3 and produces derived entities
-that AlignmentClass consumes. It does not rewrite Layer 1 Chains.
+that the lattice consumes. It does not rewrite Layer 1 Chains.
 
 ## Cylinder sanity case
 
@@ -128,14 +128,8 @@ PatchChains:
 
 LocalFaceFanGeometryFacts:
   many, not 2
-  not ScaffoldJunctions
   not expected to be 2
 
-Future ScaffoldJunction:
-  likely 2 seam endpoint groups
-
-Future ScaffoldCircuit:
-  likely 2 cap/border circuits
 ```
 
 Final PatchChain may be the same as the draft run, or may be split/coalesced.

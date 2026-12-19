@@ -86,7 +86,7 @@ def _lattice_pairs(relations):
         raise ValueError("SURFACE_PATHS_REQUIRE_LINE_LATTICE")
     pairs = {(node, frozenset((r.first_run_id, r.second_run_id))): r
              for node, found in mesh.node_relations.items() for r in found}
-    node_of = {(run, role): junction.anchor_scaffold_node_id or junction.id
+    node_of = {(run, role): junction.id
                for junction in relations.run_endpoint_junctions
                for run, role in junction.incident_run_endpoint_occurrences}
     return pairs, node_of

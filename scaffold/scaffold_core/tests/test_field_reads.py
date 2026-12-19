@@ -38,27 +38,6 @@ DISPLAY = ("scaffold_core.pipeline.inspection", "scaffold_core.pipeline.uv_graph
 GENERATED = {"__eq__", "__hash__", "__repr__", "__init__", "__post_init__"}
 
 UNREAD = {
-    # Families, rails, the scaffold graph, AlignmentClass, PatchAxes and the records of their modules.
-    "CUT-4": {
-        "AlignmentClass": "evidence kind patch_ids",
-        "ConnectedDirectionFamily": "branch_records confidence evidence ordered_member_directional_evidence_ids "
-                                    "patch_ids",
-        "CrossingRecord": "first_patch_chain_id first_patch_id measured_angle_radians patch_adjacency_id second_patch_chain_id "
-                          "second_patch_id signed_dihedral_radians transported_normal_dot",
-        "PatchAxes": "confidence evidence patch_id primary_alignment_class_id primary_direction "
-                     "secondary_alignment_class_id secondary_direction source",
-        "PatchChainEndpointRelation": "evidence first_directional_evidence_id second_directional_evidence_id",
-        "RelationSnapshot": "alignment_classes connected_direction_families patch_axes scaffold_nodes",
-        "ScaffoldEdge": "evidence loop_id",
-        "ScaffoldNode": "evidence incident_patch_chain_ids loop_corner_ids patch_chain_endpoint_relation_ids "
-                        "patch_chain_endpoint_sample_ids patch_ids",
-        "ScaffoldNodeIncidentEdgeRelation": "confidence direction_dot evidence first_endpoint_role "
-                                            "first_patch_chain_id first_scaffold_edge_id normal_dot "
-                                            "patch_chain_endpoint_relation_id policy "
-                                            "second_endpoint_role second_patch_chain_id second_scaffold_edge_id",
-        "SharedChainPatchChainRelation": "evidence first_patch_id first_scaffold_edge_id kind policy second_patch_id "
-                                         "second_scaffold_edge_id",
-    },
     # The lever of a closure decides nothing. belt_proposal reads the sections, but only on the Tier 3 mesh "rounded".
     "CUT-5": {
         "LatticeClosure": "lever",
@@ -70,7 +49,7 @@ UNREAD = {
         "ChainGeometryFacts": "plane_deviation",
         "ChainPlane": "deviation extent normal reason use_ids",
         "LocalFaceFanGeometryFacts": "area",
-        "LoopCorner": "evidence loop_id position_in_loop",
+        "LoopCorner": "evidence id loop_id position_in_loop",
         "LoopSides": "angle_errors angles length_errors lengths reason rectangular",
         "PatchChainDirectionalEvidence": "directional_run_id evidence",
         "PatchChainGeometryFacts": "tilt_max tilt_min",
@@ -78,7 +57,7 @@ UNREAD = {
                                    "start_source_vertex_id surface_turn_max tilt_max tilt_min",
         "PatchGeometryFacts": "centroid",
         "RunBridgedCornerRelation": "confidence evidence id patch_id",
-        "RunCornerRelation": "evidence",
+        "RunCornerRelation": "evidence source_vertex_id",
         "SurfaceLink": "plane relation",
         "SurfaceSpine": "plane",
     },
@@ -144,7 +123,8 @@ UNREAD = {
         "VertexGeometryFacts": "vertex_id",
     },
 }
-UNREAD_COUNT = 195  # 189 of CUT-2; CUT-3 took the last reader off the families, CUT-4 removes their records
+UNREAD_COUNT = 139  # 195 of CUT-3; CUT-4 removed 58 with the families, the scaffold graph and the axes of a patch,
+# and took the last reader off two
 
 
 def _records():

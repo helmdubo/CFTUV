@@ -27,8 +27,6 @@ FORBIDDEN_TOKENS = frozenset({
     "WALL",
     "FLOOR",
     "SLOPE",
-    "AlignmentClass",
-    "PatchAxes",
     "WorldOrientation",
     "ChainContinuationRelation",
     "Feature",

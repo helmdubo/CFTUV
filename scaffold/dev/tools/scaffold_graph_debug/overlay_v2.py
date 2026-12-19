@@ -26,7 +26,6 @@ from .colors import (
     CHAIN_SHAPE_COLORS,
     NEUTRAL_GRAY,
     RUN_ENDPOINT_JUNCTION_COLOR,
-    SCAFFOLD_NODE_COLOR,
     stable_color,
 )
 from .rail_offsets import RAIL_NORMAL_HOVER_FACTOR, build_side_index, offset_use_polyline
@@ -75,7 +74,6 @@ LAYER_SPECS = (
     LayerSpec("show_types_rectangle", "Scaffold_Types_Rectangle", "Types: rectangle", GROUP_PATCHES, False),
     LayerSpec("show_types_four_sided", "Scaffold_Types_FourSided", "Types: four-sided", GROUP_PATCHES, False),
     LayerSpec("show_types_other", "Scaffold_Types_Other", "Types: other", GROUP_PATCHES, False),
-    LayerSpec("show_families", "Scaffold_L3_Families", "Family Colors", GROUP_LAYER3, False),
     LayerSpec("show_junctions", "Scaffold_L3_Junctions", "Junctions", GROUP_LAYER3, False),
     LayerSpec("show_ladder_rails", "Scaffold_Ladder_Rails", "Ladder rails", GROUP_LADDERS, False),
     LayerSpec("show_ladder_ends", "Scaffold_Ladder_Ends", "Ladder ends", GROUP_LADDERS, False),
@@ -122,8 +120,7 @@ LEGENDS = {
         "  with the option on",
     ),
     GROUP_LAYER3: (
-        "Family Colors: Layer 3 direction family per run",
-        "Junctions: + ScaffoldNode, * run-endpoint junction",
+        "Junctions: * where directional runs end",
         "  yellow = branch (valence > 2)",
     ),
     GROUP_LADDERS: (
@@ -178,7 +175,6 @@ CORNER_COLORS = {
 }
 CORNER_WIDTH = 4
 SIDE_WIDTH = 6
-FAMILY_WIDTH = 8
 JUNCTION_WIDTH = 4
 # Marker half-sizes are this many median mesh-edge lengths.
 NODE_MARKER_FACTOR = 0.12
@@ -271,7 +267,6 @@ def build_debug_payload(context: Any, solve: Any, *, object_name: str = "") -> d
     patch_types = _patch_types(look, context)
     for type_name, items in _type_items(look, patch_types).items():
         layers[PATCH_TYPE_LAYERS[type_name]] = items
-    layers["Scaffold_L3_Families"] = _family_items(relations, run_offsets)
     layers["Scaffold_L3_Junctions"] = _junction_items(look, relations)
     from . import overlay_ladders  # its layer code imports this module's drawing helpers
 
@@ -1008,58 +1003,21 @@ def _type_items(look, patch_types) -> dict[str, list[dict[str, Any]]]:
 # --------------------------------------------------------------------------- Layer 3 detail
 
 
-def _family_items(relations, run_offsets) -> list[dict[str, Any]]:
-    family_by_run = {
-        member: family.id
-        for family in relations.connected_direction_families
-        for member in family.member_directional_evidence_ids
-    }
-    items = []
-    for evidence in sorted(relations.patch_chain_directional_evidence, key=lambda item: item.id):
-        offset = run_offsets.get(evidence.id)
-        family_id = family_by_run.get(evidence.id)
-        color = stable_color(family_id) if family_id is not None else NEUTRAL_GRAY
-        items.append({
-            "run_id": evidence.id,
-            "family_id": family_id,
-            "strokes": [_stroke(offset["polyline"], f"family_{family_id or 'none'}", color, FAMILY_WIDTH)]
-            if offset else [],
-        })
-    return items
-
-
 def _junction_items(look, relations) -> list[dict[str, Any]]:
-    valence_by_node: Counter = Counter()
-    for junction in relations.run_endpoint_junctions:
-        if junction.anchor_scaffold_node_id is not None:
-            valence_by_node[junction.anchor_scaffold_node_id] += len(junction.incident_run_endpoint_occurrences)
-    rows = [
-        ("SCAFFOLD_NODE", node.id, [_vertex_position(look, vertex_id) for vertex_id in node.vertex_ids],
-         valence_by_node.get(node.id, 0))
-        for node in sorted(relations.scaffold_nodes, key=lambda item: item.id)
-    ] + [
-        ("RUN_ENDPOINT_JUNCTION", junction.id, [_source_position(look, junction.source_vertex_id)],
-         len(junction.incident_run_endpoint_occurrences))
-        for junction in sorted(relations.run_endpoint_junctions, key=lambda item: item.id)
-    ]
     items = []
-    for kind, item_id, positions, valence in rows:
-        positions = [position for position in positions if position is not None]
-        if not positions:
+    for junction in sorted(relations.run_endpoint_junctions, key=lambda item: item.id):
+        center = _source_position(look, junction.source_vertex_id)
+        if center is None:
             continue
-        center = _mean(positions)
-        color = BRANCH_COLOR if valence > 2 else (
-            SCAFFOLD_NODE_COLOR if kind == "SCAFFOLD_NODE" else RUN_ENDPOINT_JUNCTION_COLOR
-        )
+        valence = len(junction.incident_run_endpoint_occurrences)
+        color = BRANCH_COLOR if valence > 2 else RUN_ENDPOINT_JUNCTION_COLOR
         half = look.unit * (JUNCTION_MARKER_FACTOR + 0.03 * max(0, min(3, valence - 1)))
-        segments = _cross(center, half) if kind == "SCAFFOLD_NODE" else _star(center, half)
-        material = "branch" if valence > 2 else kind.lower()
+        material = "branch" if valence > 2 else "run_endpoint_junction"
         items.append({
-            "id": item_id,
-            "kind": kind,
+            "id": junction.id,
             "valence": valence,
             "position": list(center),
-            "strokes": [_stroke(segment, f"junction_{material}", color, JUNCTION_WIDTH) for segment in segments],
+            "strokes": [_stroke(segment, f"junction_{material}", color, JUNCTION_WIDTH) for segment in _star(center, half)],
         })
     return items
 

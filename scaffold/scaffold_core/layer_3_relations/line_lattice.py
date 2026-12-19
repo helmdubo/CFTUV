@@ -37,11 +37,10 @@ from scaffold_core.layer_2_geometry.measures import (
     EPSILON, add, angle_between, cross, dot, length, max_station_error, normalize, scale,
     signed_dihedral, subtract,
 )
-from scaffold_core.layer_3_relations.alignment import source_order
 from scaffold_core.layer_3_relations.model import (
     DihedralKind,
+    PatchChainDirectionalEvidence,
     PatchChainEndpointRole,
-    PatchChainEndpointSample,
     PatchChainShapeKind,
     RelationSnapshot,
     RunCornerKind,
@@ -214,10 +213,10 @@ class LatticeRing:
 class NodeDefect:
     """2 pi minus the face angles of all patches at a vertex on a patch boundary inside the mesh (DD-56).
 
-    node_id: the ScaffoldNode or run-end junction at the vertex, None inside a
-    run. By rule C the corner tolerance alone decides whether the vertex has a
-    defect (present); uncertain marks a defect whose Layer 2 error reaches
-    across that tolerance, and removes nothing.
+    node_id: the run-end junction at the vertex, None inside a run. By rule C
+    the corner tolerance alone decides whether the vertex has a defect
+    (present); uncertain marks a defect whose Layer 2 error reaches across that
+    tolerance, and removes nothing.
     """
 
     source_vertex_id: str
@@ -286,10 +285,45 @@ class MeshLattice:
 # =========================================================================== one index per mesh
 
 
+def source_order(
+    runs: tuple[PatchChainDirectionalEvidence, ...],
+    topology: SurfaceModel,
+    source: SourceMeshSnapshot | None,
+) -> dict[str, tuple[int, ...]]:
+    """The source order of runs (DD-56, LAT-4), one definition for the lattice and the plan; never an id.
+
+    The smallest Layer 0 edge index of a run; the two sides of one Chain share it, so then the smallest Layer 0
+    face index of the run's patch, the loop's place in its patch, the use's place in the loop and the run's place
+    on its use's walk. Without the source the edge and face keys tie and the rest decides.
+    """
+    edge_index = {edge: i for i, edge in enumerate(source.edges)} if source is not None else {}
+    face_index = {face: i for i, face in enumerate(source.faces)} if source is not None else {}
+    first_face = {patch_id: min((face_index[face] for face in patch.source_face_ids if face in face_index),
+                                default=len(face_index)) for patch_id, patch in topology.patches.items()}
+    loop_place = {loop_id: i for patch in topology.patches.values() for i, loop_id in enumerate(patch.loop_ids)}
+    walk = defaultdict(int)
+    order = {}
+    for e in runs:
+        first_edge = min((edge_index[edge] for edge in e.source_edge_ids if edge in edge_index), default=len(edge_index))
+        order[e.id] = (first_edge, first_face.get(e.patch_id, len(face_index)), loop_place.get(e.loop_id, 0),
+                       e.position_in_loop, walk[e.patch_chain_id])
+        walk[e.patch_chain_id] += 1
+    return order
+
+
+def chain_order(topology: SurfaceModel, source: SourceMeshSnapshot) -> dict[ChainId, int]:
+    """The source order of Chains: their smallest Layer 0 edge index, the first key of source_order.
+
+    The one witness that parts seams no measure can part. Two Chains share no edge, so it never ties.
+    """
+    edge_index = {edge: i for i, edge in enumerate(source.edges)}
+    return {key: min(edge_index[edge] for edge in chain.source_edge_ids) for key, chain in topology.chains.items()}
+
+
 class _Index:
     """Runs, corners and source order by patch, built once for a mesh."""
 
-    def __init__(self, relations: RelationSnapshot, geometry: GeometryFactSnapshot, topology: SurfaceModel, order):
+    def __init__(self, relations: RelationSnapshot, geometry: GeometryFactSnapshot, topology: SurfaceModel, source):
         self.relations, self.geometry = relations, geometry
         self.runs = {e.id: e for e in relations.patch_chain_directional_evidence}
         self.steps = _steps(relations, topology)
@@ -309,7 +343,7 @@ class _Index:
         self.corner_by_id = {c.id: c for c in relations.run_corner_relations}
         self.turn_error = {tuple(span.directional_evidence_ids): fsum(e for _, e in span.measured_turns)
                            for spans in relations.patch_chain_spans.values() for span in spans}
-        self.order = order  # source order (DD-56, LAT-4): alignment.source_order, one definition with AlignmentClass
+        self.order = source_order(relations.patch_chain_directional_evidence, topology, source)
         patches = set(geometry.patch_facts)
         self.patch_ids = [p for p in geometry.patch_facts if p in self.runs_by_patch]
         self.patch_ids += [p for p in self.runs_by_patch if p not in patches]
@@ -495,7 +529,7 @@ class _PatchLines(NamedTuple):
 
 
 def _patch_lines(index: _Index, patch_id: PatchId) -> _PatchLines:
-    """Lines in source order (the first of their runs, by alignment.source_order); rank: the longest
+    """Lines in source order (the first of their runs, by source_order); rank: the longest
     tier first, a tie by source order."""
     runs = tuple(index.runs_by_patch.get(patch_id, ()))
     line_of, members, closed = {}, {}, set()
@@ -741,16 +775,13 @@ def mesh_lattice(
     geometry: GeometryFactSnapshot,
     topology: SurfaceModel,
     source: SourceMeshSnapshot,
-    samples: tuple[PatchChainEndpointSample, ...],
-    order: Mapping[str, tuple] | None = None,
 ) -> MeshLattice:
     """Every patch lattice, the relations of every pair at each node, the skeleton and its conflicts.
 
     The inputs (DD-56): the relation snapshot, the Layer 2 facts, and the
     Layer 1 patches with the Layer 0 edges and faces in their source order,
-    which decide every tie within tolerance (alignment.source_order, as for
-    AlignmentClass): a run comes in source order, a line by its first run, a
-    support by its seed line.
+    which decide every tie within tolerance (source_order): a run comes in
+    source order, a line by its first run, a support by its seed line.
 
     In a patch the carrying relations are RIGHT and bridged corners (the two
     lines in different groups) and the parallel classes of the patch (one
@@ -760,13 +791,9 @@ def mesh_lattice(
     that is the solver's. The skeleton joins supports by carrying relations
     across straight hinge runs (of a SEAM_SELF Chain and of a slit too). Odd
     cycles and rings are named; choosing the hinge to cut is the planner's.
-    samples: the end samples of the runs (patch_chain_endpoint_samples), which the relation snapshot does not
-    store. build_relation_snapshot calls it once with its samples and its source order (order, by default
-    built here) and stores the result.
+    build_relation_snapshot calls it once and stores the result.
     """
-    if order is None:
-        order = source_order(relations.patch_chain_directional_evidence, topology, source)
-    index = _Index(relations, geometry, topology, order)
+    index = _Index(relations, geometry, topology, source)
     patches, views = [], []
     for patch_id in index.patch_ids:
         view = _patch_lines(index, patch_id)
@@ -782,7 +809,7 @@ def mesh_lattice(
         patches.append(_patch_record(patch_id, view, groups, components, classes, index, parallel_uncertain))
     patches = tuple(patches)
     line_of = {run: line.id for p in patches for line in p.lines for run in line.run_ids}
-    node_relations, following = _node_relations(index, samples)
+    node_relations, following = _node_relations(index)
     unmeasured = sorted(f"{node}:{r.first_run_id}:{r.second_run_id}" for node, found in node_relations.items()
                         for r in found if r.carries and r.closure is None
                         and r.kind in (LatticeRelationKind.CORNER, LatticeRelationKind.ACROSS_HINGE))
@@ -840,10 +867,10 @@ def _dihedral(index, first, second, edge):
     return signed_dihedral(*normals, scale(segment.direction, first.orientation_sign)), deviation
 
 
-def _node_relations(index: _Index, samples):
+def _node_relations(index: _Index):
     """The relation of every pair of run ends at each node (G0 DD-56), developed about the hinges.
 
-    A node is a ScaffoldNode, or a junction of runs inside a Chain (its bend).
+    A node is a source vertex where runs end (RunEndpointJunction): a corner of a loop or a bend inside a Chain.
     The end of a run and the start of the next run of its loop make a corner
     there (RunCornerRelation), one for each time the boundary of the patch
     passes the node. Two ends along one source edge are partners
@@ -856,21 +883,19 @@ def _node_relations(index: _Index, samples):
     relations = index.relations
     ends_by_node = defaultdict(list)
     for junction in relations.run_endpoint_junctions:
-        ends_by_node[junction.anchor_scaffold_node_id or junction.id].extend(
+        ends_by_node[junction.id].extend(
             (run, role) for run, role in junction.incident_run_endpoint_occurrences if run in index.runs)
     corners = defaultdict(dict)  # per run end: its corner with each other end of its patch at the node
     for corner in relations.run_corner_relations:
         x = corner.first_directional_evidence_id, corner.first_endpoint_role
         y = corner.second_directional_evidence_id, corner.second_endpoint_role
         corners[x][y] = corners[y][x] = corner
-    tangents = {(s.directional_evidence_id, s.endpoint_role): s.tangent_away_from_vertex
-                for s in samples}
     closure = _closures(index)
     result, following = {}, {}
     for node, found in ends_by_node.items():
         ends = list(dict.fromkeys(found))
         partner = _partners(index, ends)
-        pairs = {(x, y): _pair(index, node, x, y, corners, partner, tangents, closure)
+        pairs = {(x, y): _pair(index, node, x, y, corners, partner, closure)
                  for i, x in enumerate(ends) for y in ends[i + 1:]}
         result[node] = tuple(pairs.values())
         following.update(
@@ -895,7 +920,7 @@ def _partners(index, ends):
     return partner
 
 
-def _pair(index, node, x, y, corners, partner, tangents, closure) -> LatticeRelation:
+def _pair(index, node, x, y, corners, partner, closure) -> LatticeRelation:
     first, second = index.runs[x[0]], index.runs[y[0]]
     if partner.get(x) == y:
         angle, deviation = _dihedral(index, first, second, _terminal_edge(first, x[1]))
@@ -918,14 +943,20 @@ def _pair(index, node, x, y, corners, partner, tangents, closure) -> LatticeRela
         readings.append((fsum(c.interior_angle_sum for c, _ in turned), index.runs[a[0]].parent_chain_id,
                          fsum(c.angle_error_radians for c, _ in turned),
                          tuple(end for _, ends in turned for end in ends)))
-    if not through and x in tangents and y in tangents:
-        readings.append((angle_between(tangents[x], tangents[y]), None,
+    if not through:
+        readings.append((angle_between(_tangent(index, x), _tangent(index, y)), None,
                          _end_deviation(index, x) + _end_deviation(index, y), ()))
-    if not readings:
-        return LatticeRelation(LatticeRelationKind.AT_NODE, x[0], y[0], None, None, False, None, node)
     # The smallest development first: the record does not depend on the order of ends.
     return _classified(LatticeRelationKind.ACROSS_HINGE if straight else LatticeRelationKind.AT_NODE, (x[0], y[0]),
                        node, sorted(readings), closure)
+
+
+def _tangent(index, end):
+    """The direction of a run away from the node at one of its ends: that of its terminal Layer 2 segment."""
+    e, role = index.runs[end[0]], end[1]
+    forward = (role is PatchChainEndpointRole.START) == (e.orientation_sign > 0)
+    segment = index.geometry.chain_facts[e.parent_chain_id].segments[e.segment_indices[0 if forward else -1]]
+    return segment.direction if forward else scale(segment.direction, -1.)
 
 
 def _end_deviation(index, end):
@@ -1185,7 +1216,7 @@ def _defects(index: _Index):
             fans[fan.source_vertex_id].append(fan)
     node_at = {}
     for junction in index.relations.run_endpoint_junctions:
-        node_at.setdefault(junction.source_vertex_id, junction.anchor_scaffold_node_id or junction.id)
+        node_at[junction.source_vertex_id] = junction.id
     return tuple(NodeDefect(vertex, 2 * pi - fsum(f.interior_angle_sum for f in fans[vertex]),
                             fsum(f.angle_error_radians for f in fans[vertex]), node_at.get(vertex))
                  for vertex in sorted(fans))

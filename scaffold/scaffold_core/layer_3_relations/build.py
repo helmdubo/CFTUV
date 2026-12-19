@@ -17,16 +17,10 @@ from scaffold_core.layer_0_source.snapshot import SourceMeshSnapshot
 from scaffold_core.layer_1_topology.model import PatchChain, SurfaceModel
 from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot
 from scaffold_core.layer_2_geometry.measures import cross, direction_roundoff, length, scale, signed_dihedral
-from scaffold_core.layer_3_relations.alignment import build_alignment_classes, build_patch_axes, source_order
 from scaffold_core.layer_3_relations.chain_refinement import (
     build_patch_chain_directional_evidence,
     build_patch_chain_spans,
     build_chain_directional_runs,
-)
-from scaffold_core.layer_3_relations.direction_families import (
-    RunEnds,
-    build_connected_direction_families,
-    connected_direction_family_diagnostics,
 )
 from scaffold_core.layer_3_relations.line_lattice import mesh_lattice
 from scaffold_core.layer_3_relations.loop_corners import build_loop_corners
@@ -34,10 +28,6 @@ from scaffold_core.layer_3_relations.model import (
     DihedralKind, PatchAdjacency, RelationSnapshot, SegmentDihedral,
 )
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
-from scaffold_core.layer_3_relations.patch_chain_endpoint_relations import (
-    build_patch_chain_endpoint_relations,
-)
-from scaffold_core.layer_3_relations.patch_chain_endpoint_samples import build_patch_chain_endpoint_samples
 from scaffold_core.layer_3_relations.patch_chain_shape import build_patch_chain_shape_relations
 from scaffold_core.layer_3_relations.quad_ladders import build_patch_quad_ladder_relations
 from scaffold_core.layer_3_relations.roundoff import classify_dihedral, uncertain_count, uncertain_near
@@ -46,9 +36,6 @@ from scaffold_core.layer_3_relations.run_corners import (
     build_run_corner_relations,
 )
 from scaffold_core.layer_3_relations.run_endpoint_junctions import build_run_endpoint_junctions
-from scaffold_core.layer_3_relations.scaffold_graph import build_scaffold_graph
-from scaffold_core.layer_3_relations.scaffold_graph_relations import build_scaffold_graph_relations
-from scaffold_core.layer_3_relations.scaffold_nodes import build_scaffold_nodes
 
 
 def build_relation_snapshot(
@@ -93,84 +80,33 @@ def build_relation_snapshot(
         patch_chain_shape_relations,
     )
     loop_corners = build_loop_corners(topology)
-    patch_chain_endpoint_samples = build_patch_chain_endpoint_samples(
-        topology,
-        geometry,
-        patch_chain_directional_evidence,
-    )
-    patch_chain_endpoint_relations = build_patch_chain_endpoint_relations(patch_chain_endpoint_samples)
-    scaffold_nodes = build_scaffold_nodes(
-        topology,
-        loop_corners,
-        patch_chain_endpoint_samples,
-        patch_chain_endpoint_relations,
-    )
-    scaffold_edges = build_scaffold_graph(topology, scaffold_nodes)
-    run_endpoint_junctions = build_run_endpoint_junctions(patch_chain_directional_evidence, scaffold_nodes)
-    ends = RunEnds(patch_chain_directional_evidence, patch_chain_endpoint_samples)
+    run_endpoint_junctions = build_run_endpoint_junctions(patch_chain_directional_evidence)
     run_corner_relations, run_corner_diagnostics = build_run_corner_relations(geometry, patch_chain_directional_evidence)
     patch_chain_spans = build_patch_chain_spans(
         topology, patch_chain_directional_evidence, run_corner_relations, patch_chain_shape_relations,
     )
     rounded = {(p.patch_chain_id, frozenset(p.segment_indices)) for p in patch_chain_shape_relations if p.tangent_arc}
     run_bridged_corner_relations = build_run_bridged_corner_relations(run_corner_relations, patch_chain_spans, rounded)
-    order = source_order(patch_chain_directional_evidence, topology, source)
-    alignment_classes = build_alignment_classes(patch_chain_directional_evidence, order)
-    patch_axes = build_patch_axes(
-        topology,
-        patch_chain_directional_evidence,
-        alignment_classes,
-    )
-    scaffold_node_incident_edge_relations, shared_chain_patch_chain_relations = build_scaffold_graph_relations(
-        scaffold_nodes,
-        scaffold_edges,
-        patch_chain_endpoint_samples,
-        patch_chain_endpoint_relations,
-        patch_adjacencies,
-        chain_facts=geometry.chain_facts,
-    )
-    hinge_marks = []
-    connected_direction_families = build_connected_direction_families(
-        topology,
-        geometry,
-        patch_adjacencies,
-        ends,
-        scaffold_nodes,
-        scaffold_edges,
-        run_endpoint_junctions,
-        run_corner_relations,
-        scaffold_node_incident_edge_relations,
-        shared_chain_patch_chain_relations,
-        hinge_marks=hinge_marks,
-    )
     snapshot = RelationSnapshot(
         patch_adjacencies=patch_adjacencies,
         patch_chain_directional_evidence=patch_chain_directional_evidence,
         patch_chain_spans=patch_chain_spans,
         loop_corners=loop_corners,
-        scaffold_nodes=scaffold_nodes,
         run_endpoint_junctions=run_endpoint_junctions,
         run_corner_relations=run_corner_relations,
         run_bridged_corner_relations=run_bridged_corner_relations,
-        connected_direction_families=connected_direction_families,
-        alignment_classes=alignment_classes,
-        patch_axes=patch_axes,
         patch_chain_shape_relations=patch_chain_shape_relations,
         # Shared topological readings for strip, bevel and profile planning.
         patch_quad_ladder_relations=build_patch_quad_ladder_relations(topology, source),
-        diagnostics=connected_direction_family_diagnostics(
-            connected_direction_families,
-            patch_chain_directional_evidence,
-            geometry,
-        ) + patch_chain_shape_diagnostics + run_corner_diagnostics + uncertain_count("PATCH_ADJACENCY_COPLANAR", (
+        diagnostics=patch_chain_shape_diagnostics + run_corner_diagnostics + uncertain_count("PATCH_ADJACENCY_COPLANAR", (
             (a.id, any(uncertain_near(abs(s.signed_angle_radians), s.angle_error_radians)
                        for s in a.segment_dihedrals if s.signed_angle_radians is not None))
-            for a in patch_adjacencies.values())) + uncertain_count("HINGE_TRANSPORT_AXIS", hinge_marks),
+            for a in patch_adjacencies.values())),
     )
     if source is None:
         return snapshot
-    # Last, from the records above and the end samples.
-    lattice = mesh_lattice(snapshot, geometry, topology, source, patch_chain_endpoint_samples, order)
+    # Last, from the records above.
+    lattice = mesh_lattice(snapshot, geometry, topology, source)
     return replace(snapshot, line_lattice=lattice, diagnostics=snapshot.diagnostics + lattice.diagnostics)
 
 

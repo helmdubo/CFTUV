@@ -166,7 +166,6 @@ def _read_source(obj, selection: str):
 def _pipeline_metrics(source, context) -> dict:
     topology = context.topology_snapshot
     relations = context.relation_snapshot
-    family_sizes = [len(family.member_directional_evidence_ids) for family in relations.connected_direction_families]
     codes = Counter(diagnostic.code for diagnostic in context.diagnostics.diagnostics)
     shapes = Counter(relation.kind.value for relation in relations.patch_chain_shape_relations)
     return {
@@ -179,9 +178,6 @@ def _pipeline_metrics(source, context) -> dict:
         "shells": len(topology.shells),
         "patches": len(topology.patches),
         "chains": len(topology.chains),
-        "families": len(family_sizes),
-        "family_max": max(family_sizes, default=0),
-        "opposite_side_families": codes.get("FAMILY_SPANS_OPPOSITE_PATCH_SIDES", 0),
         "pipeline_codes": dict(sorted(codes.items())),
     }
 
@@ -218,7 +214,7 @@ def _structure_metrics(solve, roles: Counter) -> dict:
         "node_frame_mismatches": len(solve.node_frame_mismatches),
         # island lines without ends, unsigned, and those that run against the frame
         "closed_island_lines": count("closed island line"),
-        "rail_frame_conflicts": len(solve.rail_frame_conflicts),
+        "line_frame_conflicts": len(solve.line_frame_conflicts),
     }
 
 

@@ -182,8 +182,7 @@ Group Layer 3 (detail), collapsed by default:
 
 | Toggle | GP layer | Draws |
 | --- | --- | --- |
-| Family Colors | `Scaffold_L3_Families` | each run in the colour of its ConnectedDirectionFamily (grey without one) |
-| Junctions | `Scaffold_L3_Junctions` | ScaffoldNode as a 3D `+`, RunEndpointJunction as a 3D `*`; yellow when more than two run ends meet |
+| Junctions | `Scaffold_L3_Junctions` | each RunEndpointJunction as a 3D `*`; yellow when more than two run ends meet |
 
 Group Ladders, collapsed by default (Layer 3 `PatchQuadLadderRelation`: for
 a bevel strip the reading Layer 4 chose, for every other ladder patch the
@@ -300,13 +299,6 @@ UV Editor -> U -> Unwrap
 
 Blender's unwrap respects the pins written by G5a. If the button reports
 diagnostics, treat them as part of the G5a validation surface.
-
-## SCAFFOLD JSON
-
-`SCAFFOLD JSON` exports the active mesh / selected faces as a graph-viewer
-payload (`Pass 0 / Pass 1 -> inspect_pipeline_context(detail="full")`), by
-default to `dev/tools/scaffold_graph_viewer/reports/<object>.graph.json`, for
-the external flat viewer `dev/tools/scaffold_graph_viewer/index.html`.
 
 ## Avoiding Stale Add-ons
 

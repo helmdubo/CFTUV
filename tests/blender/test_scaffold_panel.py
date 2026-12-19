@@ -199,7 +199,7 @@ def _overlay_nodes(overlay, view, obj, base, graph):
     assert overlay._LAYERS["Nodes"] == ("Node", "Bend", "Border", "Defect +", "Defect −") and "Nodes" not in view.hidden
     assert overlay._STYLE["Node"][2] == overlay._STYLE["Bend"][2] == 0 < overlay._STYLE["Border"][2]
     corners = {tuple(round(c, 5) for c in v.co) for v in obj.data.vertices}
-    # The closed cube: eight ScaffoldNodes inside the mesh, each a solid octahedron (8 triangles) and a star of
+    # The closed cube: eight nodes inside the mesh, each a solid octahedron (8 triangles) and a star of
     # three arms, whose 90 degree defect sets their length; no bend and no border.
     assert len(view.points["Node"]) == 8 * 24 and not view.points["Bend"] and not view.points["Border"]
     centres = [sum((view.points["Node"][i + k] for k in range(24)), start=view.points["Node"][i] * 0) / 24

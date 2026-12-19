@@ -12,7 +12,6 @@ import ast
 import json
 from pathlib import Path
 
-from scaffold_core.pipeline.inspection import graph_records
 from scaffold_core.ids import ChainId, SourceEdgeId, SourceVertexId, SurfaceModelId, VertexId
 from scaffold_core.layer_1_topology.build import build_topology_snapshot
 from scaffold_core.layer_1_topology.model import Chain, SurfaceModel, Vertex
@@ -40,8 +39,6 @@ FORBIDDEN_TOKENS = frozenset({
     "WALL",
     "FLOOR",
     "SLOPE",
-    "AlignmentClass",
-    "PatchAxes",
     "WorldOrientation",
     "Feature",
     "Runtime",
@@ -78,7 +75,7 @@ def test_closed_square_chain_produces_four_directional_runs_without_chain_identi
     assert topology.chains[original_chain.id] == original_chain
     runs = tuple(
         run
-        for run in graph_records(topology, geometry, snapshot).chain_directional_runs
+        for run in build_chain_directional_runs(topology, geometry, snapshot.patch_chain_shape_relations)
         if run.parent_chain_id == original_chain.id
     )
     assert len(runs) == 4

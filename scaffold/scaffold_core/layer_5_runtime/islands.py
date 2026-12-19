@@ -45,12 +45,11 @@ from math import asin, atan2, cos, dist, fsum, isfinite, pi, sin
 from types import MappingProxyType
 from typing import Any, Mapping
 
-from scaffold_core.layer_3_relations.alignment import chain_order
 from scaffold_core.layer_3_relations.relief import relief_crossings, returning_relief_chains
 from scaffold_core.layer_2_geometry.measures import (
     EPSILON, cross, direction_roundoff, dot, float32_radius, length, normalize, scale, subtract,
 )
-from scaffold_core.layer_3_relations.line_lattice import is_straight_hinge
+from scaffold_core.layer_3_relations.line_lattice import chain_order, is_straight_hinge
 from scaffold_core.layer_3_relations.model import DihedralKind, PatchChainShapeKind
 from scaffold_core.layer_3_relations.roundoff import (
     angle_match, is_same_direction, relative_match, roundoff_match, straight_chord_error, vector_angle,

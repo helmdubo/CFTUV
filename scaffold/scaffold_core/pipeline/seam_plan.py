@@ -14,7 +14,7 @@ from math import acos, fsum
 from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
 from scaffold_core.layer_2_geometry.measures import dot, normalize, subtract
-from scaffold_core.layer_3_relations.alignment import chain_order, source_order
+from scaffold_core.layer_3_relations.line_lattice import chain_order, source_order
 from scaffold_core.layer_3_relations.roundoff import structural_match
 from scaffold_core.user_filters.build import rib_preference
 from scaffold_core.user_filters.model import (

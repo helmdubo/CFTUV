@@ -9,7 +9,8 @@ Rules:
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import fields, replace
+from types import SimpleNamespace
 
 import pytest
 
@@ -28,7 +29,6 @@ from scaffold_core.tests.fixtures.chain_shape_surfaces import (
     make_folded_strip_with_cap_source,
     make_stepped_seam_source,
 )
-from scaffold_core.tests.fixtures.graph_relations import reported_relations
 from scaffold_core.tests.test_layer_5_runtime import DATA, _load_capture
 from scaffold_core.tests.test_patch_chain_shape import (
     ARCH_FOOT_CAPS,
@@ -50,6 +50,13 @@ ARCH_FOOT_CHAINS = ("chain:e158:e139:e120:e128:e59", "chain:e44:e21:e108:e123:e1
 
 def _context(source):
     return run_pass_1_relations(run_pass_0(source))
+
+
+def _reported(context):
+    """The stored relations together with the runs of the Chains, which are not stored."""
+    relations = context.relation_snapshot
+    runs = build_chain_directional_runs(context.topology_snapshot, context.geometry_facts, relations.patch_chain_shape_relations)
+    return SimpleNamespace(**{f.name: getattr(relations, f.name) for f in fields(relations)}, chain_directional_runs=runs)
 
 
 def _evidence_of_use(relations, patch_chain_id: str) -> list:
@@ -86,7 +93,7 @@ def _assert_runs_referenced_exactly(relations) -> None:
 
 def test_stepped_seam_is_three_axis_runs_on_both_sides_and_no_jog() -> None:
     context = _context(make_stepped_seam_source(stepped=True))
-    relations = reported_relations(context)
+    relations = _reported(context)
 
     uses = _evidence_of_chain(relations, STEPPED_CHAIN)
     assert len(uses) == 2
@@ -103,7 +110,7 @@ def test_stepped_seam_is_three_axis_runs_on_both_sides_and_no_jog() -> None:
 
 def test_stepped_seam_was_one_chord_run_under_the_old_shortcut(monkeypatch) -> None:
     _old_shortcut(monkeypatch)
-    relations = reported_relations(_context(make_stepped_seam_source(stepped=True)))
+    relations = _reported(_context(make_stepped_seam_source(stepped=True)))
 
     for items in _evidence_of_chain(relations, STEPPED_CHAIN).values():
         assert [item.segment_indices for item in items] == [(0, 1, 2)]
@@ -112,7 +119,7 @@ def test_stepped_seam_was_one_chord_run_under_the_old_shortcut(monkeypatch) -> N
 def test_straight_seam_stays_one_chord_run_with_unchanged_id_and_direction() -> None:
     source = make_stepped_seam_source(stepped=False)
     context = _context(source)
-    relations = reported_relations(context)
+    relations = _reported(context)
 
     (run,) = _runs_of_chain(relations, STRAIGHT_CHAIN)
     assert run.id == f"directional_run:{STRAIGHT_CHAIN}:0"
@@ -127,7 +134,7 @@ def test_straight_seam_stays_one_chord_run_with_unchanged_id_and_direction() -> 
 
 @pytest.fixture(scope="module")
 def arch_relations():
-    return reported_relations(_context(_load_capture("artist_arch_bevel.json")))
+    return _reported(_context(_load_capture("artist_arch_bevel.json")))
 
 
 def test_arch_foot_chain_is_one_chord_run_on_the_front_face(arch_relations) -> None:
@@ -160,28 +167,11 @@ def test_arch_rim_and_front_arcs_keep_their_run_counts(arch_relations) -> None:
         assert len(_evidence_of_use(arch_relations, patch_chain_id)) == segment_count
 
 
-def test_arch_foot_chain_no_longer_joins_front_and_cap_in_one_family(arch_relations, monkeypatch) -> None:
-    def families_with_front_and_cap(relations) -> int:
-        count = 0
-        for family in relations.connected_direction_families:
-            members = " ".join(family.member_directional_evidence_ids)
-            if any(use in members for use in ARCH_FOOT_FRONT) and any(use in members for use in ARCH_FOOT_CAPS):
-                count += 1
-        return count
-
-    assert families_with_front_and_cap(arch_relations) == 0
-    _old_shortcut(monkeypatch)
-    # Even forcing the old shortcut cannot create a physical 3D hinge.
-    forced = reported_relations(_context(_load_capture("artist_arch_bevel.json")))
-    assert all(len(_runs_of_chain(forced, chain)) == 1 for chain in ARCH_FOOT_CHAINS)
-    assert families_with_front_and_cap(forced) == 0
-
-
 # --- strip folded like a bevel profile, flat end cap -------------------------------------------
 
 def test_folded_strip_cross_chain_is_one_run_for_the_strip_and_cornered_for_the_cap() -> None:
     context = _context(make_folded_strip_with_cap_source())
-    relations = reported_relations(context)
+    relations = _reported(context)
 
     (strip_item,) = _evidence_of_use(relations, FOLDED_STRIP_USE)
     assert strip_item.directional_run_id == f"directional_run:{FOLDED_CHAIN}:0"
@@ -286,12 +276,12 @@ def test_chains_outside_the_rule_are_identical_to_the_old_shortcut(monkeypatch) 
     assert len(sources) >= 18
     new = [_context(source) for source in sources]
     new_solves = [run_skeleton_solve(context) for context in new]
-    reported = [reported_relations(context) for context in new]  # the graph records before the old shortcut
+    reported = [_reported(context) for context in new]  # the runs before the old shortcut
 
     _old_shortcut(monkeypatch)
     for source, context, solve, relations in zip(sources, new, new_solves, reported):
         old = _context(source)
-        old_relations = reported_relations(old)
+        old_relations = _reported(old)
         affected = AFFECTED_CHAINS_BY_SOURCE.get(str(source.id), set())
         changed = {
             str(run.parent_chain_id)

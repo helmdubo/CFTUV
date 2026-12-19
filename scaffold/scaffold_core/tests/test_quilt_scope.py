@@ -227,7 +227,7 @@ def test_unrelated_skeleton_errors_do_not_invalidate_a_wall_or_a_slope(monkeypat
     def inject(owner):
         changed = replace(result, axis_parallel_violations=("axis error",), seam_length_mismatches=("seam error",),
                           skeleton_issues=((owner, "axis error"), (owner, "seam error")),
-                          skeletons=tuple(replace(s, rail_frame_conflicts=("conflict",)) if s.island_id == owner else s
+                          skeletons=tuple(replace(s, line_frame_conflicts=("conflict",)) if s.island_id == owner else s
                                           for s in result.skeletons))
         monkeypatch.setattr(quilt_plan, "solve_quilt_topology", lambda *a, **kw: changed)
         return solve_quilts(plan, structural_rows=True)

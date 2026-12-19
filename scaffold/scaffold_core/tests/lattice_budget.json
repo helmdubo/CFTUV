@@ -72,20 +72,20 @@
   },
   "budget": {
     "lattice": {
-      "tolerance_calls": 98,
-      "float_thresholds": 21,
-      "named_threshold_compares": 109,
-      "raw_value_keys": 13,
+      "tolerance_calls": 86,
+      "float_thresholds": 17,
+      "named_threshold_compares": 78,
+      "raw_value_keys": 10,
       "round_calls": 1,
-      "position_reads": 12
+      "position_reads": 11
     },
     "plan": {
       "tolerance_calls": 17,
       "float_thresholds": 26,
       "named_threshold_compares": 64,
-      "raw_value_keys": 12,
+      "raw_value_keys": 11,
       "round_calls": 8,
-      "position_reads": 37
+      "position_reads": 30
     },
     "solver": {
       "tolerance_calls": 23,
@@ -111,65 +111,51 @@
         "layer_2_geometry/facts.py": 3,
         "layer_2_geometry/measures.py": 3,
         "layer_2_geometry/profile_translation.py": 2,
-        "layer_3_relations/alignment.py": 4,
         "layer_3_relations/build.py": 2,
         "layer_3_relations/chain_refinement.py": 9,
-        "layer_3_relations/direction_families.py": 3,
         "layer_3_relations/line_lattice.py": 16,
         "layer_3_relations/loop_sides.py": 1,
-        "layer_3_relations/patch_chain_endpoint_relations.py": 1,
         "layer_3_relations/patch_chain_shape.py": 12,
         "layer_3_relations/relief.py": 8,
         "layer_3_relations/relief_panels.py": 7,
-        "layer_3_relations/roundoff.py": 12,
+        "layer_3_relations/roundoff.py": 10,
         "layer_3_relations/run_corners.py": 2,
-        "layer_3_relations/scaffold_graph_relations.py": 2,
         "layer_4_features/build.py": 2,
         "layer_4_features/transitions.py": 6
       },
       "float_thresholds": {
         "layer_2_geometry/build.py": 2,
         "layer_2_geometry/measures.py": 2,
-        "layer_3_relations/direction_families.py": 2,
         "layer_3_relations/patch_chain_shape.py": 2,
         "layer_3_relations/relief_panels.py": 3,
         "layer_3_relations/roundoff.py": 7,
-        "layer_3_relations/scaffold_graph_relations.py": 2,
         "layer_4_features/build.py": 1
       },
       "named_threshold_compares": {
         "layer_2_geometry/build.py": 11,
         "layer_2_geometry/measures.py": 17,
         "layer_2_geometry/profile_translation.py": 4,
-        "layer_3_relations/alignment.py": 5,
         "layer_3_relations/chain_plane.py": 1,
         "layer_3_relations/chain_refinement.py": 3,
-        "layer_3_relations/direction_families.py": 12,
         "layer_3_relations/line_lattice.py": 1,
-        "layer_3_relations/patch_chain_endpoint_relations.py": 2,
-        "layer_3_relations/patch_chain_endpoint_samples.py": 2,
         "layer_3_relations/patch_chain_shape.py": 4,
         "layer_3_relations/quad_ladders.py": 3,
         "layer_3_relations/relief_panels.py": 4,
         "layer_3_relations/roundoff.py": 8,
-        "layer_3_relations/scaffold_graph_relations.py": 10,
         "layer_4_features/bevels.py": 17,
         "layer_4_features/build.py": 4,
         "layer_4_features/transitions.py": 1
       },
       "raw_value_keys": {
-        "layer_3_relations/alignment.py": 2,
         "layer_3_relations/chain_refinement.py": 1,
         "layer_3_relations/line_lattice.py": 4,
         "layer_3_relations/quad_ladders.py": 3,
-        "layer_3_relations/relief_panels.py": 2,
-        "layer_3_relations/scaffold_nodes.py": 1
+        "layer_3_relations/relief_panels.py": 2
       },
       "round_calls": {
         "layer_3_relations/patch_chain_shape.py": 1
       },
       "position_reads": {
-        "layer_3_relations/direction_families.py": 1,
         "layer_3_relations/relief.py": 1,
         "layer_3_relations/relief_panels.py": 10
       }
@@ -212,7 +198,7 @@
         "pipeline/bevel_belts.py": 3,
         "pipeline/bevel_joins.py": 2,
         "pipeline/height_layout.py": 1,
-        "pipeline/inspection.py": 2,
+        "pipeline/inspection.py": 1,
         "pipeline/profile_rails.py": 1,
         "pipeline/slope_bands.py": 1,
         "pipeline/uv_graph.py": 1,
@@ -227,7 +213,7 @@
         "pipeline/bevel_belts.py": 4,
         "pipeline/bevel_binding.py": 2,
         "pipeline/bevel_joins.py": 2,
-        "pipeline/inspection.py": 8,
+        "pipeline/inspection.py": 1,
         "pipeline/patch_traits.py": 2,
         "pipeline/profile_rails.py": 1,
         "pipeline/quilt_plan.py": 1,
@@ -332,17 +318,6 @@
           "layer_3_relations/line_lattice.py": 1
         }
       }
-    },
-    "CUT-3": {
-      "note": "Догадка о верхе сама собирает направления прогонов в пространстве (_shell_directions): до CUT-3 это делал build_alignment_classes в группе решётки. Решение переехало, не прибавилось: после CUT-4, когда уходит alignment.py, у решётки станет на 4 вызова допуска и 5 сравнений меньше.",
-      "plan": {
-        "tolerance_calls": {
-          "user_filters/build.py": 1
-        },
-        "named_threshold_compares": {
-          "user_filters/build.py": 1
-        }
-      }
     }
   },
   "moves": {
@@ -364,32 +339,6 @@
           "layer_5_runtime/skeleton.py::surface_support"
         ],
         "growth": "LAT-2"
-      },
-      {
-        "removes": "ScaffoldNodeIncidentEdgeRelation",
-        "slice": "LAT-7",
-        "why": "решает пересечения семейств направлений в узле (direction_families._node_crossings); семейства читают линии и замыкание решётки и линии острова Layer 5 (LAT-7), хребты с LAT-6a читают саму решётку: уходит, когда пары концов прогонов в узле берутся из отношений решётки DD-56 (MeshLattice.node_relations). LAT-5 снял поле снимка; запись строится и читается в build_relation_snapshot",
-        "anchors": [
-          "layer_3_relations/model.py::ScaffoldNodeIncidentEdgeRelation"
-        ]
-      },
-      {
-        "removes": "SharedChainPatchChainRelation",
-        "slice": "LAT-7",
-        "why": "решает пересечения семейств через общую Chain (direction_families._shared_chain_crossings); две стороны одной Chain — отношения SAME_CHAIN и ACROSS_HINGE решётки DD-56. Уходит вместе с семействами, когда линии острова берутся из решётки. LAT-5 снял поле снимка; запись строится и читается в build_relation_snapshot",
-        "anchors": [
-          "layer_3_relations/model.py::SharedChainPatchChainRelation"
-        ]
-      },
-      {
-        "removes": "PatchAxes",
-        "slice": "LAT-6",
-        "why": "оси патча — группы решётки",
-        "anchors": [
-          "layer_3_relations/model.py::PatchAxes",
-          "layer_3_relations/model.py::RelationSnapshot.patch_axes"
-        ],
-        "growth": "CUT-3"
       },
       {
         "removes": "ничья затравки острова по порядку исходников",

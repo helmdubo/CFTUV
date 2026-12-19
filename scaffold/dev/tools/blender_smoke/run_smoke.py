@@ -26,9 +26,6 @@ TABLE_COLUMNS = (
     ("object", 30),
     ("faces", 5),
     ("patches", 7),
-    ("families", 8),
-    ("family_max", 10),
-    ("opposite_side_families", 3),
     ("islands", 7),
     ("rigid_islands", 5),
     ("pinned", 6),
@@ -39,7 +36,6 @@ TABLE_COLUMNS = (
     ("ms", 6),
 )
 COLUMN_TITLES = {
-    "opposite_side_families": "opp",
     "rigid_islands": "rigid",
     "oblique_runs": "obliq",
     "closed_island_lines": "closed",

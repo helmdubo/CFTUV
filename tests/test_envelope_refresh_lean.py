@@ -670,6 +670,16 @@ def test_a_lean_frame_with_the_same_layout_writes_positions_uv_and_owners_and_re
     assert "WIDTH_REFRESH_LEAN_V1: exact geometry at width 0.27" in preview.status_lines(controller)[0]
 
 
+def test_lean_frames_stand_a_recheck_of_the_layout_before_every_one_of_them(monkeypatch):
+    """Медленная машина: интервал перепроверки проходит между кадрами, и раскладку читают из меша. Она та же, что у образа, по которому снято владение."""
+
+    monkeypatch.setattr(preview.MeshOwnershipV1, "recheck_after", lambda self: 0.0)
+    world = _owned(monkeypatch)
+
+    assert [preview.lean_exact_now(world.controller, _exact(alpha)) for alpha in (0.27, 0.28, 0.29)] == ["", "", ""]
+    assert preview.log_of(world.controller).layout_checks == 3
+
+
 def test_a_lean_frame_with_another_layout_rebuilds_the_mesh_in_place_from_the_image(monkeypatch):
     world = _owned(monkeypatch)
     controller, base = world.controller, world.base

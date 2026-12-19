@@ -4,7 +4,7 @@ Layer: 3 - Relations
 Rules:
 - Build patch-local LoopCorner records from final PatchChains.
 - Do not mutate Layer 1 topology.
-- Do not build ScaffoldNode, ScaffoldEdge, feature, runtime, solve or UV data.
+- Do not build feature, runtime, solve or UV data.
 """
 
 from __future__ import annotations

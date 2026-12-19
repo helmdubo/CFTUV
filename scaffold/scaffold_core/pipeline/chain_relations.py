@@ -82,7 +82,7 @@ def patch_chain_roles(relations) -> ChainRoles:
     ends = defaultdict(list)
     for junction in relations.run_endpoint_junctions:
         for run, role in junction.incident_run_endpoint_occurrences:
-            ends[junction.anchor_scaffold_node_id or junction.id, run].append(role)
+            ends[junction.id, run].append(role)
 
     def slot(run, role):
         e = runs[run]

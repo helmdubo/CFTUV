@@ -24,7 +24,6 @@ from scaffold_core.tests.fixtures.cylinder_tube import make_cylinder_tube_withou
 from scaffold_core.tests.fixtures.run_corner_sheets import (
     make_cut_corner_rectangle_source,
     make_flat_l_sheet_source,
-    make_folded_l_sheet_source,
     make_folded_sheet_source,
     make_hexagon_source,
     make_notched_sheet_source,
@@ -100,41 +99,6 @@ def test_angle_kind_tolerance_is_the_angle_tolerance() -> None:
 def _self_seam_chain_ids(context) -> set[str]:
     uses = Counter((str(pc.chain_id), str(pc.patch_id)) for pc in context.topology_snapshot.patch_chains.values())
     return {chain_id for (chain_id, _patch_id), count in uses.items() if count > 1}
-
-
-@pytest.mark.parametrize(
-    "make_source",
-    [
-        make_folded_sheet_source,
-        make_folded_l_sheet_source,
-        lambda: _load_capture("artist_arch_bevel.json"),
-        lambda: _load_capture("artist_cyl_multiseam.json"),
-        lambda: _load_capture("artist_cross_band.json"),
-    ],
-)
-def test_straight_corners_coincide_with_in_patch_geodesic_crossings(make_source) -> None:
-    context = run_pass_1_relations(run_pass_0(make_source()))
-    relations = context.relation_snapshot
-    evidence = {e.id: e for e in relations.patch_chain_directional_evidence}
-    self_seam = _self_seam_chain_ids(context)
-    vertex_of = {j.id: j.source_vertex_id for j in relations.run_endpoint_junctions}
-    straight = {
-        (frozenset((c.first_directional_evidence_id, c.second_directional_evidence_id)), c.source_vertex_id)
-        for c in relations.run_corner_relations
-        if c.kind is RunCornerKind.STRAIGHT
-        # DD-45: a SEAM_SELF chain never continues; its straight corners stay evidence.
-        and str(evidence[c.first_directional_evidence_id].parent_chain_id) not in self_seam
-        and str(evidence[c.second_directional_evidence_id].parent_chain_id) not in self_seam
-    }
-    crossings = {
-        (frozenset((c.first_directional_evidence_id, c.second_directional_evidence_id)), vertex_of[c.run_endpoint_junction_id])
-        for family in relations.connected_direction_families
-        for c in family.crossing_records
-        if c.kind == "IN_PATCH_GEODESIC"
-    }
-
-    assert straight
-    assert straight == crossings
 
 
 def test_a_run_alone_in_its_loop_makes_no_corner_with_itself() -> None:
