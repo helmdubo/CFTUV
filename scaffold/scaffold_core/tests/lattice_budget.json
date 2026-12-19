@@ -80,9 +80,9 @@
       "position_reads": 12
     },
     "plan": {
-      "tolerance_calls": 16,
+      "tolerance_calls": 17,
       "float_thresholds": 26,
-      "named_threshold_compares": 63,
+      "named_threshold_compares": 64,
       "raw_value_keys": 12,
       "round_calls": 8,
       "position_reads": 37
@@ -183,7 +183,7 @@
         "pipeline/seam_plan.py": 1,
         "pipeline/wall_belts.py": 1,
         "pipeline/wall_cut.py": 1,
-        "user_filters/build.py": 2
+        "user_filters/build.py": 3
       },
       "float_thresholds": {
         "pipeline/height_layout.py": 18,
@@ -206,7 +206,7 @@
         "pipeline/uv_graph.py": 1,
         "pipeline/wall_belts.py": 1,
         "pipeline/wall_cut.py": 1,
-        "user_filters/build.py": 6
+        "user_filters/build.py": 7
       },
       "raw_value_keys": {
         "pipeline/bevel_belts.py": 3,
@@ -332,6 +332,17 @@
           "layer_3_relations/line_lattice.py": 1
         }
       }
+    },
+    "CUT-3": {
+      "note": "Догадка о верхе сама собирает направления прогонов в пространстве (_shell_directions): до CUT-3 это делал build_alignment_classes в группе решётки. Решение переехало, не прибавилось: после CUT-4, когда уходит alignment.py, у решётки станет на 4 вызова допуска и 5 сравнений меньше.",
+      "plan": {
+        "tolerance_calls": {
+          "user_filters/build.py": 1
+        },
+        "named_threshold_compares": {
+          "user_filters/build.py": 1
+        }
+      }
     }
   },
   "moves": {
@@ -377,15 +388,8 @@
         "anchors": [
           "layer_3_relations/model.py::PatchAxes",
           "layer_3_relations/model.py::RelationSnapshot.patch_axes"
-        ]
-      },
-      {
-        "removes": "AlignmentClass в автоверхе фильтра",
-        "slice": "LAT-8",
-        "why": "автоверх читает группы решётки, а не классы направлений. До тех пор user_filters/build.py строит AlignmentClass оболочки в порядке id (build_alignment_classes без порядка исходников): опорный прогон класса — первый по id, не по порядку исходников (alignment.source_order: наименьший индекс ребра L0, затем грани L0 патча, LAT-4), и ничья направлений автоверха зависит от имён",
-        "anchors": [
-          "user_filters/build.py::build_alignment_classes"
-        ]
+        ],
+        "growth": "CUT-3"
       },
       {
         "removes": "ничья затравки острова по порядку исходников",

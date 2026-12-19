@@ -40,7 +40,7 @@ GENERATED = {"__eq__", "__hash__", "__repr__", "__init__", "__post_init__"}
 UNREAD = {
     # Families, rails, the scaffold graph, AlignmentClass, PatchAxes and the records of their modules.
     "CUT-4": {
-        "AlignmentClass": "evidence kind",
+        "AlignmentClass": "evidence kind patch_ids",
         "ConnectedDirectionFamily": "branch_records confidence evidence ordered_member_directional_evidence_ids "
                                     "patch_ids",
         "CrossingRecord": "first_patch_chain_id first_patch_id measured_angle_radians patch_adjacency_id second_patch_chain_id "
@@ -48,7 +48,7 @@ UNREAD = {
         "PatchAxes": "confidence evidence patch_id primary_alignment_class_id primary_direction "
                      "secondary_alignment_class_id secondary_direction source",
         "PatchChainEndpointRelation": "evidence first_directional_evidence_id second_directional_evidence_id",
-        "RelationSnapshot": "connected_direction_families patch_axes scaffold_nodes",
+        "RelationSnapshot": "alignment_classes connected_direction_families patch_axes scaffold_nodes",
         "ScaffoldEdge": "evidence loop_id",
         "ScaffoldNode": "evidence incident_patch_chain_ids loop_corner_ids patch_chain_endpoint_relation_ids "
                         "patch_chain_endpoint_sample_ids patch_ids",
@@ -144,7 +144,7 @@ UNREAD = {
         "VertexGeometryFacts": "vertex_id",
     },
 }
-UNREAD_COUNT = 193  # 189 of CUT-2; CUT-3 took the last reader off the families, CUT-4 removes their records
+UNREAD_COUNT = 195  # 189 of CUT-2; CUT-3 took the last reader off the families, CUT-4 removes their records
 
 
 def _records():
