@@ -58,7 +58,7 @@ outside explicit phase work.
 - **DD-15 - Feature recognition returns candidates, not decisions.** Rules produce FeatureCandidates; resolver produces FeatureInstances.
 - **DD-16 - Full rebuild is preferred in v1.** Correctness and debuggability beat incremental complexity.
 - **DD-17 - User overrides are inputs, not topology mutations.** Overrides affect rebuild interpretation.
-- **DD-18 - Skeleton solve supports optional FeatureConstraints.** FeatureConstraints are the Layer 4 to Layer 5 bridge. SeamDirectives of the user-filter stage (DD-55) are a separate input of Layer 5 island assembly; they carry no feature.
+- **DD-18 - Skeleton solve supports optional declared forms.** A DeclaredForm and the sheet it gives are the Layer 4 to Layer 5 bridge. SeamDirectives of the user-filter stage (DD-55) are a separate input of Layer 5 island assembly; they carry no feature.
 - **DD-19 - Two-pass maximum in v1.** No iterative feature/solve convergence loop.
 - **DD-20 - Suppressed candidates are retained.** Suppressed/rejected/weak candidates are inspectable diagnostics.
 - **DD-21 - Detail generation is external.** Detail/decal/wear systems consume Scaffold APIs.
@@ -66,7 +66,7 @@ outside explicit phase work.
 - **DD-23 - Removed (CUT-4).** A patch may hold several supports, each with at most two direction groups (DD-56).
 - **DD-24 - Direction clustering is conservative in v1.** Straight-like PatchChains only, chord direction only, fixed tolerance.
 - **DD-25 - Layer 3 is frozen after Pass 1.** Pass 2 may consume Layer 3 but must not write to it.
-- **DD-26 - FeatureConstraint is first-class.** FeatureConstraint is the only channel from accepted features into solve. The user-filter stage (DD-55) is not a feature: it reaches the solve only through SeamDirectives.
+- **DD-26 - DeclaredForm is first-class.** It says that the two rails of a patch are straight and parallel, and it is the only channel from accepted features into solve. The user-filter stage (DD-55) is not a feature: it reaches the solve only through SeamDirectives.
 - **DD-27 - G1 Patch segmentation is seam-only by default.** Patch flood fill is blocked by border, non-manifold selected edge, explicit Scaffold boundary mark, and Blender UV Seam. Blender Sharp is not a default boundary source.
 - **DD-28 - G1 Shell detection ignores Patch boundaries.** Shells are selected-face edge-connected components. Seams and explicit Patch boundaries may split Patches but do not split Shells. Vertex-only contact does not connect Shells.
 
