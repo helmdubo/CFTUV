@@ -27,8 +27,8 @@ chains grow the placed region; FREE chains follow; nothing is placed without
 rank justification.
 
 SCAFFOLD mapping: role_tier must come from island-local
-ConnectedDirectionFamily axis roles, not stored H/V (DD-04). Anchors map to
-ScaffoldNode incidence with already-placed PatchChains.
+axis roles of the island's lines, not stored H/V (DD-04). Anchors map to
+the nodes of the lattice shared with already-placed PatchChains.
 
 ## Card 2 — Placement: anchors, direction, scale
 
@@ -39,7 +39,7 @@ ScaffoldNode incidence with already-placed PatchChains.
 - Scale: UV_length = 3D_length * final_scale, one global texel scale;
   frame chains keep normalized station parametrization, FREE interpolate.
 
-SCAFFOLD mapping: patch basis = PatchAxes; stations = arc-length along
+SCAFFOLD mapping: patch basis = the strongest line of the patch (DD-56); stations = arc-length along
 PatchChain (already in spike); final_scale is a G5 runtime parameter.
 
 ## Card 3 — Island assembly is topology-driven, not role-driven
@@ -76,8 +76,8 @@ global sparse least-squares pass (solve_skeleton.py, docs/P7_skeleton_solve.md):
   points by linear interpolation between canonical endpoints.
 ```
 
-SCAFFOLD mapping: junctions = ScaffoldNodes; H/V membership = island-local
-axis classification of ConnectedDirectionFamily; ChainUse = PatchChain
+SCAFFOLD mapping: junctions = nodes of the lattice; H/V membership = island-local
+axis classification of the island's lines; ChainUse = PatchChain
 (axis_sign = orientation_sign). This pass is the single biggest missing
 quality layer in the spike.
 
@@ -109,7 +109,7 @@ Invariant: degrade with diagnostics, never silently distort.
 
 ```text
 H/V stored frame roles      -> island-local axis roles projected from
-                               ConnectedDirectionFamily per island
+                               the island's lines
 WALL/FLOOR/SLOPE scores     -> dihedral/defect/family-structure scores first;
                                semantic labels only as late runtime overlay
 ad-hoc orientation derivation -> PatchChain.orientation_sign (already done)

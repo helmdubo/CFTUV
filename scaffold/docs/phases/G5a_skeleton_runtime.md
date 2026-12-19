@@ -17,7 +17,7 @@ A recognition threshold alone cannot impose a UV equality or choose a stitch.
 Layer 1 topology, Layer 2 facts (incl. per-vertex angle defect,
 LocalFaceFan), Layer 3: the mesh lattice (MeshLattice.following and
 direction_by_run, G0 DD-56),
-RunEndpointJunction, ScaffoldNode/PatchAdjacency/ScaffoldJunction,
+PatchAdjacency,
 PatchChainDirectionalEvidence.
 User-filter stage (pass 3): FilterSnapshot.directives (SeamDirective) only;
 never the patch classes or the world vertical.
@@ -87,7 +87,7 @@ islands.py   - island assembly: spanning tree of stitch decisions.
   not listed.
 
 skeleton.py  - selection-wide solve:
-  nodes = ScaffoldNode UNION RunEndpointJunction;
+  nodes = the source vertices where runs end, one per occurrence;
   one equation per RUN per axis connecting ITS OWN endpoints
   (the spike's chain-endpoint bug is contract-forbidden);
   axes = island-local AXIS_A/AXIS_B projected from the island lines in the
@@ -293,7 +293,7 @@ uv_transfer.py - the ONLY bpy write boundary (G5 rule).
    frame, the occurrences unioned into one solve node coincide in that
    frame (node_frame_mismatches is a validation output);
 6. line/frame agreement: in an island with a rigid unfolded frame an open
-   island line runs one way along its axis (rail_frame_conflicts is a
+   island line runs one way along its axis (line_frame_conflicts is a
    validation output).
 7. pin/frame agreement (plan Slice Z): in an island with a rigid unfolded
    frame every pinned run-end node lies within the island's drift of its
@@ -315,22 +315,19 @@ uv_transfer.py - the ONLY bpy write boundary (G5 rule).
 ## Non-goals in G5a
 
 Texel scale policy, packing, trim semantics, Layer 4 grammar,
-WorldOrientation, curved-chain refinement (OQ-11 remainder), and
-ScaffoldTrace/ScaffoldRail construction. The world vertical of the
+WorldOrientation and curved-chain refinement (OQ-11 remainder). The world vertical of the
 user-filter stage is not WorldOrientation; Layer 5 never reads it.
 Placement and packing of charts are not done: quilts may overlap each
 other in UV.
 
-Since plan Slice Q, G5a has no rail order or in-line sign derivation of its
-own: lines and the signs of islands without a rigid frame come from the
-island rails. Layer 5 must not compensate for a missing or unordered
-ScaffoldTrace/ScaffoldRail by adding new rail-order, loop-orientation,
+G5a has no order of runs or in-line sign of its own: the lines come from the
+lattice (MeshLattice.following), cut by the island. Layer 5 must not
+compensate for a missing step of a line by adding new order, loop-orientation,
 BFS/greedy traversal or sign-propagation heuristics inside Layer 5 (the
 relative orientation of whole lines is Layer 5's own, G0 DD-47: it flips
 a line as a whole by Layer 3 RIGHT corners, plain or bridged, never one run). If a
-fixture needs a direction-stable ordered rail or trace to solve, the correct
-G5a behavior is to diagnose/degrade and keep the behavior pinned until the
-Layer 3 rail/trace contract exists.
+fixture needs a line the lattice does not give, the correct G5a behavior is
+to diagnose and degrade.
 
 ## Implemented status (H3)
 
@@ -350,14 +347,13 @@ islands.py:
   overlap between its patches.
 
 skeleton.py:
-  selection-wide skeleton solve over ScaffoldNode UNION
-  RunEndpointJunction atoms;
+  selection-wide skeleton solve over the ends of directional runs;
   one length equation per directional run endpoint pair;
   island lines (CUT-3): a line of the lattice goes on inside one patch or
   through a hinge stitched in the island, so it splits at a cut seam and
   a ring opens exactly at the seam the island leaves cut; a closed line
   stays unsigned with a diagnostic; the check of invariant 6 goes to
-  IslandSkeleton.rail_frame_conflicts;
+  IslandSkeleton.line_frame_conflicts;
   rigid unfolded frame when no island patch is curved: each patch is
   rotated into the root plane along the stitch tree (rotation about the
   hinge Chain); the frame crosses only straight hinges (the Layer 3
@@ -454,13 +450,9 @@ AK an island without a rigid frame measures that span as the larger of its
 two axis spans, on both axes.)
 
 artist_cyl_multiseam is RESOLVED (plan Slice L1). The collapse was a Layer 3
-ConnectedDirectionFamily leak through curved shared chains that welded the
-top and bottom rims into one family. The straight-hinge transport rule fixed
-it in Layer 3; the G5a solve itself is unchanged and must still not gain
+leak through curved shared Chains that welded the top and bottom rims into one
+line. Layer 3 fixed it; the G5a solve itself is unchanged and must still not gain
 local traversal heuristics.
-
-Rail contract: G0 DD-46/DD-47 (v1.6); background in
-`docs/architecture/scaffold_rail_trace_contract_draft.md`.
 ```
 
 ## Tier 3 validation (buildings.blend, Blender 4.5.9, 2026-09)
@@ -478,7 +470,7 @@ and 10 patches outside a rigid frame (warped n-gons folded around a corner).
 After Slice O (2026-11) 2094 island rails have more than one run; 2090 are
 ordered and 4 stay unordered at nodes touched by more than two stations
 of one family. No island rail splits an island line or runs against the frame
-(rail_frame_conflicts 0). The fold-back repair (Slice O1) raised island
+(line_frame_conflicts 0). The fold-back repair (Slice O1) raised island
 lines 7606 -> 7646; pins, Layer 5 diagnostics and OBLIQUE runs are
 unchanged.
 

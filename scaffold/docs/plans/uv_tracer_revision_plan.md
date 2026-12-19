@@ -498,7 +498,8 @@ exists specifically to prevent CFTUV-style runtime heuristics from
 reappearing inside `scaffold_core/layer_5_runtime/`.
 
 The user approved DD-46 and DD-47 after Slice O. The contracts are in
-`G0.md`. See `docs/architecture/scaffold_rail_trace_contract_draft.md` for
+`G0.md`. The draft
+`docs/architecture/scaffold_rail_trace_contract_draft.md` (deleted in CUT-4, in git up to `5d2b0b6e`) has
 the original proposal, fixtures and answers on loop and branch policy.
 
 Architectural guard for all Slice J cards:
@@ -4259,7 +4260,8 @@ Next, open items in this order:
    fold-back rule in DD-43 — APPROVED by the user after Slice O and APPLIED
    as G0 v1.6 (2026-11-06). Background (loop and branch policy, fixtures,
    answers to the open questions) stays in
-   docs/architecture/scaffold_rail_trace_contract_draft.md.
+   docs/architecture/scaffold_rail_trace_contract_draft.md (deleted in
+   CUT-4, in git up to 5d2b0b6e).
 7. Slice L2: G0 DD-43 fixture-expectation amendment (one rail per fold line;
    no patch revisit) — APPLIED to G0 v1.5 by the agent under explicit user
    delegation (2026-09).

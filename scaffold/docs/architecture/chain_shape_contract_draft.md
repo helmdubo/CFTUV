@@ -145,8 +145,7 @@ vertex, never a silent choice of one of the two.
 1. The chord shortcut is taken per side (Stage B). A zigzag piece is one run
    only for a side where it is a surface line. On a side where it bends in
    the surface it is split at its corners like any other chain.
-2. A surface curve is one record, not N single-run families (Stage C). It is
-   not a member of a ConnectedDirectionFamily: a family is a line.
+2. A surface curve is one record, not N single-run lines (Stage C).
 
 Rule 1 needs a user decision between two measured options:
 
