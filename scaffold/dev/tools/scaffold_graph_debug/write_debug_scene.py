@@ -12,11 +12,10 @@ Usage:
   blender -b scene.blend --python write_debug_scene.py -- \
       --objects Arc,collumn --straighten Arc --out debug.blend \
       [--render-dir pngs --render Arc,collumn --facade Main_wall --line-thickness 4]
-      [--sets patches_chains,bevels_ladders,face_mark] [--no-bevel-strips]
+      [--sets patches_chains,bevels_ladders,face_mark]
       [--world-up 0,0,1 | --no-filter] [--angle 45]
 
-Per object: Pass 0, 1, 2 (Straighten Strips on for --straighten; Straighten
-Bevel Strips on unless --no-bevel-strips), Pass 3 (the user filter, on with
+Per object: Pass 0, 1, 2 (Straighten Strips on for --straighten), Pass 3 (the user filter, on with
 +Z like the panel's default; --world-up picks another up axis, --no-filter
 turns it off), the skeleton solve, the overlay with the panel's default layer visibility and line
 thickness 1.0, then the source mesh is hidden like Analyze does, so the saved
@@ -60,7 +59,6 @@ RENDER_SETS = {
         "Scaffold_Islands_UNFOLDED",
         "Scaffold_Islands_FRAME_FREE",
         "Scaffold_Islands_STRIP",
-        "Scaffold_Islands_LADDER",
         "Scaffold_Skeleton_Lines",
         "Scaffold_Seams",
     ),
@@ -100,7 +98,6 @@ def main() -> int:
     parser.add_argument("--line-thickness", type=float, default=1.0)
     parser.add_argument("--width", type=int, default=1200)
     parser.add_argument("--sets", default=",".join(DEFAULT_RENDER_SETS))
-    parser.add_argument("--no-bevel-strips", action="store_true", help="Pass 2 with straighten_bevel_strips off")
     parser.add_argument(
         "--world-up", default="0,0,1",
         help="Pass 3 user filter up axis in world space (the panel's default +Z), turned into each object's "
@@ -123,7 +120,6 @@ def main() -> int:
             bpy.ops.object.mode_set(mode="OBJECT")
         payload = build_payload(
             SimpleNamespace(object=obj), straighten_strips=name in straighten, object_name=name, capture=False,
-            straighten_bevel_strips=not args.no_bevel_strips,
             world_up=object_space_up(obj, world_up), horizontal_angle_degrees=args.angle,
         )
         counts = render_debug_overlay(obj, payload, default_visibility, show_labels=False)

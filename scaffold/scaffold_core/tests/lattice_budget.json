@@ -74,25 +74,25 @@
     "lattice": {
       "tolerance_calls": 86,
       "float_thresholds": 16,
-      "named_threshold_compares": 75,
+      "named_threshold_compares": 73,
       "raw_value_keys": 10,
       "round_calls": 1,
       "position_reads": 11
     },
     "plan": {
       "tolerance_calls": 17,
-      "float_thresholds": 26,
-      "named_threshold_compares": 63,
+      "float_thresholds": 25,
+      "named_threshold_compares": 60,
       "raw_value_keys": 7,
       "round_calls": 8,
       "position_reads": 29
     },
     "solver": {
-      "tolerance_calls": 23,
-      "float_thresholds": 36,
-      "named_threshold_compares": 82,
-      "raw_value_keys": 35,
-      "round_calls": 12,
+      "tolerance_calls": 22,
+      "float_thresholds": 34,
+      "named_threshold_compares": 75,
+      "raw_value_keys": 32,
+      "round_calls": 7,
       "position_reads": 22
     },
     "shared": {
@@ -142,7 +142,7 @@
         "layer_3_relations/quad_ladders.py": 3,
         "layer_3_relations/relief_panels.py": 4,
         "layer_3_relations/roundoff.py": 8,
-        "layer_4_features/bevels.py": 17,
+        "layer_4_features/bevels.py": 15,
         "layer_4_features/build.py": 4,
         "layer_4_features/transitions.py": 1
       },
@@ -175,11 +175,11 @@
         "pipeline/display/patch_traits.py": 1,
         "pipeline/height_layout.py": 18,
         "pipeline/relief_stations.py": 2,
-        "user_filters/build.py": 4,
+        "user_filters/build.py": 3,
         "user_filters/model.py": 1
       },
       "named_threshold_compares": {
-        "pipeline/bevel_joins.py": 6,
+        "pipeline/bevel_joins.py": 3,
         "pipeline/display/patch_traits.py": 14,
         "pipeline/display/uv_graph.py": 1,
         "pipeline/height_layout.py": 12,
@@ -224,13 +224,12 @@
         "layer_5_runtime/relief_fill.py": 2,
         "layer_5_runtime/self_seams.py": 1,
         "layer_5_runtime/skeleton.py": 2,
-        "layer_5_runtime/slit_fill.py": 3,
-        "layer_5_runtime/transition_frame.py": 1
+        "layer_5_runtime/slit_fill.py": 3
       },
       "float_thresholds": {
         "layer_5_runtime/axis_solve.py": 5,
         "layer_5_runtime/conformal.py": 9,
-        "layer_5_runtime/frame_free.py": 2,
+        "layer_5_runtime/frame_free.py": 1,
         "layer_5_runtime/islands.py": 3,
         "layer_5_runtime/pins.py": 2,
         "layer_5_runtime/quilt_fill.py": 4,
@@ -238,21 +237,19 @@
         "layer_5_runtime/skeleton.py": 1,
         "layer_5_runtime/slit_fill.py": 1,
         "layer_5_runtime/structural_rows.py": 1,
-        "layer_5_runtime/uv_marks.py": 1,
         "layer_5_runtime/uv_quality.py": 5,
         "layer_5_runtime/uv_transfer.py": 1
       },
       "named_threshold_compares": {
         "layer_5_runtime/axis_solve.py": 3,
         "layer_5_runtime/conformal.py": 1,
-        "layer_5_runtime/constraints.py": 3,
-        "layer_5_runtime/frame_free.py": 2,
-        "layer_5_runtime/islands.py": 20,
+        "layer_5_runtime/constraints.py": 2,
+        "layer_5_runtime/frame_free.py": 1,
+        "layer_5_runtime/islands.py": 21,
         "layer_5_runtime/pins.py": 2,
         "layer_5_runtime/quilt_fill.py": 1,
-        "layer_5_runtime/quilt_ladders.py": 5,
         "layer_5_runtime/relief_fill.py": 3,
-        "layer_5_runtime/skeleton.py": 4,
+        "layer_5_runtime/skeleton.py": 3,
         "layer_5_runtime/slit_fill.py": 5,
         "layer_5_runtime/strip_development.py": 3,
         "layer_5_runtime/structural_rows.py": 3,
@@ -263,21 +260,18 @@
       },
       "raw_value_keys": {
         "layer_5_runtime/axis_solve.py": 2,
-        "layer_5_runtime/frame_free.py": 3,
-        "layer_5_runtime/islands.py": 7,
+        "layer_5_runtime/frame_free.py": 2,
+        "layer_5_runtime/islands.py": 8,
         "layer_5_runtime/quilt_fill.py": 4,
         "layer_5_runtime/relief_fill.py": 6,
-        "layer_5_runtime/skeleton.py": 7,
-        "layer_5_runtime/transition_frame.py": 2,
-        "layer_5_runtime/uv_marks.py": 1,
+        "layer_5_runtime/skeleton.py": 6,
+        "layer_5_runtime/transition_frame.py": 1,
         "layer_5_runtime/uv_quality.py": 3
       },
       "round_calls": {
-        "layer_5_runtime/frame_free.py": 3,
         "layer_5_runtime/pins.py": 4,
         "layer_5_runtime/relief_fill.py": 2,
-        "layer_5_runtime/slit_fill.py": 1,
-        "layer_5_runtime/uv_marks.py": 2
+        "layer_5_runtime/slit_fill.py": 1
       },
       "position_reads": {
         "layer_5_runtime/islands.py": 15,
@@ -335,14 +329,6 @@
           "layer_5_runtime/skeleton.py::surface_support"
         ],
         "growth": "LAT-2"
-      },
-      {
-        "removes": "ничья затравки острова по порядку исходников",
-        "slice": "LAT-7",
-        "why": "K5: partition_lines без rank — путь солвера (frame_free.bipartition_families); _support_seed берёт ничью по isclose 1e-9, затем первую линию в порядке исходников (CUT-1). Решётка (ранг по ярусам τ и порядку рёбер L0) с LAT-4 ничьи решает; затравка острова в фазе I не меняется (test_supports_equal_within_tolerance_keep_the_support_of_source_order, PHASE-II LAT-7)",
-        "anchors": [
-          "layer_3_relations/line_lattice.py::_support_seed"
-        ]
       },
       {
         "removes": "LAW_ERROR_MAX: сверка закона поверхности с 3D-поворотом по 5°, не по τ_angle",

@@ -12,18 +12,8 @@ Rules:
   frame reaches every patch it can; longest seam first in each group.
 - A transition constraint can carry the frame across both its rails.
   Two placed parts need a common transform and a successful overlap test.
-- A straightened strip leaves its island (G0 DD-50): a patch with a
-  STRAIGHT_STRIP constraint whose stitch candidates are all straight hinges
-  stitches to nothing, because straightening keeps a straight side straight
-  but would deform a neighbour stitched along a bent side. A strip with a
-  bent stitch candidate stays stitched. Layer 4 is read only through
-  FeatureConstraint.
-- A bevel strip laid from its ladder (a STRAIGHT_LADDER constraint) is an
-  island by itself: no seam of it is stitched, unless the over filter joins
-  one of its seams; then it lies in its quilt and its layout comes from it
-  (the quilt keeps the strip's two rails together where it can,
-  quilt_ladders.py). A marked strip without the constraint (both rails
-  straight on its surface) is an ordinary patch here.
+- A strip with a declared form (layer_4_features/form.py, G0 DD-50) leaves the end seams its straight rails
+  cannot carry (_leaving_ends): nothing ties the neighbour to the rails, or the ends measure two widths.
 - An island is a quilt: the patches that lie together in UV, known as data
   before any unwrap. The over filter of user options (scaffold_core
   user_filters, plan Slice AH) reaches it only through SeamDirectives: a
@@ -50,17 +40,18 @@ from scaffold_core.layer_2_geometry.measures import (
     EPSILON, cross, direction_roundoff, dot, float32_radius, length, normalize, scale, subtract,
 )
 from scaffold_core.layer_3_relations.line_lattice import chain_order, is_straight_hinge
-from scaffold_core.layer_3_relations.model import DihedralKind, PatchChainShapeKind
+from scaffold_core.layer_3_relations.model import DihedralKind, PatchChainShapeKind, RunCornerKind
 from scaffold_core.layer_3_relations.roundoff import (
     angle_match, is_same_direction, relative_match, roundoff_match, straight_chord_error, vector_angle,
 )
-from scaffold_core.layer_4_features.model import FeatureConstraintKind, WindowProfile
+from scaffold_core.layer_3_relations.run_corners import turns
+from scaffold_core.layer_4_features.form import sheet_relations
+from scaffold_core.layer_4_features.model import WindowProfile
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE_PER_SPAN
 from scaffold_core.layer_5_runtime.transition_frame import TransportFrame, develop_transition
 from scaffold_core.user_filters.model import SeamDirective, SeamDirectiveChange, SeamDirectiveKind
 
 STITCH_LEAVING_STRIP_REASON = "a straightened strip leaves its island"
-STITCH_BEVEL_LADDER_REASON = "a bevel strip is laid by itself"
 STITCH_SPLIT_BY_FILTER_PREFIX = "split by a user filter: "
 STITCH_JOIN_BY_FILTER_PREFIX = "joined by a user filter: "
 STITCH_NON_TREE_REASON = "non-tree seam stays cut"
@@ -81,7 +72,6 @@ class StitchOutcome(str, Enum):
     GATE = "GATE"
     PARTIAL_CORNER = "PARTIAL_CORNER"
     SELF_SEAM = "SELF_SEAM"
-    LADDER = "LADDER"
     LEAVING_STRIP = "LEAVING_STRIP"
 
 
@@ -277,8 +267,7 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
         history[(change.before or change.after).seam].append(change)
     gate_by_adjacency = {}
     ordinary = set()
-    strips = _constrained_patch_ids(context, FeatureConstraintKind.STRAIGHT_STRIP)
-    straight, bent = set(), set()
+    leaving = _leaving_ends(context)
     lines = {uid: spans[0] for uid, spans in relations.patch_chain_spans.items()
              if len(spans) == 1 and spans[0].kind is PatchChainShapeKind.SURFACE_LINE
              and not spans[0].one_sided}
@@ -293,17 +282,6 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
         if key in directive_by_adjacency or adjacency.first_patch_id == adjacency.second_patch_id:
             continue
         ordinary.add(chain_id)
-        if strips and gate[0]:
-            # A seam to a ladder still counts here, before the ladder veto.
-            contacts = straight if chain_id in rigidity.straight_chain_ids else bent
-            contacts.update((adjacency.first_patch_id, adjacency.second_patch_id))
-    leaving_patch_ids = (strips & straight) - bent
-    # A ladder patch is laid by itself unless the filter joins it to its quilt.
-    joined_patch_ids = {
-        str(patch_id) for d in directive_by_adjacency.values() if d.kind is SeamDirectiveKind.JOIN
-        for patch_id in (d.first_patch_id, d.second_patch_id)
-    }
-    ladder_patch_ids = _constrained_patch_ids(context, FeatureConstraintKind.STRAIGHT_LADDER) - joined_patch_ids
     supports = _partial_corners(context, adjacencies, gate_by_adjacency, rigidity)
     partial = {k: pair for k, pair in supports.items() if k in ordinary and ordinary.issuperset(pair)}
     if partial:
@@ -329,13 +307,11 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
             outcome, reason = StitchOutcome.SELF_SEAM, "SEAM_SELF always splits"
         elif directive and directive.kind is SeamDirectiveKind.SPLIT:
             outcome, reason = StitchOutcome.SPLIT, STITCH_SPLIT_BY_FILTER_PREFIX + directive.rule
-        elif not directive and (first in ladder_patch_ids or second in ladder_patch_ids):
-            outcome, reason = StitchOutcome.LADDER, STITCH_BEVEL_LADDER_REASON
         elif first in invalid_transitions or second in invalid_transitions:
             outcome, reason = StitchOutcome.FRAME_BARRIER, STITCH_TRANSITION_INVALID
         elif not passed and not (directive and (flexible_join or first_root == second_root)):
             outcome, reason = StitchOutcome.GATE, gate_reason
-        elif not directive and (first in leaving_patch_ids or second in leaving_patch_ids):
+        elif not directive and chain_id in leaving:
             outcome, reason = StitchOutcome.LEAVING_STRIP, STITCH_LEAVING_STRIP_REASON
         elif chain_id in partial and partial[chain_id][1] in sewn:
             blocked_by = partial[chain_id]
@@ -363,7 +339,7 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
             shared_length=adjacency.shared_length, signed_angle_radians=adjacency.signed_angle_radians,
             directive=directive, directive_history=tuple(history.get((chain_id, frozenset((first, second))), ())),
             gate_accepted=passed, gate_reason=gate_reason, gate_vertex_ids=tested,
-            gate_bypassed=flexible_join or outcome in (StitchOutcome.SELF_SEAM, StitchOutcome.LADDER, StitchOutcome.SPLIT),
+            gate_bypassed=flexible_join or outcome in (StitchOutcome.SELF_SEAM, StitchOutcome.SPLIT),
             measured_defects=defects, overlap_checked=checked, overlap_patch_ids=overlap,
             contact_roundoff=max(roundoff, default=0.), blocked_by=blocked_by,
             corner_support=supports.get(chain_id, ()),
@@ -415,6 +391,44 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
         for index, root in enumerate(members)
     )
     return IslandAssembly(islands, tuple(decisions), tuple(sorted(refusals.items())))
+
+
+def _leaving_ends(context) -> set[str]:
+    """The end seams a declared form leaves (layer_4_features/form.py). Its rails carry their lines on and stay.
+
+    Either nothing in the lattice of the sheet ties the neighbour behind an end to the rails (a junction without a
+    right corner), so the strip has no direction there; or both ends are square to the rails and measure two
+    widths: one sheet cannot hold both neighbours, and the strip keeps neither.
+    """
+    forms = context.feature_snapshot.forms if context.feature_snapshot else ()
+    if not forms:
+        return set()
+    sheet, topology = sheet_relations(context), context.topology_snapshot
+    region_of = {support: i for i, region in enumerate(sheet.line_lattice.regions) for support in region.supports}
+    regions, runs = defaultdict(set), defaultdict(list)
+    region_by_run = {run: region_of.get((p.patch_id, line.support))
+                     for p in sheet.line_lattice.patches for line in p.lines for run in line.run_ids}
+    for e in sheet.patch_chain_directional_evidence:
+        regions[e.patch_id].add(region_by_run.get(e.id))
+        runs[e.patch_chain_id].append(e)
+    square = {pair for pair, corner in turns(sheet.run_corner_relations).items() if corner.kind is RunCornerKind.RIGHT}
+    behind = {}
+    for seam in sheet.patch_adjacencies.values():
+        behind[seam.first_patch_chain_id], behind[seam.second_patch_chain_id] = seam.second_patch_id, seam.first_patch_id
+    formed, found = {form.patch_id for form in forms}, set()
+    for form in forms:
+        rails = [[e for use in rail for e in runs[use]] for rail in form.rails]
+        loop = topology.loops[topology.patch_chains[form.rails[0][0]].loop_id].patch_chain_ids
+        ends = [use for use in loop if use not in form.rails[0] + form.rails[1] and behind.get(use, form.patch_id) != form.patch_id]
+        chains = {use: topology.patch_chains[use].chain_id for use in ends}
+        found.update(chains[use] for use in ends if region_by_run.get(rails[0][0].id) not in regions[behind[use]])
+        widths = [runs[use][0].length for use in ends if len(runs[use]) == 1 and behind[use] not in formed
+                  and any({(rail[-1].id, runs[use][0].id), (runs[use][0].id, other[0].id)} <= square
+                          for rail, other in (rails, rails[::-1]))]
+        longest = max(fsum(e.length for e in rail) for rail in rails)
+        if len(widths) == len(ends) == 2 and abs(widths[0] - widths[1]) > RESIDUAL_TOLERANCE_PER_SPAN * longest:
+            found.update(chains.values())
+    return found
 
 
 def _partial_corners(context, adjacencies, candidates, rigidity):
@@ -536,13 +550,6 @@ def _tree_path(parents, first, second):
             _, second, chain = parents[second]
             right.append(chain)
     return (*left, *reversed(right))
-
-
-def _constrained_patch_ids(context, kind: FeatureConstraintKind) -> set[str]:
-    features = getattr(context, "feature_snapshot", None)
-    if features is None:
-        return set()
-    return {str(constraint.patch_id) for constraint in features.constraints if constraint.kind is kind}
 
 
 def _ordered_contacts(context, rigidity, directives):

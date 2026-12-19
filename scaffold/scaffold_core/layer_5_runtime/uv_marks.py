@@ -9,9 +9,8 @@ Rules:
 
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import defaultdict
 from dataclasses import dataclass
-from math import sqrt
 from struct import Struct
 from zlib import crc32
 
@@ -91,7 +90,7 @@ def _orient(start, groups):
     return tuple((u - sign * (y - v), v + sign * (x - u)) for x, y in start)
 
 
-def _solve(xyz, triangles, start, current, edge_marks, point_marks, pins, *, auto_guides=False, centered=False):
+def _solve(xyz, triangles, start, current, edge_marks, point_marks, pins):
     from scaffold_core.layer_5_runtime.conformal import solve_conformal
 
     groups = defaultdict(list)
@@ -105,17 +104,13 @@ def _solve(xyz, triangles, start, current, edge_marks, point_marks, pins, *, aut
 
     # A mirrored map has the same shape constraints in its own orientation.
     reference_area = sum(area(start, tri) for tri in triangles)
-    if auto_guides and reference_area <= 0:
-        raise ValueError("INVALID_REFERENCE_AREA")
     if reference_area < 0:
         triangles = tuple((a, c, b) for a, b, c in triangles)
 
     def solve(reference):
-        # A new frame reshapes the whole chart. Manual edits stay closer to the artist's map.
-        retention = {} if auto_guides else {"proximity": 0.02}
         return solve_conformal(xyz, triangles, reference, equal_u=groups[_U], equal_v=groups[_V],
                                straight=lines, ordered=groups[_U] + groups[_V], anchors=anchors,
-                               allow_existing_flips=True, **retention)
+                               allow_existing_flips=True, proximity=0.02)
 
     oriented = _orient(start, groups)
     result = solve(oriented)
@@ -126,23 +121,6 @@ def _solve(xyz, triangles, start, current, edge_marks, point_marks, pins, *, aut
         raise ValueError(f"MARK_SOLVE {result.reason}")
     # Test the coordinates that will actually reach the mesh, including rounding.
     points = result.uv
-    if auto_guides:
-        # LSCM's scale is free. Keep the chart's aggregate texel density by
-        # one similarity, applied equally to both guides and all joined faces.
-        solved_area = sum(area(points, t) for t in triangles)
-        if solved_area <= 0:
-            raise ValueError("INVALID_SOLVED_AREA")
-        scale = sqrt(reference_area / solved_area)
-        u, v = (sum(axis) / len(points) for axis in zip(*points))
-        points = tuple((u + (x - u) * scale, v + (y - v) * scale) for x, y in points)
-        if centered:
-            # Preserve the height layout's left edge and mid-height, not the
-            # centroid of an unevenly sampled strip with bevel attachments.
-            old_u, old_v = zip(*start)
-            new_u, new_v = zip(*points)
-            du = min(old_u) - min(new_u)
-            dv = (min(old_v) + max(old_v) - min(new_v) - max(new_v)) / 2
-            points = tuple((x + du, y + dv) for x, y in points)
     answer = tuple(map(stored_uv, points))
     if any(answer[i] != stored_uv(p) for i, p in anchors.items()):
         raise ValueError("MARK_MOVED_ANCHOR")
@@ -150,13 +128,6 @@ def _solve(xyz, triangles, start, current, edge_marks, point_marks, pins, *, aut
         raise ValueError("MARK_AXIS_MISMATCH")
 
     after = score_chart(xyz, triangles, answer, track_pairs=False)
-    if auto_guides:
-        if not after.valid:
-            raise ValueError("INVALID_EMBEDDING")
-        if after.exceeds_guide_budget:
-            raise ValueError(f"STRETCH_BUDGET p95={after.stretch_p95:.4g} max={after.stretch_max:.4g}")
-        if abs(sum(area(answer, tri) for tri in triangles) / reference_area - 1) > 1.e-5:
-            raise ValueError("DENSITY_BUDGET")
     if after.collapsed or after.source_degenerate:
         raise ValueError("MARK_DEGENERATE")
     if after.flipped and any(area(answer, tri) < 0 <= area(start, tri) for tri in triangles):
@@ -339,107 +310,3 @@ def edit_map(xyz, faces, triangles, uv, action, *, edges=(), points=(), pins=(),
     if edge_sites(size, uses, updated) != sites:
         raise ValueError("MARK_CUT_CHANGED")
     return Edit(tuple(updated), tuple(state), count, edge_count, point_count)
-
-
-def _guide_paths(sides, edges):
-    """Four simple paths must form a cycle of shared ends on this UV chart."""
-    if len(sides) != 4 or not all(sides):
-        raise ValueError("MISSING_SIDE")
-    paths = []
-    for side in sides:
-        if any(i not in edges for i in side):
-            raise ValueError("FOREIGN_SIDE")
-        pairs = {edges[i] for i in side}
-        if len(pairs) != len(side) or any(a == b for a, b in pairs):
-            raise ValueError("DUPLICATE_EDGE")
-        if len(pairs) == 1:
-            paths.append(next(iter(pairs)))
-        else:
-            ordered = _paths(pairs, set())
-            if len(ordered) != 1 or len(ordered[0]) != len(side) + 1:
-                raise ValueError("DISCONNECTED_SIDE")
-            paths.append(ordered[0])
-    for i, path in enumerate(paths):
-        ends = {path[0], path[-1]}
-        prev = paths[i - 1]
-        shared = set(path).intersection(prev)
-        if (len(shared) != 1 or not shared <= ends.intersection((prev[0], prev[-1]))
-                or not set(path).isdisjoint(paths[i - 2])):
-            raise ValueError("INVALID_CONTOUR")
-    return paths
-
-
-def _joined_trial(xyz, source, loops, sites, following, sides, triangles, uv, centered):
-    reps, local, edges = _chart_sides(loops, sites, following)
-    paths = _guide_paths(sides, edges)
-    start = tuple(uv[i] for i in reps)
-    # Choose once for the entire pair, independent of tessellation and winding.
-    rail_axis = min((0, 1), key=lambda k: sum((start[p[0]][k] - start[p[-1]][k]) ** 2
-                                              for p in paths[::2]))
-    axes = (rail_axis, 1 - rail_axis) * 2
-    marks = {edges[i]: (_U, _V)[k] for side, k in zip(sides, axes) for i in side}
-    points = tuple(xyz[source[i]] for i in reps)
-    tris = tuple(tuple(local[i] for i in tri) for tri in triangles)
-    answer = _solve(points, tris, start, start, marks, {}, set(), auto_guides=True, centered=centered)
-    for path, k in zip(paths, axes):
-        station = [answer[i][1 - k] for i in path]
-        delta = station[-1] - station[0]
-        if any((b - a) * delta <= 0 for a, b in zip(station, station[1:])):
-            raise ValueError("GUIDE_ORDER")
-    return {i: answer[local[i]] for i in loops}, axes
-
-
-def solve_joined_guides(xyz, faces, triangles, uv, groups, *, centered=False, outcomes=None):
-    """Apply proven strip boundaries to existing quilts, never one patch alone.
-
-    A group supplies the full set of island faces and four sides in alternating
-    rail/end order. Each side identifies edges by their outgoing flat corners.
-    A rejected island contributes neither coordinates nor generated marks.
-    """
-    size, uses = edge_uses(faces)
-    sites = edge_sites(size, uses, uv)
-    corners, tessellation, following = _charts(faces, sites, triangles)
-    source = tuple(v for face in faces for v in face)
-    owners = tuple((f, j) for f, face in enumerate(faces) for j in range(len(face)))
-    charts = {frozenset(owners[i][0] for i in loops): key for key, loops in corners.items()}
-    claimed = Counter(frozenset(fs) for fs, _ in groups.values())
-    output, marks, diagnostics = list(uv), [], []
-    for name, (fs, sides) in sorted(groups.items()):
-        label = f"JOINED_GUIDES {name}"
-        fs = frozenset(fs)
-        try:
-            if fs not in charts or claimed[fs] != 1:
-                raise ValueError("CHART_MISMATCH")
-            key = charts[fs]
-            loops, tris = corners[key], tessellation[key]
-            counts = Counter(owners[t[0]][0] for t in tris)
-            if (any(counts[f] != len(faces[f]) - 2 for f in fs)
-                    or any(len(t) != 3 or len({owners[i][0] for i in t}) != 1 for t in tris)):
-                raise ValueError("INCOMPLETE_TESSELLATION")
-            changes, axes = _joined_trial(xyz, source, loops, sites, following, sides, tris, uv, centered)
-            # The updated chart must retain every existing cut, including a
-            # slit in the chart or a cut against a previously solved neighbour.
-            for i in loops:
-                a, b = source[i], source[following[i]]
-                pair = uses[min(a, b), max(a, b)]
-                if len(pair) > 2:
-                    raise ValueError("NONMANIFOLD_EDGE")
-                if len(pair) == 2:
-                    (p, q), (r, s) = pair
-                    joined = all(changes.get(x, output[x]) == changes.get(y, output[y])
-                                 for x, y in ((p, r), (q, s)))
-                    if joined != (sites[p] == sites[r] and sites[q] == sites[s]):
-                        raise ValueError("CUT_CHANGED")
-        except (ValueError, OverflowError) as exc:
-            if outcomes is not None:
-                outcomes[name] = f"REFUSED {exc}"
-            diagnostics.append(f"{label} REFUSED {exc}")
-            continue
-        for i, value in changes.items():
-            output[i] = value
-        additions = [(*owners[i], "UV"[k]) for side, k in zip(sides, axes) for i in side]
-        marks.extend(additions)
-        if outcomes is not None:
-            outcomes[name] = "APPLIED"
-        diagnostics.append(f"{label} APPLIED {'UV'[axes[0]]} {len(additions)} edges")
-    return tuple(output), tuple(sorted(marks)), tuple(diagnostics)

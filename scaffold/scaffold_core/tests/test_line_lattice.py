@@ -56,9 +56,9 @@ def test_two_axes_share_the_original_fits_when_no_metric_is_rejected(monkeypatch
     ctx = run_pass_1_relations(run_pass_0(make_capped_square_prism_all_seams_source()))
     calls, fit = [], axis_solve._lstsq
 
-    def count(equations):
+    def count(equations, asked):
         calls.append(tuple(sorted(equations)))
-        return fit(equations)
+        return fit(equations, asked)
 
     monkeypatch.setattr(skeleton, "_unfolded_frame", lambda *args: None)
     monkeypatch.setattr(axis_solve, "_lstsq", count)

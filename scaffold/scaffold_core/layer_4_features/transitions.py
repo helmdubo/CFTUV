@@ -25,7 +25,7 @@ from scaffold_core.layer_3_relations.roundoff import (
     uncertain_within,
 )
 from scaffold_core.layer_4_features.model import (
-    BevelEvidenceSource, FeatureConstraintKind, FeatureInstanceStatus, FeatureKind, Transition, WindowProfile,
+    BevelEvidenceSource, FeatureInstanceStatus, FeatureKind, Transition, WindowProfile,
 )
 
 
@@ -76,7 +76,7 @@ def frame_transitions(topology, geometry, relations, source, bevels):
                     declines.append(reason)
                 continue
             matches.append(Transition(
-                id=f'transfer:{patch}', kind=FeatureConstraintKind.FRAME_TRANSFER,
+                id=f'transfer:{patch}',
                 instance_id=role.id if role else relation.id, patch_id=patch, patch_chain_ids=a + b,
                 target_lengths=(metric.rail_length, metric.profile_length), reading=reading,
                 origin='BEVEL' if role else 'GEOMETRY',
@@ -205,7 +205,7 @@ def _window_transition(patch, topology, geometry, pieces, hosts, fans, contact_m
     reading = WindowProfile(tuple(rail_a), tuple(rail_b), (first,), (second,),
                             runs[first], runs[second][::-1], tuple(loop.id for loop in holes))
     return Transition(
-        id=f'transfer:{patch.id}', kind=FeatureConstraintKind.FRAME_TRANSFER, instance_id=exterior.id,
+        id=f'transfer:{patch.id}', instance_id=exterior.id,
         patch_id=patch.id, patch_chain_ids=tuple(rail_a + rail_b), reading=reading, origin='WINDOW_PROFILE',
         target_lengths=(max(facts[a].length, facts[b].length), max(facts[first].length, facts[second].length)),
         rail_a_supports=tuple(hosts[k] for k in rail_a), rail_b_supports=tuple(hosts[k] for k in rail_b),

@@ -15,8 +15,7 @@ from dataclasses import dataclass
 
 from scaffold_core.layer_3_relations.model import PatchChainSpan
 from scaffold_core.layer_5_runtime.axis_solve import AxisRow, RESIDUAL_TOLERANCE
-from scaffold_core.layer_5_runtime.quilt_ladders import LadderTie
-from scaffold_core.layer_5_runtime.skeleton import LADDER_LAYOUT, IslandSkeleton
+from scaffold_core.layer_5_runtime.skeleton import IslandSkeleton
 
 
 @dataclass(frozen=True)
@@ -61,7 +60,6 @@ class RunConstraint:
     stations: tuple[Station | None, ...]
     delta_a: float | None
     delta_b: float | None
-    unmeasured: bool
     issues: tuple[str, ...]
     # Transfer can withdraw a shared coordinate without rewriting the solve.
     released_kind: str | None = None
@@ -73,14 +71,6 @@ class RunConstraint:
     @property
     def delta_b_available(self) -> bool:
         return self.delta_b is not None and self.start.b is not None and self.end.b is not None
-
-
-@dataclass(frozen=True)
-class LadderPin:
-    vertex_id: str
-    patch_id: str
-    source_vertex_id: str
-    uv: tuple[float, float]
 
 
 @dataclass(frozen=True)
@@ -106,11 +96,6 @@ class IslandConstraints:
     runs: tuple[RunConstraint, ...]
     rows_a: tuple[AxisRow, ...]
     rows_b: tuple[AxisRow, ...]
-    ladder_pins: tuple[LadderPin, ...]
-    # Proposed profile ties may be superseded by run-end pins or lack a
-    # partner. Only the keys placed by tie_free_rails are recorded below.
-    ladder_ties: tuple[LadderTie, ...]
-    applied_ladder_keys: tuple[tuple[str, str], ...] = ()
     # Transfer only. Keep the solved runs as evidence after every grid site is pinned.
     profile_grid_pinned: bool = False
     # Only accepted transfers own profile_rows. A panel missing a complete
@@ -129,24 +114,7 @@ def _matches_offset(start, pin, offset):
     return all(abs(pin.uv[i] - start.uv[i] - offset[i]) <= RESIDUAL_TOLERANCE for i in (0, 1))
 
 
-def ladder_transfer_status(island: IslandConstraints, pins) -> str:
-    """An isolated layout places every profile site, including those between run ends."""
-    sites = island.ladder_pins
-    if not sites:
-        return "SKIPPED"
-    active = [pins.get((s.vertex_id, s.patch_id)) for s in sites]
-    if island.profile_grid_pinned or any(p and p.source != "LADDER" for p in active):
-        return "REPLACED"
-    if not all(active):
-        return "PARTIAL" if any(active) else "RELEASED"
-    for site, pin in zip(sites, active):
-        offset = site.uv[0] - sites[0].uv[0], site.uv[1] - sites[0].uv[1]
-        if not _matches_offset(active[0], pin, offset):
-            return "REJECTED"
-    return "APPLIED"
-
-
-def run_transfer_status(run: RunConstraint, pins, island: IslandConstraints, *, ladder_status=None) -> str:
+def run_transfer_status(run: RunConstraint, pins, island: IslandConstraints) -> str:
     """Which run constraints survive in the pins sent to the fill.
 
     A solved coordinate can still guide a sliding refinement. Its presence
@@ -160,14 +128,10 @@ def run_transfer_status(run: RunConstraint, pins, island: IslandConstraints, *, 
         return "REJECTED"
     if run.kind == "FREE":
         return "FREE"
-    if run.kind == "LADDER":
-        return ladder_status or ladder_transfer_status(island, pins)
     if run.kind not in ("SHARED_A", "SHARED_B", "BRIDGE"):
         return "SKIPPED"
     sites = (run.start, *run.stations, run.end)
     active = [pins.get((s.vertex_id, s.patch_id)) if s is not None else None for s in sites]
-    if any(p and p.source == "LADDER_TIE" for p in active):
-        return "REPLACED"
     if not all(active):
         if any(active):
             return "PARTIAL"
@@ -196,8 +160,6 @@ def run_transfer_status(run: RunConstraint, pins, island: IslandConstraints, *, 
 def _kind(skeleton, run_id, start, end):
     if run_id in skeleton.fill_run_ids:
         return "FREE"
-    if skeleton.frame == LADDER_LAYOUT:
-        return "LADDER"
     if start.node_id == end.node_id:
         return "CLOSED"
     if run_id in skeleton.bridge_vector_by_run:
@@ -207,7 +169,7 @@ def _kind(skeleton, run_id, start, end):
 
 
 def island_constraints(skeleton: IslandSkeleton, evidence_by_id, stations_by_run) -> IslandConstraints:
-    """Read actual axis targets, including strip overrides and bridge offsets."""
+    """Read actual axis targets, including bridge offsets."""
 
     a, b = skeleton.axis_a, skeleton.axis_b
     delta_a = {run: target for _, _, target, run in a.equations}
@@ -241,10 +203,6 @@ def island_constraints(skeleton: IslandSkeleton, evidence_by_id, stations_by_run
             run_id, skeleton.line_by_run.get(run_id), str(evidence.patch_chain_id),
             str(evidence.parent_chain_id), tuple(evidence.source_edge_ids), kind,
             skeleton.axis_role_by_run.get(run_id), start, end, stations,
-            delta_a.get(run_id), delta_b.get(run_id), run_id in skeleton.unmeasured_run_ids, tuple(issues),
+            delta_a.get(run_id), delta_b.get(run_id), tuple(issues),
         ))
-    pins = tuple(
-        LadderPin(vertex, patch, source, uv)
-        for (vertex, patch), (source, uv) in sorted(skeleton.ladder_pins.items())
-    )
-    return IslandConstraints(skeleton.island_id, skeleton.frame, tuple(runs), a.rows, b.rows, pins, skeleton.ladder_ties)
+    return IslandConstraints(skeleton.island_id, skeleton.frame, tuple(runs), a.rows, b.rows)

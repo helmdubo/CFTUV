@@ -21,10 +21,10 @@ from scaffold_core.tests.fixtures.planning import plan_quilts
 from scaffold_core.user_filters.model import FilterOptions
 
 
-def _solve(straighten, *, bevels=True, rotated=False, **options):
+def _solve(straighten, *, rotated=False, **options):
     source = make_perforated_wall_source(rotated=rotated, **options)
     ctx = passes.run_pass_1_relations(passes.run_pass_0(source))
-    features = FeatureOptions(straighten_strips=straighten, straighten_bevel_strips=bevels)
+    features = FeatureOptions(straighten_strips=straighten)
     ctx = passes.run_pass_2_features(ctx, features)
     up = ROTATED_UP if rotated else (0., 0., 1.)
     plan = plan_quilts(passes.run_pass_3_filters(ctx, FilterOptions(world_up=up)))
@@ -57,7 +57,6 @@ def _assert_stations(source, development, result):
 
 
 @pytest.mark.parametrize("straighten", [False, True])
-@pytest.mark.parametrize("bevels", [False, True])
 @pytest.mark.parametrize("pose", [
     pytest.param({}, id="original"),
     pytest.param(dict(translated=True), id="translated"),
@@ -65,8 +64,8 @@ def _assert_stations(source, development, result):
     pytest.param(dict(rotated=True, translated=True, reverse=True), id="moved-and-renumbered"),
 ])
 @pytest.mark.parametrize("windows,triangulate", [(1, True), (2, False), (2, True)])
-def test_curved_wall_keeps_openings_and_both_returns_in_one_frame(straighten, bevels, pose, windows, triangulate):
-    plan, r = _solve(straighten, bevels=bevels, windows=windows, triangulate=triangulate, **pose)
+def test_curved_wall_keeps_openings_and_both_returns_in_one_frame(straighten, pose, windows, triangulate):
+    plan, r = _solve(straighten, windows=windows, triangulate=triangulate, **pose)
     top = plan.context.topology_snapshot
     source = plan.context.source_snapshot
     wall, = (p for p in top.patches.values() if len(p.loop_ids) > 1)

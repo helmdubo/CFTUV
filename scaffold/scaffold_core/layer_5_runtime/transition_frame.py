@@ -14,7 +14,7 @@ from itertools import combinations
 from math import dist, fsum, isfinite
 
 from scaffold_core.layer_2_geometry.measures import (
-    EPSILON, add, cross, dot, float32_radius, length, normalize, scale, subtract,
+    EPSILON, add, cross, dot, length, normalize, scale, subtract,
 )
 from scaffold_core.layer_4_features.model import WindowProfile
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE_PER_SPAN
@@ -46,17 +46,16 @@ def _stations(lines, positions):
 
 
 def _metric_matches(vertices, positions, points, closure=0.):
-    """Absolute storage uncertainty is capped by the smallest local span."""
-    radius = max(float32_radius(positions[v]) for v in vertices)
-    span, diameter = float('inf'), 0.
+    """Every distance is kept within the assembly budget of the smallest local span."""
+    span = float('inf')
     for a, b in combinations(vertices, 2):
         expected = dist(positions[a], positions[b])
         error = abs(expected - dist(points[a], points[b]))
         if not isfinite(error) or expected <= EPSILON:
             return False
-        span, diameter = min(span, expected), max(diameter, expected)
+        span = min(span, expected)
         closure = max(closure, error)
-    return closure <= min(RESIDUAL_TOLERANCE_PER_SPAN * span, 4 * radius + EPSILON * diameter)
+    return closure <= RESIDUAL_TOLERANCE_PER_SPAN * span
 
 
 def _ladder_points(source, topology, transition):

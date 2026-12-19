@@ -393,9 +393,10 @@ def relation_signature(context):
         "lines": tuple(sorted(tuple(sorted(line)) for patch in patches for line in lattice[patch])),
         "lattice": lattice,
         "features": tuple(sorted(
-            (type(record).__name__, record.kind.value, str(record.patch_id), tuple(record.patch_chain_ids),
-             tuple(getattr(record, "rail_a_supports", ())), tuple(getattr(record, "rail_b_supports", ())))
-            for record in features.transitions + features.constraints)),
+            (type(record).__name__, str(record.patch_id), tuple(record.patch_chain_ids),
+             record.rail_a_supports, record.rail_b_supports)
+            for record in features.transitions)),
+        "forms": tuple(sorted((form.patch_id, form.rails) for form in features.forms)),
     }
 
 
@@ -508,6 +509,41 @@ def test_ring_relations_and_plan_survive_micron_noise(seed):
     for microns, offset in [(m, o) for m in (1, 10) for o in (0., 64., 200.)]:
         noisy = solve(moved(_exact_ring(), 0., offset, microns, seed))
         assert alike(reference, noisy, swap=True) == [], f"{microns} um at {offset} m"
+
+
+# --------------------------------------------------------------------------- the class boundary in ten places
+
+
+# Degrees about AXIS and a shift, all within 250 m of the origin: the place may mark a class, never choose it.
+TEN_PLACES = [(0., (0., 0., 0.)), (0., (50., 0., 0.)), (0., (200., 0., 0.)), (0., (0., 200., 0.)), (0., (50., 50., 50.)),
+              (13., (0., 0., 0.)), (77., (0., 0., 0.)), (13., (140., 140., 140.)), (77., (140., 140., 140.)),
+              (30., (0., 0., 200.))]
+
+
+def _chamfer(lean):
+    """A wall, a 10 cm chamfer lean degrees steeper than 45 and a roof, 30 cm long."""
+    angle = radians(45. + lean)
+    x, z = .1 * cos(angle), .1 * sin(angle)
+    profile = [(0., 0.), (0., 3.), (x, 3. + z), (x + 3., 3. + z)]
+    return _mesh("chamfer", {f"v{i}_{j}": (px, .3 * j, pz) for i, (px, pz) in enumerate(profile) for j in (0, 1)},
+                 {str(i): (f"v{i}_0", f"v{i}_1", f"v{i+1}_1", f"v{i+1}_0") for i in range(3)},
+                 [(f"v{i}_0", f"v{i}_1") for i in (1, 2)])
+
+
+@pytest.mark.parametrize("lean,cuts", [(.01, 1), (-.01, 1), (.002, 0)])
+def test_a_chamfer_at_the_class_boundary_keeps_its_plan_in_ten_places(lean, cuts):
+    # tau is 0.0057 degrees: beyond it the chamfer has a class of its own, within it wall and roof contradict.
+    plans, marks = [], set()
+    for degrees, shift in TEN_PLACES:
+        source = _chamfer(lean)
+        place = lambda p: _f32(tuple(a + b for a, b in zip(turned(p, degrees), shift)))
+        source = replace(source, vertices={k: replace(v, position=place(v.position)) for k, v in source.vertices.items()})
+        solved = solve(source, FilterOptions(world_up=turned((0., 0., 1.), degrees)))
+        plans.append(plan_signature(*solved) | {"classes": [c.patch_class for c in solved[0].filter_snapshot.patch_classes]})
+        marks |= {c.uncertain for c in solved[0].filter_snapshot.patch_classes}
+    assert len(plans[0]["cuts"]) == cuts
+    assert all(plan == plans[0] for plan in plans)
+    assert marks == {False, True}
 
 
 # --------------------------------------------------------------------------- E1: the stair wall, wide and tall
@@ -681,7 +717,7 @@ def test_bent_wall_keeps_the_rails_and_lengths_of_its_frame_transfer_record(degr
     # Noise on this ring is K1 (test_lattice_gaps). R 240 at 200 m.
     source = moved(_bent_ring(0, 0, 0.), degrees, offset)
     transfer, = relations(source).feature_snapshot.transitions
-    assert (transfer.kind.value, transfer.patch_id, transfer.origin) == ("FRAME_TRANSFER", "patch:seed:f0", "GEOMETRY")
+    assert (transfer.patch_id, transfer.origin) == ("patch:seed:f0", "GEOMETRY")
     assert transfer.patch_chain_ids == ("patch_chain:patch:seed:f0:0:3", "patch_chain:patch:seed:f0:0:1")
     assert (transfer.rail_a_supports, transfer.rail_b_supports) == (("patch:seed:f6",), ("patch:seed:f2",))
     rows = [[source.vertices[v].position for v in row] for row in transfer.reading.profile_vertex_ids]

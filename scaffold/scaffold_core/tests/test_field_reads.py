@@ -19,7 +19,6 @@ from pkgutil import iter_modules
 from dev.tools.scaffold_graph_debug.snapshot_io import load_source_snapshot
 from scaffold_core.layer_4_features.model import FeatureOptions
 from scaffold_core.pipeline.bevel_binding import bind_bevels
-from scaffold_core.pipeline.bevel_joins import joined_strip_guides
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.quilt_plan import solve_quilts
 from scaffold_core.tests.fixtures.perforated_wall import make_perforated_wall_source
@@ -66,34 +65,27 @@ UNREAD = {
         "LatticeRelation": "angle dihedral_kind node_id",
         "LatticeRing": "line_ids relations",
         "LatticeSupport": "line_ids odd_cycle",
-        "MeshLattice": "defects group_by_line regions rings",
+        "MeshLattice": "defects group_by_line rings",
         "NodeDefect": "defect error node_id source_vertex_id",
         "PatchLattice": "relations",
-        "SkeletonRegion": "odd_cycle seed_line_id supports",
+        "SkeletonRegion": "odd_cycle seed_line_id",
     },
-    # The declared forms of a patch. The button reads no Face Strength, so no strip by mark and no ladder. Move Wall
-    # UV Cut does read it (cftuv/envelope_wall_cut.py): look there before one of these goes.
-    "CUT-F": {
+    # Features. The height rules of user_filters read the neighbours of a bevel strip under a world up, the manual
+    # unwrap; the button gives no world up. The rest is for the overlay, the inspection and the UV graph.
+    "FEATURES": {
         "BevelInstance": "column_count corner_kind end_a_patch_chain_ids end_b_patch_chain_ids faces_per_column "
-                         "is_closed joined_strips other_neighbour_patch_ids rail_a_neighbour_patch_ids "
-                         "rail_a_patch_chain_ids "
-                         "rail_b_neighbour_patch_ids rail_b_patch_chain_ids suppression_reason touches_mesh_border",
+                         "joined_strips other_neighbour_patch_ids rail_a_neighbour_patch_ids "
+                         "rail_b_neighbour_patch_ids suppression_reason touches_mesh_border",
         "BevelBoundary": "profile_vertex_ids",
         "BevelJunctionContact": "strip_patch_id",
         "FeatureCandidate": "kind loop_id",
-        "FeatureConstraint": "id instance_id ladder",
-        "FeatureInstance": "kind suppression_reason",
+        "FeatureInstance": "candidate_id id kind patch_id suppression_reason",
         "FeatureSnapshot": "instances",
-        "GeometryFactSnapshot": "edge_length_by_source_edge",
-        "LadderProfileLine": "across rail_a rail_b u",
-        "LadderVertex": "source_vertex_id vertex_id",
         "PatchQuadLadderReading": "profile_edge_ids",
         "PatchQuadLadderRelation": "face_count",
-        "StraightLadder": "end_a_patch_chain_ids end_b_patch_chain_ids length profile_lines rail_a_patch_chain_ids "
-                          "rail_b_patch_chain_ids width",
         "StripSection": "chain_id end source_edge_ids start",
-        "StripSide": "chain_id position_in_loop",
-        "Transition": "free_end_patch_chain_ids id kind ladder rail_pair side_patch_chain_ids target_lengths",
+        "StripSide": "chain_id patch_chain_id position_in_loop",
+        "Transition": "id target_lengths",
     },
     # Marks: no decision may read one (rule C, test_rule_c_mark). These stay.
     "RULE C": {
@@ -118,7 +110,7 @@ UNREAD = {
         "VertexGeometryFacts": "vertex_id",
     },
 }
-UNREAD_COUNT = 120  # 146 of CUT-5; CUT-6: -22 with the dump, -6 a spine is the display's, +2 its key alone reads
+UNREAD_COUNT = 97  # 146 of CUT-5; CUT-F removed the ladder layout and the feature constraint, CUT-6 the dump with their fields
 
 
 def _records():
@@ -158,7 +150,7 @@ def _capture(path):
 
 
 def _press_the_button():
-    """U and S on every case: passes 2 and 3, the plan with its bevel roles, the solve and the guides of S."""
+    """U and S on every case: passes 2 and 3, the plan with its bevel roles, and the solve."""
     inferred = _context(_split(_cube()[0].source_snapshot, "mixed"))
     grid = _grid()
     captures = ("bevel_cases/c_arch_s2.capture.json", "bevel_cases/g_short.capture.json", "artist_walls_006.json",
@@ -174,9 +166,7 @@ def _press_the_button():
         for straighten in (False, True):
             features = run_pass_2_features(context, FeatureOptions(straighten_strips=straighten))
             plan = plan_quilts(run_pass_3_filters(features, FilterOptions(intrinsic=True)), binding)
-            result, _ = solve_quilts(plan, structural_rows=True)
-            if plan.binding and straighten:
-                joined_strip_guides(plan.context, plan.binding, result)
+            solve_quilts(plan, structural_rows=True)
     plan_quilts(*_curved_input())  # by its own filters: the inclined belt asks for the links
 
 

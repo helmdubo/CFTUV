@@ -75,10 +75,8 @@ def _scaffold(*, bevels=False, join_bevels=False, marks=False, inspection=False,
         api.mark, api.mark_kind, api.bind_bevels = SourceMark, SourceMarkKind, bind_bevels
         if not (join_bevels or inspection):
             return api
-        from scaffold_core.pipeline.bevel_joins import bevel_proposals, joined_strip_guides
+        from scaffold_core.pipeline.bevel_joins import bevel_proposals
         api.check_bevel_scope = bevel_proposals
-        from scaffold_core.layer_5_runtime.uv_transfer import refine_joined_uvs
-        api.guides, api.refine_joined = joined_strip_guides, refine_joined_uvs
         if not graph:
             return api
         from scaffold_core.pipeline.display.chain_relations import patch_chain_roles

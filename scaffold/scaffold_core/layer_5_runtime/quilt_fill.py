@@ -325,7 +325,7 @@ def _precision_target(points, tris, quality, snapshot, sites, pins, guides, prot
                      for p in (run.start, *run.stations, run.end))
         if (not set(tri).issubset(line) or m not in line[1:-1] or None in line
                 or len(set(line)) != len(line) or any(i not in locked for i in line)
-                or run.issues or run.unmeasured):
+                or run.issues):
             continue
         if all(i not in protected and claims[i] == len(locked[i]) == 1 and locked[i][0].source == "STATION"
                and station.bridge_offset is None for i, station in zip(line[1:-1], run.stations)):
@@ -440,7 +440,7 @@ def _reverse_runs(snapshot, sites):
     """Two consecutive steps on the same line cannot leave a site in the same direction."""
     ends = defaultdict(dict)
     for run in snapshot.runs:
-        if run.kind not in ("SHARED_A", "SHARED_B") or not run.line_id or run.issues or run.unmeasured:
+        if run.kind not in ("SHARED_A", "SHARED_B") or not run.line_id or run.issues:
             continue
         if run.kind == "SHARED_A":
             delta = run.delta_b if run.delta_b_available else None
@@ -704,7 +704,7 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
         if island in unsafe:
             diagnostics[island] = "NONMANIFOLD"
             continue
-        if snapshot.frame == "LADDER" or snapshot.ladder_ties or getattr(snapshot, "profile_grid_pinned", False):
+        if getattr(snapshot, "profile_grid_pinned", False):
             continue
         profile = snapshot.frame == "STRIP" and not getattr(snapshot, "station_axis", None)
         if profile and not strip_rows:

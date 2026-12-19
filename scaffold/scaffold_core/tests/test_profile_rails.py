@@ -197,7 +197,7 @@ def test_planar_trapezoid_is_untouched(straighten):
 def test_never_override_a_guide_or_a_partially_held_pair():
     plan, original, profiles = _solve(_ring(), False)
     first, second, *rest = original.constraints
-    protected = replace(original, constraints=(replace(first, frame="LADDER"), second, *rest),
+    protected = replace(original, constraints=(replace(first, frame="STRIP"), second, *rest),
                         vertices=tuple(p for p in original.vertices
                                        if p.island_id != second.island_id or p.source_vertex_id != "a10"))
     result, notes = apply_profile_rails(plan, protected, profiles)

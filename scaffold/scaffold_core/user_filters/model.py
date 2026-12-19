@@ -74,7 +74,9 @@ class PatchClassRecord:
     angle_degrees is the measured angle between the patch's Layer 2 normal
     (PatchGeometryFacts.normal) and the up line (0 = facing up or down);
     None when the normal is degenerate. A bevel patch by mark takes its class
-    by rule, and its own measured angle is kept for inspection.
+    by rule, and its own measured angle is kept for inspection. uncertain is
+    the rule C mark: the rounding of the normal could move the angle over the
+    edge of the tie at the class boundary.
     """
 
     patch_id: PatchId
@@ -82,9 +84,9 @@ class PatchClassRecord:
     rule: PatchClassRule
     angle_degrees: float | None
     is_bevel: bool = False
-    angle_error_degrees: float = 0.0
     face_angle_range_degrees: tuple[float, float] | None = None
     supporting_patch_ids: tuple[PatchId, ...] = ()
+    uncertain: bool = False
 
 
 @dataclass(frozen=True)

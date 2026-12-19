@@ -1,10 +1,10 @@
 # G4a — Layer 4 v0: the strip feature (phase contract)
 
 Opened by the user in autonomous mode (plan decision 14, 2026-11-13) while
-G5a is still the main phase. Layer 4 v0 holds the feature kind STRIP and one
-constraint kind, STRAIGHT_STRIP. G0 DD-50. The bevel kinds BEVEL_STRIP and
-BEVEL_JUNCTION (G0 DD-54, plan Slice AE-2) are described at the end of this
-file; they are records only and change no layout.
+G5a is still the main phase. Layer 4 v0 holds the feature kind STRIP
+(G0 DD-50) and the bevel kinds BEVEL_STRIP and BEVEL_JUNCTION (G0 DD-54,
+plan Slice AE-2; at the end of this file). Since slice CUT-F a strip of
+either kind reaches the solve in one way: a declared form.
 
 ## Why
 
@@ -13,15 +13,17 @@ when its "Straighten Strips" option is on: the front face of an arch (a flat
 ring with bevels) and the body of a profiled half column, which is not
 developable. Scaffold had no place for such a decision: it is not a fact of
 the surface, it is a choice of parametrization. G0 puts choices of that kind
-in Layer 4 and lets them reach the solve only as a FeatureConstraint.
+in Layer 4 and lets them reach the solve only as a declared form (DD-26).
 
 ## Module contract (scaffold_core/layer_4_features/)
 
 ```text
 model.py  - frozen records: FeatureCandidate, FeatureInstance,
-            FeatureConstraint, FeatureSnapshot, FeatureOptions.
-build.py  - build_feature_snapshot(topology, geometry, relations, options):
-            the strip rule and the resolver.
+            DeclaredForm, Transition, FeatureSnapshot, FeatureOptions.
+build.py  - build_feature_snapshot: the strip rule and the resolver.
+bevels.py - the bevel records.
+form.py   - the declared forms and the sheet: the Layer 3 relations with
+            the forms read into them.
 ```
 
 Layer 4 imports Layers 0-3 only. It never writes Layer 3 (DD-25) and never
@@ -62,17 +64,11 @@ Instance (plans Slices AF, AJ):
   sides straight on the surface, then no rail pair (NO_RAIL_PAIR, "no
   curved opposite sides bend the same way (mirrored or unlike)"); a
   candidate that passes all three and only waits for the option is
-  suppressed as option off (plan Slice AC). An instance that would be accepted on a
-  patch with a STRAIGHT_LADDER constraint is suppressed as laid from its
-  bevel ladder. A strip by mark without that constraint (both rails
-  straight on its surface, plan Slice AI) is graded like any other patch.
-  Suppressed instances stay inspectable.
+  suppressed as option off (plan Slice AC). Suppressed instances stay inspectable.
 
-Constraint STRAIGHT_STRIP (self-contained, DD-26):
-  patch id, the four PatchChain ids in loop order, and the target length of
-  each opposite pair: the mean of the two 3D lengths. Since plan Slice AJ
-  also rail_pair (0: loop positions 0 and 2, 1: positions 1 and 3) and
-  free_end_patch_chain_ids, the end uses that are not one surface line.
+Declared form (slice CUT-F, DD-26):
+  patch id and the uses of its two rails in the walk of the loop. It says
+  that the rails are straight and parallel, and nothing else.
 ```
 
 The rule reads structure only: no world axis, no H/V, no patch types.
@@ -80,37 +76,31 @@ The rule reads structure only: no world axis, no H/V, no patch types.
 
 ## Consumer (Layer 5)
 
-Layer 5 reads constraints only; it does not recognise strips.
+Layer 5 reads the forms and the sheet only; it does not recognise strips.
 
 ```text
-A STRAIGHT_STRIP constraint is applied when its patch is an island by itself.
-The island then takes the strip layout (IslandSkeleton.frame == "STRIP"):
-  - the uses at loop positions 0 and 2 lie on one axis, 1 and 3 on the other;
-    the rail pair is AXIS_A (a constraint without one: the pair with the
-    longer target length);
-  - the runs of a use follow the loop, so going round the loop the sides run
-    +A, +B, -A, -B and the rectangle closes without a mirror;
-  - each run's length in the equations is its 3D length scaled by target
-    length / use length, so opposite sides come out equal;
-  - the existing axis solve places the nodes; every run end is pinned,
-    except the inner run ends of a free end (plan Slice AJ): a free end
-    keeps only its two end points (the rail ends, tied across); its inner
-    vertices get no coordinate, no pin and no stations
-    (IslandSkeleton.fill_run_ids) and are left to the fill. An end that
-    is one surface line is laid straight.
-A constraint whose patch shares its island is not applied, and the island
-gets a diagnostic naming the patch.
-Island assembly (plan Slice AB) does not stitch a constrained patch when
-every seam its stitch gate accepts is a straight hinge (every use of the
-Chain carries at most one run): straightening only rescales such a side,
-so the patch leaves its island and the constraint applies. A constrained
-patch with a bent seam among them stays stitched and is not applied.
-A seam that the user filter joins (plan Slice AH, G0 DD-55) is stitched
-whatever this rule says; a constrained patch with such a seam shares its
-quilt and the constraint is not applied (with the diagnostic above).
+The sheet (FeatureSnapshot.sheet, read through form.sheet_relations) is the
+Layer 3 snapshot with each rail one surface line, the corners inside a rail
+straight, the corner at the end of a rail turned by half of the turn beside
+it, and the two rails parallel. Layer 3 itself never changes, and the plan of
+quilts reads Layer 3.
+The solver (skeleton.py) lays an island with a form from the sheet like any
+frame-free island. The runs of the patch measure nothing; the form asks, in
+the freedom the measured lengths leave (_asked_lengths):
+  - each rail its length, shared by its steps in proportion;
+  - each square end its width; an end that is not square the vector between
+    its two measured corners.
+An island whose every patch has a form has frame == "STRIP".
+A strip leaves an end seam (islands._leaving_ends) when nothing ties the
+neighbour behind it to the rails, or when the two ends measure two widths;
+its rails are never left.
+Every form has an outcome (SolveResult.form_outcomes): APPLIED, REFUSED
+(NOT_TIED_TO_THE_LATTICE, CONTRADICTS_MEASURED_LENGTHS, RAIL_COLLAPSES; the
+patch then keeps its measured shape) or REPLACED (RELIEF_STATIONS,
+PROFILE_GRID). The operator names every form that was not applied.
 ```
 
-## Results (2026-11)
+## Results (2026-11, before slice CUT-F)
 
 CFTUV parity on the reference scene, Straighten Strips on for Arc and
 collumn as in the reference:
@@ -142,14 +132,6 @@ option on (the default) their ladders lay them, unchanged.
 ## Known limits
 
 ```text
-- A strip stitched along a bent side is not straightened (L-shaped faces
-  in the walls of the buildings). A strip stitched across straight sides
-  only leaves its island (plan Slice AB: the column's flat back face; since
-  plan Slice AJ that face is no strip, its profiles are mirrored).
-- Pins sit at run ends only: a long side made of one multi-segment run keeps
-  its inner vertices unpinned, and Blender's unwrap bows that side.
-  (Since plan Slice Z stations pin the inner vertices of an axis run;
-  since plan Slice AJ a free end's inner vertices are left to the fill.)
 - Limits of the rail pair (plan Slice AJ): a wrong reading of the bend is
   possible only where the bow of a side is below its noise. An inflected
   (S-shaped) side is read by its net bow; an exactly symmetric S has none
@@ -161,9 +143,8 @@ option on (the default) their ladders lay them, unchanged.
   corners is not done. Only patches with one loop of exactly four uses
   are candidates: the noisy top u_rounded_wall_noise_top f0 (five uses,
   because of a 6 cm chamfer; 30 triangles inside) and f111 are not. The
-  rails of a strip with free ends lie at equal UV length (the mean of the
-  two 3D lengths) and at a distance equal to the mean end length; with
-  free ends only the rails are pinned, so the column's interior rings come
+  rails of a strip with free ends differ in length by the lean of its ends;
+  only the rails are pinned, so the column's interior rings come
   out nearly straight, not exactly.
 - No FeatureRule protocol or registry yet: one rule, plain functions.
 ```
@@ -177,39 +158,15 @@ patch; curved or noisy shapes included.
 ```text
 BEVEL_STRIP / BEVEL_JUNCTION, one BevelInstance per bevel patch
 (FeatureSnapshot.bevels), built by Pass 2 always. Layer 5 does not read
-the records. A strip confirmed by the mark, with an open chosen reading
-and no shared use, emits a STRAIGHT_LADDER constraint (plan Slice AF,
-option straighten_bevel_strips, on by default): u per profile line (the
-mean of the rails' arc lengths), the two rail vertices of each line, the
-width (mean profile length). Exception (plan Slice AI): a strip whose two
-rails are each one use whose PatchChainShapeRelation on the strip's own
-side is exactly one SURFACE_LINE already unfolds with straight rails
-(a planar mitred strip, a piece of a cylinder). It emits no constraint;
-FEATURE_BEVEL_STRIP_NOT_LAID at INFO gives the reason "both rails are
-straight on its surface: it unfolds straight as it is" (the other reasons
-stay WARNING). The gate does not establish that the strip develops: a
-conical bevel also develops, as a curved band, and it is straightened.
-The test is the rail shape, not planarity. A strip with one
-straight rail and one that is not still emits. Without the constraint the
-strip is an ordinary patch for Layer 5.
-Layer 5 pins every boundary vertex of the
-patch where the constraint says (frame LADDER) when the patch is an island
-by itself, which it is when no seam of it is joined by the user filter.
-When the filter joins one of its seams (plan Slice AH, G0 DD-55) the patch
-lies in its quilt and the quilt lays its runs. A quilt without a rigid
-frame then keeps the strip's two rails together (plan Slice AI,
-layer_5_runtime/quilt_ladders.py, G0 DD-54): when exactly one rail is
-stitched and the quilt lays that rail on an axis, the free rail gives no
-length equations and each of its vertices takes the along-rail coordinate
-of its profile-line partner on the stitched rail. The ladder gives the
-quilt no axis, but its mark makes the stitched rail one line (plan Slice
-AL, G0 DD-47). Where that line was several lines its lengths hold unless
-they contradict; then the shorter of contradicting marked lines yields its
-length, and the nodes of a line that yielded are stations by 3D length
-(plan Slice AM). A quilt with a rigid frame reads nothing (its patches in
-the frame are planar and unfold exactly); a strip outside the frame is
-not laid and says so. A strip that meets the conditions in a quilt that
-pins none of its vertices is not counted as kept together and says so.
+the records. With the option straighten_strips an accepted strip by role (a
+bevel bound by the bevel tool) or by mark, with an open chosen reading,
+declares the form above. Exception (plan Slice AI): a strip whose two rails
+are each one use that is exactly one SURFACE_LINE on the strip's own side
+already unfolds with straight rails (a planar mitred strip, a piece of a
+cylinder) and declares none. The test is the rail shape, not planarity.
+A record by structure alone is a candidate and never declares a form.
+Without the option no bevel strip is straightened (slice CUT-F; before it a
+strip by mark was laid from its ladder with any option).
 
 Rule A, by the Layer 0 Face Strength mark (authoritative where any face of
 the patch is marked): all MEDIUM -> strip, all WEAK -> junction; MEDIUM and
@@ -242,63 +199,10 @@ A: a strip that ends on an unbevelled face gets no direction. A plain quad
 ladder is not a kind. The debugger draws rule B records on their own
 layers ("by structure").
 
-Known limits of the ladder layout (plan Slice AF): one width and parallel
-rails, so a strip of varying width is not isometric; interior vertices of
-a multi-segment strip are left to Blender; a closed ring, a strip without
-a reading (triangulated, or ending on an unbevelled face) and a strip
-with a shared use get no constraint. A fully triangulated bevel gets no
-layout at all: its strips are no longer STRIP either, stay stitched into
-the main island and leave it without a rigid frame (h_rect_s2_tri with
-strips on: 72 pins on Slice AE, 36 now, equal to strips off).
-
-Known limits of the quilt reading (plan Slice AI): a strip is read only
-when its quilt already lays its stitched rail on an axis (since plan Slice
-AK in at least one piece: the stitched rail is cut where its axis changes,
-and a line on no piece is not tied); otherwise, and when both or no rails
-are stitched, the quilt's own layout lays its runs.
-A free-rail edge copies its partner edge on the stitched rail, so it is
-as short as that partner. A strip that unfolds straight and no longer
-gets a ladder can lie unpinned in a larger island (d_cyl_s2 strip f154:
-width ratio 3.33 after Blender's fill). With straighten_strips on, such a
-strip could get a STRAIGHT_STRIP if its longer pair were its curved ends;
-no capture has one.
-The gate reads Layer 3's SURFACE_LINE. In Slice AI that was decided per
-vertex only (a turn under 0.1 rad at each vertex), so a finely tessellated
-curved rail could read as one surface line. Since plan Slice AJ a surface
-line is also straight in total (at most 15 degrees of accumulated turn,
-G0 DD-48): a rail that turns more is a curve however fine its
-tessellation, one that turns less in total still reads as a line. No gate
-verdict changed: on the present captures every strip let through turns at
-most 0.1 degree in total and every strip kept turns 18 to 167 degrees.
-After Blender's fill the user's bottom quilt (+Z) has 10 overlapping
-triangle pairs and 2 self-intersecting faces (f36 face 98, f111 face 123),
-none before the slice: the stitched rail of f36 turns a corner around
-f111 over a 1.4 mm OBLIQUE bridge run, and its unpinned vertex there
-lands on the wrong side of its neighbour. Laying that corner is left to
-the band slice. (2026-11-15: the slice after Slice AI became Slice AJ,
-which changed the strip rule and the surface line; it did not take this
-corner.) Resolved by plan Slice AK (2026-11-15): the cause was not the
-vertex. The two sides of the stitched Chain f36/f111 were two island
-lines, so no run of f111 took an axis and the bridged right corner on
-f111's side was never laid, and the ladder was read along one axis only.
-With the sides joined, the ladder read in pieces and the frame-free drift
-per metre of the island, that quilt has 0 overlapping triangle pairs and
-0 self-intersecting faces after the fill, f36's shear is 0.01 / 0.13
-degrees (mean / max) and f73 is kept together too. The cost: the band f111
-is laid straight and the curved middle of its inner side stays OBLIQUE;
-4 of f73's 12 profile lines are on no piece; f36's 40.8 mm mitre edge is
-laid at 106.6 mm. (Corrected 2026-11-15, measured in the study of plan
-Slice AL: the pins force that middle to 3.522 m for 2.889 m in 3D and the
-fill lays it as a zigzag of up to 0.036 m across, not a bulge; f73 has 12
-profile lines, not 10; f73's largest corner angle error, about 24 degrees,
-sits on its end faces f75 and f91, whose 3D corners are 66 and 114
-degrees, not where its pieces meet that middle.) Plan Slice AL makes f73's
-stitched rail one line: that middle is laid straight, every profile line
-of f73 is tied, and the 24 degrees on its end faces stay.
-Without the filter a strip without a ladder joins by structure, as before
-Slice AF; such a quilt has no rigid frame and its frame-free layout is not
-checked for overlap, so overlaps after the fill rise on several bevel
-cases (the plan's Slice AI entry has the numbers).
+Known limits of a straightened bevel: parallel rails, so a strip of varying
+width is not isometric; interior vertices of a multi-segment strip are left
+to the fill; a closed ring and a strip without a reading (triangulated, or
+ending on an unbevelled face) declare no form.
 
 User filters: the first one is built (plan Slice AH, G0 DD-55, pass 3,
 `scaffold_core/user_filters/`). With the user's world vertical a bevel

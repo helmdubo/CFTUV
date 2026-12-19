@@ -17,6 +17,8 @@ from __future__ import annotations
 
 from collections import defaultdict
 from math import fsum, pi
+from types import MappingProxyType
+from typing import Mapping
 
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
 from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot
@@ -34,8 +36,12 @@ from scaffold_core.layer_3_relations.model import (
 def build_run_corner_relations(
     geometry: GeometryFactSnapshot,
     runs: tuple[PatchChainDirectionalEvidence, ...],
+    declared: Mapping[tuple[str, str], float] = MappingProxyType({}),
 ) -> tuple[tuple[RunCornerRelation, ...], tuple[Diagnostic, ...]]:
-    """The corners of every loop, in source order: runs come so, in the walk of each use."""
+    """The corners of every loop, in source order: runs come so, in the walk of each use.
+
+    declared: the angle a declared form (Layer 4) gives a pair (arriving, leaving) in place of the measured one.
+    """
     loops = defaultdict(list)
     for run in sorted(runs, key=lambda e: e.position_in_loop):
         loops[run.patch_id, run.loop_id].append(run)
@@ -59,17 +65,18 @@ def build_run_corner_relations(
                     leaving, vertex, leaving.segment_indices[0 if leaving.orientation_sign > 0 else -1]):
                 unmeasured.append(f"{arriving.id}:{leaving.id}")
                 continue
+            angle = declared.get((arriving.id, leaving.id), fan.interior_angle_sum)
             records.append(RunCornerRelation(
                 id=f"run_corner:{vertex}:{arriving.id}:{leaving.id}",
-                kind=angle_kind(fan.interior_angle_sum),
+                kind=angle_kind(angle),
                 patch_id=fan.patch_id,
                 first_directional_evidence_id=arriving.id,
                 first_endpoint_role=PatchChainEndpointRole.END,
                 second_directional_evidence_id=leaving.id,
                 second_endpoint_role=PatchChainEndpointRole.START,
-                interior_angle_sum=fan.interior_angle_sum,
+                interior_angle_sum=angle,
                 angle_error_radians=fan.angle_error_radians,
-                uncertain=angle_uncertain(corner_residual(fan.interior_angle_sum), fan.angle_error_radians),
+                uncertain=angle_uncertain(corner_residual(angle), fan.angle_error_radians),
             ))
     return tuple(records), () if not unmeasured else (Diagnostic(
         "RUN_CORNER_UNMEASURED", DiagnosticSeverity.WARNING,

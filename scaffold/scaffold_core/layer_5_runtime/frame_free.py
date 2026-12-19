@@ -11,26 +11,8 @@ Rules:
   turns, and a line the corners never reach is reported. The strongest
   connected support seeds both; a joined line counts its stitched Chain once and keeps the id
   and orientation of its longest part.
-- The stitched rail of a marked ladder strip in the quilt (the uses
-  quilt_ladders.stitched_rail_uses names) is one island line between the
-  right corners, plain or bridged, that Layer 3 records between runs of the
-  rail's Chain on any use of it, and never across a use's own ends (plan
-  Slice AL). The runs of the rail's Chain on a line that join made from
-  several lines keep their length equations unless letting them go
-  removes the contradiction or leaves fewer contradictory equations among
-  the other runs (plan Slice AM; skeleton.py tries such lines alone
-  shortest first by 3D rail length, ties together, then the shortest k of
-  them together for k = 2 .. n); a line that yields
-  gives no length equation, and its run-end nodes are stations, by 3D
-  length, between its nodes the solve lays. The joins are made
-  together or not at all: skeleton.py keeps the lines as they were when
-  the bipartition of the joined lines meets a conflict (whether or not
-  the lines without the joins have one too), and the seed of
-  the bipartition and orientation is chosen by the lengths before the
-  joins.
 - Reads Layer 3 RunCornerRelation / RunBridgedCornerRelation records, run
-  fields, the island's lines, rail signs and stitched Chains, and the rail
-  uses named by quilt_ladders.py only; no 3D direction, world axis or H/V.
+  fields, the island's lines, rail signs and stitched Chains only; no 3D direction, world axis or H/V.
   Never orders a line or flips one run (G0 DD-47): run order along a use is
   its Layer 3 segment order.
 """
@@ -38,7 +20,6 @@ Rules:
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass
 from math import cos, pi, sin
 
 from scaffold_core.layer_2_geometry.measures import dot, normalize
@@ -47,11 +28,6 @@ from scaffold_core.layer_3_relations.model import PatchChainEndpointRole, RunCor
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE
 
 _LAYOUT_AXIS_UNIT = {"AXIS_A": (1.0, 0.0), "AXIS_B": (0.0, 1.0)}
-MARKED_RAIL_PREFIX = "ladder strip in a quilt, stitched rail made one line"
-MARKED_RAILS_KEPT_PREFIX = (
-    "ladder strips in a quilt, stitched rails not made one line: with the rails joined the quilt's right corners"
-    " hold a line on both axes, the lines are kept as they were"
-)
 
 
 def join_stitched_lines(runs, line_of, signs, stitched_chain_ids, diagnostics):
@@ -159,303 +135,6 @@ def _join_lines(pairs, line_of, signs, part_length, what, diagnostics):
     return joined_line_of, joined_signs, length_by_line
 
 
-@dataclass(frozen=True)
-class MarkedRail:
-    """A stretch of a marked ladder strip's stitched rail laid as one island line (plan Slice AL).
-
-    run_ids: the signed runs of one stitched use of the rail, in the use's
-    order from its start, between two right corners on the rail's Chain or
-    the use's own ends (a closed use is never joined across its own ends).
-    name: the patch and the stretch's first and last source vertex.
-    line_count: how many island lines the join made one; 1 when the
-    stretch already was one line.
-    """
-
-    patch_id: str
-    chain_id: str
-    line_id: str
-    run_ids: tuple[str, ...]
-    line_count: int
-    name: str
-
-
-def join_marked_rails(runs, line_of, signs, length_by_line, rail_uses_by_patch, use_end_sources,
-                      run_corner_relations, bridged_corners, diagnostics):
-    """The stitched rail of a marked ladder strip is one island line between right corners on its Chain.
-
-    rail_uses_by_patch names, per strip, the stitched uses of its stitched
-    rail (quilt_ladders.stitched_rail_uses): the mark (Layer 4
-    STRAIGHT_LADDER) says that rail is straight, where Layer 3 may have cut
-    it into several lines because its arc is coarse. use_end_sources gives
-    each use's two end source vertices (Layer 1 PatchChain start and end
-    vertex). The signed runs of each use follow the Layer 3 walk, reversed
-    for a negative use to recover Chain order, rotated so the run that
-    starts at one of the use's ends comes first (a closed use cut by a
-    SEAM_SELF opens where its cut is, G0 DD-47). A run is joined to the next
-    when the next starts where it ends walking the Chain forward
-    (orientation signs), that vertex is not one of the use's ends, and no
-    right corner Layer 3 records between runs of the rail's Chain, on any
-    use of it in the island, lies there: a RIGHT RunCornerRelation, or a
-    RunBridgedCornerRelation (its bridge's two ends). Parity and the kept id
-    are those of join_stitched_lines (_join_lines, with length_by_line, the
-    lengths join_stitched_lines returns; None: the sums of the runs); runs
-    without a sign take no part. A joined line keeps the id of its longest
-    part. Returns the joined line map, the signs relative to it and one
-    MarkedRail per stretch; the inputs are not changed.
-    """
-
-    if length_by_line is None:
-        length_by_line = line_lengths(runs, line_of)
-    run_by_id = {e.id: e for e in runs}
-    runs_by_use: dict[str, list] = {}
-    for e in runs:
-        if e.id in signs and e.id in line_of:
-            runs_by_use.setdefault(str(e.patch_chain_id), []).append(e)
-    pairs: list = []
-    stretches: list[tuple[str, list]] = []
-    for patch_id in sorted(rail_uses_by_patch):
-        for use in rail_uses_by_patch[patch_id]:
-            members = runs_by_use.get(use, ())
-            if not members:
-                continue
-            if members[0].orientation_sign == -1:
-                members = members[::-1]
-            ends = use_end_sources[use]
-            first_index = next((i for i, e in enumerate(members) if _forward_start(e) in ends), 0)
-            members = members[first_index:] + members[:first_index]
-            cut = _corner_vertices(str(members[0].parent_chain_id), run_by_id, run_corner_relations, bridged_corners)
-            stretch = [members[0]]
-            for first, second in zip(members, members[1:]):
-                vertex = _forward_end(first)
-                # The end check guards a use none of whose runs starts at a use end (its first run unsigned and
-                # so left out, or its Chain passing its own end vertex mid-way): the rotation then cannot help.
-                if vertex == _forward_start(second) and vertex not in cut and vertex not in ends:
-                    pairs.append((first, second))
-                    stretch.append(second)
-                else:
-                    stretches.append((patch_id, stretch))
-                    stretch = [second]
-            stretches.append((patch_id, stretch))
-    joined = _join_lines(pairs, line_of, signs, length_by_line, "ladder rail runs", diagnostics)
-    joined_line_of, joined_signs = (line_of, signs) if joined is None else joined[:2]
-    parts: dict[str, set[str]] = {}
-    for run_id, line_id in line_of.items():
-        parts.setdefault(joined_line_of[run_id], set()).add(line_id)
-    rails = tuple(
-        MarkedRail(
-            patch_id, str(stretch[0].parent_chain_id), joined_line_of[stretch[0].id], tuple(e.id for e in stretch),
-            len(parts[joined_line_of[stretch[0].id]]),
-            f"{patch_id} ({_forward_start(stretch[0])}..{_forward_end(stretch[-1])})",
-        )
-        for patch_id, stretch in stretches
-    )
-    return joined_line_of, joined_signs, rails
-
-
-def _forward_start(e) -> str:
-    """The run's end vertex first along its Chain's segment order (a run follows its use, G0 DD-51)."""
-
-    return str(e.start_source_vertex_id if e.orientation_sign != -1 else e.end_source_vertex_id)
-
-
-def _forward_end(e) -> str:
-    return str(e.end_source_vertex_id if e.orientation_sign != -1 else e.start_source_vertex_id)
-
-
-def _corner_vertices(chain_id, run_by_id, run_corner_relations, bridged_corners) -> set[str]:
-    """Source vertices of a Chain where a right corner turns it: a RIGHT or a bridged corner of its runs."""
-
-    def on_chain(run_id):
-        return run_id in run_by_id and str(run_by_id[run_id].parent_chain_id) == chain_id
-
-    def ends(run_id):
-        e = run_by_id[run_id]
-        return {str(e.start_source_vertex_id), str(e.end_source_vertex_id)}
-
-    cut: set[str] = set()
-    for corner in run_corner_relations:
-        first, second = corner.first_directional_evidence_id, corner.second_directional_evidence_id
-        if corner.kind is RunCornerKind.RIGHT and on_chain(first) and on_chain(second):
-            cut |= ends(first) & ends(second)
-    for corner in bridged_corners:
-        path = corner.bridge_path or (corner.bridge_directional_evidence_id,)
-        a, b = corner.arriving_directional_evidence_id, corner.leaving_directional_evidence_id
-        if all(on_chain(run_id) for run_id in (a, *path, b)):
-            cut |= (ends(a) & ends(path[0])) | (ends(path[-1]) & ends(b))
-    return cut
-
-
-MARKED_LINE_TIE = 1e-9  # relative: marked lines this close in 3D rail length yield together
-
-
-@dataclass(frozen=True)
-class MarkedLine:
-    """The rail's Chain on a line the mark made from several lines (plan Slices AL, AM).
-
-    chain_id, line_id: the rail's Chain and the joined island line.
-    run_ids: every run of that Chain on that line, on every use of the
-    Chain in the island (both sides of the stitched rail), in id order:
-    the soft runs. They give length equations until the line yields.
-    length: the 3D rail length of the line: for each use that holds a
-    MarkedRail stretch of this Chain and line (a stitched use of the
-    strip's rail), the summed 3D length of the runs of those stretches;
-    the largest such sum. It is read from the strip's own rail use, never
-    from the other side of the Chain, so it depends neither on ids nor on
-    which use is read first.
-    """
-
-    chain_id: str
-    line_id: str
-    run_ids: tuple[str, ...]
-    length: float
-
-
-@dataclass(frozen=True)
-class MarkedYield:
-    """The effect of the yield a marked line was part of, at that step (plan Slice AM; skeleton._solve_axis_yielding).
-
-    fewer: how many fewer contradictory equations the other runs (not the
-    yielding lines' own soft runs) have without the yielding lines' length
-    equations; left: how many remain at that step (0: none); others: how
-    many other lines the mark made yielded together with this one. Taken
-    when the line yields and never refreshed by a later yield on the axis.
-    """
-
-    fewer: int
-    left: int
-    others: int
-
-
-def marked_lines(rails, runs, line_of) -> tuple[MarkedLine, ...]:
-    """The lines the mark made from several lines, per rail Chain, with their soft runs and 3D rail length.
-
-    Every use of the rail's Chain in the island counts for the soft runs
-    (the two sides of the stitched rail); other runs that share the joined
-    line are not soft: the mark says nothing about them.
-    """
-
-    run_by_id = {e.id: e for e in runs}
-    length_by_use: dict[tuple[str, str, str], float] = {}
-    for rail in rails:
-        if rail.line_count < 2:
-            continue
-        for run_id in rail.run_ids:
-            e = run_by_id[run_id]
-            use = (rail.chain_id, rail.line_id, str(e.patch_chain_id))
-            length_by_use[use] = length_by_use.get(use, 0.0) + e.length
-    length_by_key: dict[tuple[str, str], float] = {}
-    for (chain_id, line_id, _use), length in length_by_use.items():
-        length_by_key[(chain_id, line_id)] = max(length_by_key.get((chain_id, line_id), 0.0), length)
-    soft: dict[tuple[str, str], list[str]] = {}
-    for e in runs:
-        key = (str(e.parent_chain_id), line_of.get(e.id))
-        if key in length_by_key:
-            soft.setdefault(key, []).append(e.id)
-    return tuple(
-        MarkedLine(chain_id, line_id, tuple(sorted(soft.get((chain_id, line_id), ()))), length_by_key[(chain_id, line_id)])
-        for chain_id, line_id in sorted(length_by_key)
-    )
-
-
-def marked_line_groups(lines) -> list[tuple[MarkedLine, ...]]:
-    """The marked lines in the order they are tried as yielding (plan Slice AM): shortest first.
-
-    Lines are sorted by their 3D rail length; a line whose length ties with
-    the first line of the current group (relative MARKED_LINE_TIE) joins
-    that group, so tied lines are tried, and yield, together: ids never
-    choose. Within a group the order is that of the lines given.
-    """
-
-    groups: list[list[MarkedLine]] = []
-    for line in sorted(lines, key=lambda item: item.length):
-        if groups and line.length - groups[-1][0].length <= MARKED_LINE_TIE * max(line.length, groups[-1][0].length):
-            groups[-1].append(line)
-        else:
-            groups.append([line])
-    return [tuple(group) for group in groups]
-
-
-def station_marked_rails(rails, yielded, runs, roles, signs, node_by_run_end, coordinates, diagnostics):
-    """One diagnostic per rail the mark made one line; stations for those that yielded (plan Slices AL, AM).
-
-    Only rails with line_count > 1 are read. yielded maps the (chain_id,
-    line_id) of each line that yielded its length to the MarkedYield of
-    that yield (skeleton._solve_axis_yielding). A rail whose line kept its length takes no
-    stations: its runs gave their length equations. A rail whose line
-    yielded gave none; coordinates maps AXIS_A / AXIS_B to the solved
-    coordinate per node, and the rail's along axis is its line's role.
-    Walking its runs in the order of the stretch, a node without an along
-    coordinate between two nodes that have one takes the value between
-    them in proportion to the 3D length along the rail (the runs' lengths).
-    A node with such a node on one side only keeps no coordinate (no
-    extrapolation). Its across coordinate is its line's, as on any line.
-    Each diagnostic names the stretch by its patch and its first and last
-    source vertex, with its line count and 3D length, and says that it
-    keeps its length, or that its line has no signed run on an axis (no
-    length equation at all), or that it yielded, with the effect of the
-    yield at its step (the other runs of its axis have no contradictory
-    equation, or how many fewer and how many left at that step; a later
-    yield on the axis does not refresh it) and how many other lines
-    the mark made yielded with it, and where it is laid: the length its ends
-    are laid at and its difference to the 3D length, its ends not both
-    laid, or no stations because fewer than two of its nodes are laid.
-    Returns new coordinate maps; the inputs are not changed.
-    """
-
-    run_by_id = {e.id: e for e in runs}
-    result = {axis: dict(values) for axis, values in coordinates.items()}
-    for rail in rails:
-        if rail.line_count < 2:
-            continue
-        stretch = [run_by_id[run_id] for run_id in rail.run_ids]
-        length = sum(e.length for e in stretch)
-        head = f"{MARKED_RAIL_PREFIX} from {rail.line_count} lines, {length:.4f} m in 3D"
-        note = yielded.get((rail.chain_id, rail.line_id))
-        if note is None:
-            if any(e.id in signs and roles.get(e.id) in ("AXIS_A", "AXIS_B") for e in stretch):
-                diagnostics.append(f"{head}, keeps its length: {rail.name}")
-            else:
-                diagnostics.append(f"{head}, gives no length equation, its line has no signed run on an axis: {rail.name}")
-            continue
-        if note.others:
-            plural = "line" if note.others == 1 else "lines"
-            head = f"{head}, yields its length together with {note.others} other {plural} the mark made: without their"
-        else:
-            head = f"{head}, yields its length: without its"
-        if note.left:
-            effect = f"{note.fewer} fewer contradictory equations ({note.left} left at that step)"
-        else:
-            effect = "no contradictory equation"
-        head = f"{head} length equations the other runs of its axis have {effect}"
-        axis = roles.get(stretch[0].id)
-        along = result.get(axis)
-        nodes = [_node_at(stretch[0], _forward_start(stretch[0]), node_by_run_end)]
-        nodes.extend(_node_at(e, _forward_end(e), node_by_run_end) for e in stretch)
-        walked = [0.0]
-        for e in stretch:
-            walked.append(walked[-1] + e.length)
-        fixed = [] if along is None else [index for index, node in enumerate(nodes) if node in along]
-        if len(fixed) < 2:
-            diagnostics.append(f"{head}, no stations: fewer than two of its nodes are laid: {rail.name}")
-            continue
-        for low, high in zip(fixed, fixed[1:]):
-            span = walked[high] - walked[low]
-            for index in range(low + 1, high):
-                t = (walked[index] - walked[low]) / span if span > 0.0 else 0.0
-                along[nodes[index]] = along[nodes[low]] + t * (along[nodes[high]] - along[nodes[low]])
-        if fixed[0] == 0 and fixed[-1] == len(nodes) - 1:
-            laid = abs(along[nodes[-1]] - along[nodes[0]])
-            diagnostics.append(f"{head}, laid at {laid:.4f} m ({laid - length:+.4f} m): {rail.name}")
-        else:
-            diagnostics.append(f"{head}, its ends not both laid: {rail.name}")
-    return result
-
-
-def _node_at(e, source_vertex, node_by_run_end) -> str:
-    role = "START" if str(e.start_source_vertex_id) == source_vertex else "END"
-    return node_by_run_end[(e.id, role)]
-
-
 def line_lengths(runs, line_of, stitched_chain_ids=()) -> dict[str, float]:
     """The length of each island line: the sum of its runs' lengths, the two sides of a stitched Chain once.
 
@@ -514,7 +193,7 @@ def veto_right_corners(runs, corners, bridged, chords, drift, flat, diagnostics)
 
 
 def bipartition_families(runs, family_of, run_corner_relations, diagnostics, bridged_corners=(), length_by_line=None,
-                         *, anchor=None, chords=(), drift=0., direction_by_run=None, flat=(), patch_facts=None):
+                         *, chords=(), drift=0., direction_by_run=None, flat=(), patch_facts=None, peers=None):
     """Translate the committed line partition into local solver labels.
 
     The chord veto (veto_right_corners) runs first and names what it leaves out.
@@ -524,8 +203,8 @@ def bipartition_families(runs, family_of, run_corner_relations, diagnostics, bri
     run_corner_relations, bridged_corners = veto_right_corners(
         members, run_corner_relations, bridged_corners, chords, drift, flat, diagnostics)
     groups = partition_lines(
-        runs, family_of, lengths, run_corner_relations, bridged_corners, anchor=anchor,
-        chords=chords, drift=drift, direction_by_run=direction_by_run, flat=flat, patch_facts=patch_facts,
+        runs, family_of, lengths, run_corner_relations, bridged_corners,
+        chords=chords, drift=drift, direction_by_run=direction_by_run, flat=flat, patch_facts=patch_facts, peers=peers,
     )
     roles = {0: "AXIS_A", 1: "AXIS_B", None: "OBLIQUE"}
     for line, group in groups.items():
@@ -535,7 +214,7 @@ def bipartition_families(runs, family_of, run_corner_relations, diagnostics, bri
 
 
 def orient_lines_by_corners(
-    signed_axes, line_of, signs, run_corner_relations, diagnostics, bridged_corners, length_by_line
+    signed_axes, line_of, signs, run_corner_relations, diagnostics, bridged_corners, length_by_line, opposed=()
 ):
     """One sign factor per island line from the handedness of right corners.
 
@@ -555,7 +234,8 @@ def orient_lines_by_corners(
     length equations) and the island gets one diagnostic per such line. A
     signed axis line that the corners do not tie to the longest line keeps
     its rail signs, with a diagnostic: its direction against the rest of the
-    island is unknown. No 3D directions are read.
+    island is unknown. opposed: a run of each rail of a declared form, parallel
+    and walked opposite ways. No 3D directions are read.
     """
 
     turns: list[tuple[int, str | None, str | None, float]] = []  # (index, arriving, leaving, angle)
@@ -586,6 +266,11 @@ def orient_lines_by_corners(
         relative = wanted * signs[arriving] * signs[leaving]
         links.setdefault(arriving_line, []).append((leaving_line, relative, index))
         links.setdefault(leaving_line, []).append((arriving_line, relative, index))
+    for index, (first, second) in enumerate(opposed, len(turns) + len(run_corner_relations)):
+        if signed_axes.get(first) and signed_axes[first] == signed_axes.get(second):
+            relative = -signs[first] * signs[second]
+            links.setdefault(line_of[first], []).append((line_of[second], relative, index))
+            links.setdefault(line_of[second], []).append((line_of[first], relative, index))
     factor_by_line: dict[str, float] = {}
     conflicts: set[str] = set()
     read: set[int] = set()

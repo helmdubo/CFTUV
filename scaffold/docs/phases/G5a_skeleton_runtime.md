@@ -3,8 +3,7 @@
 Phase start authorized by the user after artist validation of stage-1
 structure (rails/families/junctions/seam verdicts on real meshes).
 Layer 4 v0 exists since plan Slice Y: G5a reads it only through
-FeatureConstraint (DD-18, DD-26): STRAIGHT_STRIP and, since plan Slice AF,
-STRAIGHT_LADDER. The user-filter stage exists since plan Slice AH (G0
+DeclaredForm and its sheet (DD-18, DD-26, slice CUT-F). The user-filter stage exists since plan Slice AH (G0
 DD-55): G5a reads it only through SeamDirective.
 
 For new constraints and seam decisions, apply
@@ -76,9 +75,8 @@ islands.py   - island assembly: spanning tree of stitch decisions.
   kept. Tree order: rigid seams, then the other seams (more edges first),
   then the JOIN seams (longer 3D length, PatchAdjacency.shared_length to
   9 significant digits, first), then by place, then in source order (G0
-  DD-56; a name decides nothing). A STRAIGHT_LADDER patch with a JOIN seam lies in its
-  quilt and is not laid by its ladder as an island of its own; a quilt
-  without a rigid frame may keep its two rails together (quilt_ladders.py).
+  DD-56; a name decides nothing). A strip with a declared form leaves the end
+  seams its straight rails cannot carry (_leaving_ends, G0 DD-50).
   UV cut set (islands.uv_cut_chain_ids; SolveResult.uv_cut_chain_ids and
   uv_cut_source_edge_ids): every Chain with a source edge walked on two
   sides by the patch uses that no accepted decision stitched: seams
@@ -102,10 +100,9 @@ skeleton.py  - selection-wide solve:
   (the drift shared with the jog check, plan Slice U); without a frame,
   of the larger of its two axis spans, on both axes (plan Slice AK,
   skeleton._island_drift; before, the span along the solved axis), taken
-  once with every signed run (plan Slice AM); in a strip island, of each
-  axis' own span;
+  once with every signed run (plan Slice AM);
   signs: every equation takes its run's sign as given (lines, joins,
-  corner orientation, frame or strip layout); the solve compares no 3D
+  corner orientation or frame); the solve compares no 3D
   directions (plan Slice AM; before, it turned an equation between the
   same two cross components by the dot product of run directions);
   spread safety: contradictory components -> UNCONSTRAINED, excluded,
@@ -116,20 +113,12 @@ skeleton.py  - selection-wide solve:
   stays unsigned, with a diagnostic. A framed island checks its lines
   against the frame. In every island the lines of
   the two sides of a stitched Chain are then joined (plan Slice AK,
-  frame_free.join_stitched_lines), and the stitched rail of a marked
-  ladder strip the quilt could read is made one line (plan Slice AL,
-  skeleton._join_marked_rails: all the joins of an island or none); the
-  runs of the rail's Chain on a line the mark made from several lines keep
-  their length equations unless they contradict
-  (skeleton._solve_axis_yielding, plan Slice AM: while an axis has
-  contradictory equations such lines are tried alone shortest first by 3D
-  rail length, ties together, then the shortest k together (every group
-  alone before any two together); the first set whose yielding removes
-  the contradiction or leaves fewer contradictory equations among the
-  other runs gives no length equation, and the trial restarts; with n
-  groups at most 1 + n^2 solves per axis; IslandSkeleton.unmeasured_run_ids holds the runs of the lines
-  that yielded), and after the solve the nodes of a line that yielded are
-  stations (frame_free.station_marked_rails).
+  frame_free.join_stitched_lines).
+  Declared forms (slice CUT-F, G0 DD-50): an island with a form has no rigid
+  frame and reads the sheet instead of Layer 3. _asked_lengths gives what the
+  forms ask for; axis_solve solves it after the measured lengths, in the
+  freedom they leave. A form that cannot be laid is refused by name
+  (_unlaid_forms) and the island is solved again without it.
 
 frame_free.py - the consumer of right corners in islands without a rigid
   frame (plan Slices X, AA, AD; split out of skeleton.py in Slice AF):
@@ -148,113 +137,19 @@ frame_free.py - the consumer of right corners in islands without a rigid
   stitched Chain once, and so does a line that goes on across a
   seam. It reads Layer 3 run fields, line signs and the island's
   stitched Chains only; it walks nothing.
-  join_marked_rails (plan Slice AL, G0 DD-47), run after
-  join_stitched_lines and before the bipartition: for each stitched use
-  of the stitched rail that quilt_ladders.stitched_rail_uses names, the
-  signed runs are ordered by their first Chain segment and rotated to the
-  run that starts at one of the use's ends (Layer 1 PatchChain start and
-  end vertex); a run joins the next when the next starts where it ends,
-  that vertex is not a use end, and no RIGHT RunCornerRelation or end of
-  a RunBridgedCornerRelation bridge whose runs all lie on the rail's
-  Chain (any use of it in the island) sits there. Same union-find with
-  parity as join_stitched_lines (_join_lines). One MarkedRail per
-  stretch: patch, Chain, line, runs, line count (how many lines the join
-  made one), name "<patch> (<first source>..<last source>)". The free
-  rail is never named. skeleton._join_marked_rails makes the joins of an
-  island together: the bipartition of the joined lines is seeded with the
-  lengths before the joins (a joined line counts as its longest part);
-  if any line comes out OBLIQUE no join is made and one diagnostic
-  "ladder strips in a quilt, stitched rails not made one line: with the
-  rails joined the quilt's right corners hold a line on both axes, the
-  lines are kept as they were: <patches>" names the strips. marked_lines
-  (plan Slice AM): one MarkedLine per (rail Chain, joined line) the mark
-  made from several lines, with its soft runs (every run of that Chain on
-  that line, on every use of the Chain in the island) and its 3D rail
-  length (the summed run lengths of its stretches on the strip's own
-  stitched use; the largest such sum over uses), never read from the
-  other side of the Chain. marked_line_groups: those lines sorted by
-  length, a line within MARKED_LINE_TIE = 1e-9 (relative) of a group's
-  shortest line in that group, so ids never choose who yields.
-  MarkedYield(fewer, left, others): the effect of a yield at its step
-  (fewer: how many fewer contradictory equations the other runs have;
-  left: how many remain at that step); a later yield does not refresh it.
-  station_marked_rails, after the solve, only for a rail whose line
-  yielded: walking a stretch, a node without an along coordinate between
-  two laid nodes takes the value between them by 3D length; no
-  extrapolation. One diagnostic per stretch, H = "ladder strip in a
-  quilt, stitched rail made one line from N lines, L m in 3D": "H, keeps
-  its length: <name>"; "H, gives no length equation, its line has no
-  signed run on an axis: <name>"; or "H, yields its length: without its
-  length equations the other runs of its axis have <effect>" ("H, yields
-  its length together with K other line(s) the mark made: without their
-  length equations the other runs of its axis have <effect>"), effect "no
-  contradictory equation" or "F fewer contradictory equations (M left at
-  that step)", followed by ", laid at X m
-  (signed difference to L, m): <name>", ", its ends not both laid: <name>" or ", no stations:
-  fewer than two of its nodes are laid: <name>".
-
-quilt_ladders.py - a STRAIGHT_LADDER strip inside a quilt (plan Slice AI,
-  G0 DD-54), called by skeleton.py after line orientation and by pins.py
-  after the stations. Only a frame-free quilt reads it; the ladder chooses
-  no axis and no sign, but stitched_rail_uses names the stitched uses of
-  the stitched rail of each strip it could read (every run end on the
-  ladder, exactly one rail stitched), which frame_free.join_marked_rails
-  makes one line before the bipartition (plan Slice AL; its lengths hold
-  unless they contradict, plan Slice AM). In a quilt with a rigid frame a strip in the frame
-  is unfolded with it, and a strip outside the frame is not laid (a
-  diagnostic). A strip is read when exactly one rail is stitched
-  in the quilt and the quilt lays that rail in at least one piece (plan
-  Slice AK): a signed axis run of the stitched rail holds the profile
-  lines between its two ends; a line held on exactly one axis is in a
-  piece, a line held on both axes (a plain right corner) or on none is in
-  no piece; neighbouring lines share a piece only when one run holds
-  both. In a piece its axis is the rail axis, the other the across axis,
-  and no free-rail run within the piece may lie on that across axis. Then,
-  per piece, the free rail's runs within it on its rail axis lose their
-  signs (no length equation; a free-rail run spanning two pieces, a mitre,
-  keeps its sign and role); each free-rail vertex of a line in the piece
-  takes the rail-axis coordinate of its profile-line partner on the
-  stitched rail, and across lies on the line between the free-rail
-  vertices of the piece's first and last line, at u from the first line
-  over the piece's length; a vertex whose partner has no pin is unpinned
-  and counted; a run-end pin is never moved. Lines on no piece are not
-  tied; one diagnostic ("ladder strip in a quilt read in pieces, N
-  profile lines on no piece -> not tied") counts them. Width: one stitched
-  end wholly on the across axis of the piece that holds its line leads the
-  free end; with no end stitched both ends take the constraint's width,
-  each on its piece's across axis. After the solve a strip read whose
-  quilt pins none of its run ends (on both axes) loses its ties and its
-  pieces diagnostic. Outcome per strip, exactly one:
-  kept together (read in at least one piece), both rails stitched, its
-  quilt has a rigid frame (these three are quiet), no rail stitched, its
-  stitched rail is not laid on an axis (no piece at all), its free rail
-  has a run on the across axis (of the piece it lies in), a run end is
-  not on the ladder, it meets the conditions but its quilt pins none of
-  its vertices, its patch is outside the quilt's rigid frame, not laid
-  (diagnostics).
-  It reads the FeatureConstraint, the island's stitched Chains and the
-  Layer 1 use-to-Chain mapping only.
 
 axis_solve.py - the per-axis solve: components, equation groups, gauge,
   frame anchoring, residual tolerance and UNCONSTRAINED exclusion. Each
   own-axis run adds its sign times its length, the sign used as given
   (plan Slice AM: no 3D direction is compared; axis_span takes every
-  signed run). A run in unmeasured_run_ids (a line the mark made that
-  yielded, plan Slices AL, AM) adds no equation and keeps its role, so
-  its line still joins its nodes on the cross axis.
-  AxisSolve.contradiction_by_run names the run of each contradictory
-  equation with its largest residual, before the contradictory
-  components are dropped; skeleton._solve_axis_yielding reads it.
+  signed run). AxisFit.asked holds what the declared forms ask for: it is
+  solved second, with every group of measured lengths a rigid bar.
 
 pins.py      - output model: vertex -> (uv, pinned flag, island id);
   stations (plan Slice Z): an axis run pins its inner source vertices at
   their arc-length points between its two end pins;
-  ladder ties (plan Slice AI): after the stations, each free-rail vertex
-  of a strip kept together in its quilt is pinned by its profile-line
-  partner (quilt_ladders.tie_free_rails);
-  free strip ends (plan Slice AJ): the runs of a STRAIGHT_STRIP's free
-  ends (IslandSkeleton.fill_run_ids) get no stations, and their inner
-  nodes keep no coordinate: they are left to the fill.
+  runs left to the fill (IslandSkeleton.fill_run_ids) get no stations;
+  form_outcomes: what became of every declared form.
 uv_transfer.py - the ONLY bpy write boundary (G5 rule).
   write_pinned_uvs writes UVs+pins in the mesh's current mode without bpy
   operators. It does not call mode_set or unwrap; the artist runs
@@ -302,9 +197,7 @@ uv_transfer.py - the ONLY bpy write boundary (G5 rule).
    diagnostic when the island has no frame.
 8. stations (plan Slice Z): a station pin lies on the UV segment between
    its run's two end pins at its arc-length fraction and never replaces
-   a run-end pin. Exception (plan Slice AI): a free-rail vertex of a
-   ladder strip kept together in its quilt is placed by its profile-line
-   partner on the stitched rail, not by its own arc length.
+   a run-end pin.
 9. corner turn (plan Slice AA, G0 DD-51): at every Layer 3 RIGHT corner
    and every bridged right corner (plan Slice AD, G0 DD-52) whose two
    runs (arriving and leaving) have solved ends, the layout turns left at a convex
@@ -506,6 +399,9 @@ After Slice X (2026-11) a frame-free island takes its axes from right
 corners on the patch surface: the buildings baseline is identical (one
 frame-free island, unchanged); on the in-repo captures bipartition
 conflicts 11 -> 0 and pins 725 -> 753.
+
+Slices Y, AF, AI, AJ, AL and AM below describe the two constraints and the
+marked rails that slice CUT-F (2026-12-19) replaced with the declared form.
 
 After Slice Y (2026-11) an island that is one patch with a STRAIGHT_STRIP
 FeatureConstraint (Layer 4, user option `straighten_strips`) takes the

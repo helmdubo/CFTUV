@@ -19,9 +19,9 @@ def _corners(links):
                         second_directional_evidence_id=b) for a, b in links)
 
 
-def _turns(lengths, links, anchor=None):
+def _turns(lengths, links):
     runs = tuple(Record(id=k) for k in lengths)
-    return partition_lines(runs, {k: k for k in lengths}, lengths, _corners(links), anchor=anchor)
+    return partition_lines(runs, {k: k for k in lengths}, lengths, _corners(links))
 
 
 def test_removing_redirecting_and_restoring_one_turn_reconsiders_the_entire_branch():
@@ -33,8 +33,6 @@ def test_removing_redirecting_and_restoring_one_turn_reconsiders_the_entire_bran
     assert _turns(lengths, rest) == stable
     assert _turns(lengths, (*rest, "ac")) == dict(stable, c=1, d=0, e=1)
     assert _turns(lengths, ("cb", *reversed(rest))) == original
-    for edit in ((), ("bc",), ("ac",)):
-        assert _turns(lengths, (*rest, *edit), anchor="x") == {"x": 0, "y": 1}
 
 
 def test_a_conflicting_turn_stops_at_the_weaker_line_or_both_equal_lines():
@@ -60,11 +58,11 @@ def test_opposite_votes_on_parallel_lines_conflict_even_when_a_third_line_comes_
         assert partition(("pa", "pt", "pb")) == dict(p=0, t=1, a=1, b=1, c=1)
 
 
-def _flat(lengths, angles, ids="abc", drift=.005, anchor=None):
+def _flat(lengths, angles, ids="abc", drift=.005):
     line_of = dict(zip(ids, lengths))
     runs = tuple(Record(id=k, patch_id="p", length=lengths[line], direction=(cos(t), sin(t), 0.))
                  for (k, line), t in zip(line_of.items(), angles))
-    return partition_lines(runs, line_of, lengths, (), flat={"p"}, chords=set(line_of), drift=drift, anchor=anchor,
+    return partition_lines(runs, line_of, lengths, (), flat={"p"}, chords=set(line_of), drift=drift,
                            direction_by_run=dict.fromkeys(line_of, ("p", 0, 0)))
 
 
@@ -91,7 +89,6 @@ def test_equal_supports_must_agree_before_the_middle_can_join_both_ends():
             for order in permutations(angles):
                 rotated = [angles[k] + offset for k in order]
                 lengths = {k: sqrt((5*cos(t))**2 + (5*sin(t))**2) for k, t in zip(order, rotated)}
-                assert _flat(lengths, rotated, order, drift=.004, anchor="y") == expected
                 assert _flat(lengths, rotated, order, drift=.004) == ({order[0]: 0} if len(expected) == 1 else expected)
                 # Equal lines: the first given is the seed, and its neighbours turn against it.
                 assert _turns(lengths, ("xy", "yz")) == {k: int((k == "y") != (order[0] == "y")) for k in angles}
@@ -105,12 +102,13 @@ def test_folded_outline_needs_the_other_loop_to_connect_parallel_returns():
         runs = [Record(id=k, patch_id="p", loop_id="hole" if k == "z" else "outer",
                        length=lengths[k], direction=(1., 0., 0.)) for k in order]
         return partition_lines(runs, {k: k for k in order}, {k: lengths[k] for k in order}, _corners(links),
-                               anchor="x", chords=set("xyz"), direction_by_run=dict.fromkeys("xyz", ("p", 0, 0)),
+                               chords=set("xyz"), direction_by_run=dict.fromkeys("xyz", ("p", 0, 0)),
                                patch_facts=facts)
 
     for order in permutations(lengths):
         assert partition(order) == dict(x=0, y=0, z=0)
-        assert partition([k for k in order if k != "z"]) == {"x": 0}
+        first, second = [k for k in order if k != "z"]
+        assert partition((first, second)) == {first: 0}
 
     # Three right turns contradict the hole's alignment. It cannot carry x to y.
     lengths.update(a=4., b=4.)

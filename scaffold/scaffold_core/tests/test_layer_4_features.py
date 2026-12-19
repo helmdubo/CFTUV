@@ -2,8 +2,8 @@
 Layer: tests
 
 Rules:
-- Layer 4 v0 strip feature: candidates, resolver, constraint, Pass 2, and
-  the STRAIGHT_STRIP constraint in the Layer 5 skeleton solve.
+- Layer 4 v0 strip feature: candidates, resolver, Pass 2, and the declared
+  form of a strip in the Layer 5 skeleton solve (test_declared_form.py has the rest).
 - Every negative case is paired with a positive one.
 - Tests may import Scaffold Core but must not define production logic.
 """
@@ -14,13 +14,13 @@ from collections import Counter
 from dataclasses import FrozenInstanceError, replace
 from math import cos, hypot, pi, sin
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from scaffold_core.ids import ChainId, PatchChainId, PatchId
 from scaffold_core.layer_4_features.build import (
     resolve_strip,
-    strip_constraint,
     strip_long_pairs,
     strip_candidates,
     strip_is_rail_pair,
@@ -29,10 +29,9 @@ from scaffold_core.layer_4_features.build import (
 )
 from scaffold_core.layer_4_features.model import (
     FeatureCandidate,
-    FeatureConstraint,
+    DeclaredForm,
     FeatureInstance,
     FeatureSnapshot,
-    FeatureConstraintKind,
     FeatureInstanceStatus,
     FeatureKind,
     FeatureOptions,
@@ -74,14 +73,29 @@ def _skeleton(solve, patch_id):
     return next(s for s in solve.skeletons if s.island_id == island_id)
 
 
-def _side_extents(context, solve, constraint):
+def _strip(context, patch_id=None):
+    """The one form (of the patch) with its four sides in loop order, the mean length of each opposite pair and the
+    ends that are not one surface line."""
+
+    (form,) = [f for f in context.feature_snapshot.forms if patch_id in (None, f.patch_id)]
+    (candidate,) = [c for c in context.feature_snapshot.candidates if c.patch_id == form.patch_id]
+    sides, rails = candidate.sides, set(form.rails[0] + form.rails[1])
+    return SimpleNamespace(
+        patch_id=form.patch_id, patch_chain_ids=tuple(side.patch_chain_id for side in sides),
+        target_lengths=tuple((sides[i].length + sides[i + 2].length) / 2.0 for i in (0, 1)),
+        rail_pair=0 if sides[0].patch_chain_id in rails else 1,
+        free_ends=tuple(s.patch_chain_id for s in sides if s.patch_chain_id not in rails and not s.is_surface_line),
+    )
+
+
+def _side_extents(context, solve, strip):
     """Per use in loop order: (axis role, UV length along the axis, cross coordinate spread)."""
 
-    skeleton = _skeleton(solve, str(constraint.patch_id))
+    skeleton = _skeleton(solve, strip.patch_id)
     coords = {"AXIS_A": skeleton.axis_a.coordinate_by_node, "AXIS_B": skeleton.axis_b.coordinate_by_node}
     runs = context.relation_snapshot.patch_chain_directional_evidence
     sides = []
-    for pc_id in constraint.patch_chain_ids:
+    for pc_id in strip.patch_chain_ids:
         use_runs = [e for e in runs if e.patch_chain_id == pc_id]
         roles = {skeleton.axis_role_by_run[e.id] for e in use_runs}
         assert len(roles) == 1
@@ -98,14 +112,14 @@ def _side_extents(context, solve, constraint):
     return sides
 
 
-def _loop_signed_area(context, solve, constraint):
+def _loop_signed_area(context, solve, strip):
     """Shoelace area of the solved loop, summed over the runs (they follow the loop)."""
 
-    skeleton = _skeleton(solve, str(constraint.patch_id))
+    skeleton = _skeleton(solve, strip.patch_id)
     a, b = skeleton.axis_a.coordinate_by_node, skeleton.axis_b.coordinate_by_node
     area = 0.0
     for e in context.relation_snapshot.patch_chain_directional_evidence:
-        if e.patch_chain_id not in constraint.patch_chain_ids:
+        if e.patch_chain_id not in strip.patch_chain_ids:
             continue
         start = skeleton.node_by_run_end[(e.id, "START")]
         end = skeleton.node_by_run_end[(e.id, "END")]
@@ -137,12 +151,12 @@ def arch():
 def test_arch_front_is_an_accepted_strip_laid_as_a_rectangle(arch) -> None:
     _base, on, _solve_off, solve = arch
     assert _instance(on, ARCH_FRONT).status is FeatureInstanceStatus.ACCEPTED
-    (constraint,) = [c for c in on.feature_snapshot.constraints if str(c.patch_id) == ARCH_FRONT]
+    strip = _strip(on, ARCH_FRONT)
     assert _skeleton(solve, ARCH_FRONT).frame == STRIP_LAYOUT
     feet = (0.4416, 0.4416)
     arcs = ((3.5573 + 2.2464) / 2.0,)
-    assert constraint.target_lengths == pytest.approx(feet[:1] + arcs, abs=1e-4)
-    sides = _side_extents(on, solve, constraint)
+    assert strip.target_lengths == pytest.approx(feet[:1] + arcs, abs=1e-4)
+    sides = _side_extents(on, solve, strip)
     # Both arcs (loop positions 1 and 3) on AXIS_A with one UV length, the
     # mean of 3.557 and 2.246; both feet on AXIS_B with one length.
     assert [role for role, _along, _cross in sides] == ["AXIS_B", "AXIS_A", "AXIS_B", "AXIS_A"]
@@ -155,7 +169,7 @@ def test_arch_front_is_an_accepted_strip_laid_as_a_rectangle(arch) -> None:
     keys, unpinned = _patch_run_ends_pinned(on, solve, ARCH_FRONT)
     assert keys and not unpinned
     assert solve.axis_parallel_violations == ()
-    assert _loop_signed_area(on, solve, constraint) > 0.0  # unmirrored
+    assert _loop_signed_area(on, solve, strip) > 0.0  # unmirrored
 
 
 def test_arch_rims_are_suppressed_rectangles_and_keep_their_islands(arch) -> None:
@@ -172,7 +186,7 @@ def test_arch_rims_are_suppressed_rectangles_and_keep_their_islands(arch) -> Non
 def test_arch_with_the_option_off_solves_as_without_pass_2(arch) -> None:
     base, _on, solve_off, _solve = arch
     off = run_pass_2_features(base)
-    assert not off.feature_snapshot.constraints
+    assert not off.feature_snapshot.forms and off.feature_snapshot.sheet is None
     # The shape is graded first: "option off" marks exactly what the option accepts.
     accepted_on = {i.patch_id for i in _on.feature_snapshot.instances if i.status is FeatureInstanceStatus.ACCEPTED}
     assert accepted_on
@@ -186,30 +200,23 @@ def test_arch_with_the_option_off_solves_as_without_pass_2(arch) -> None:
     assert off.relation_snapshot is base.relation_snapshot  # Pass 2 never writes Layer 3
 
 
-def test_layer_5_reads_constraints_not_candidates(arch) -> None:
-    _base, on, solve_off, solve = arch
-    without_constraints = replace(on, feature_snapshot=replace(on.feature_snapshot, constraints=()))
-    assert run_skeleton_solve(without_constraints) == solve_off
-    assert solve != solve_off
-
-
 # ------------------------------------------------------- synthetic fixtures
 
 
 def test_cut_annulus_is_an_accepted_strip_rectangle() -> None:
     context = run_pass_2_features(_pass_1(make_cut_annulus_source()), ON)
-    (constraint,) = context.feature_snapshot.constraints
+    strip = _strip(context)
     solve = run_skeleton_solve(context)
-    assert _skeleton(solve, str(constraint.patch_id)).frame == STRIP_LAYOUT
-    ends, circles = constraint.target_lengths
+    assert _skeleton(solve, strip.patch_id).frame == STRIP_LAYOUT
+    ends, circles = strip.target_lengths
     assert ends == pytest.approx(1.0)
-    sides = _side_extents(context, solve, constraint)
+    sides = _side_extents(context, solve, strip)
     assert [role for role, _along, _cross in sides] == ["AXIS_B", "AXIS_A", "AXIS_B", "AXIS_A"]
     assert [along for _role, along, _cross in sides] == pytest.approx([-ends, circles, ends, -circles])
-    assert _loop_signed_area(context, solve, constraint) == pytest.approx(ends * circles)  # unmirrored
+    assert _loop_signed_area(context, solve, strip) == pytest.approx(ends * circles)  # unmirrored
     assert solve.axis_parallel_violations == ()
     assert solve.residual_max < 1e-9
-    _keys, unpinned = _patch_run_ends_pinned(context, solve, str(constraint.patch_id))
+    _keys, unpinned = _patch_run_ends_pinned(context, solve, strip.patch_id)
     assert not unpinned
 
 
@@ -219,7 +226,7 @@ def test_plain_rectangle_is_a_suppressed_candidate() -> None:
     (instance,) = context.feature_snapshot.instances
     assert len(context.feature_snapshot.candidates) == 1
     assert instance.suppression_reason is FeatureSuppressionReason.ALREADY_RECTANGLE
-    assert context.feature_snapshot.constraints == ()
+    assert context.feature_snapshot.forms == ()
     assert run_skeleton_solve(context) == run_skeleton_solve(base)
 
 
@@ -231,58 +238,6 @@ def test_five_uses_or_a_hole_is_no_candidate(make) -> None:
     # Paired positive: the cut annulus, the same ring without the tab, is one.
     annulus = run_pass_2_features(_pass_1(make_cut_annulus_source()), ON)
     assert len(annulus.feature_snapshot.candidates) == 1
-
-
-def test_strip_stitched_only_across_straight_sides_leaves_its_island() -> None:
-    base = _pass_1(make_ring_sector_between_quads_source())
-    context = run_pass_2_features(base, ON)
-    (constraint,) = context.feature_snapshot.constraints
-    patch_id = str(constraint.patch_id)
-    solve = run_skeleton_solve(context)
-    # With the option off the sector stays stitched to both quads.
-    (island_off,) = run_skeleton_solve(base).assembly.islands
-    assert len(island_off.patch_ids) == 3
-    decisions = [d for d in solve.assembly.decisions if patch_id in (d.first_patch_id, d.second_patch_id)]
-    assert len(decisions) == 2
-    assert all(not d.accepted and d.reason == STITCH_LEAVING_STRIP_REASON for d in decisions)
-    assert len(solve.assembly.islands) == 3
-    assert _skeleton(solve, patch_id).frame == STRIP_LAYOUT
-    # A rectangle: opposite sides equal, every side straight, every corner turns left.
-    sides = _side_extents(context, solve, constraint)
-    assert [abs(along) for _role, along, _cross in sides[:2]] == pytest.approx(
-        [abs(along) for _role, along, _cross in sides[2:]]
-    )
-    assert all(cross < 1e-9 for _role, _along, cross in sides)
-    vectors = [(along, 0.0) if role == "AXIS_A" else (0.0, along) for role, along, _cross in sides]
-    for (ax, ay), (bx, by) in zip(vectors, vectors[1:] + vectors[:1]):
-        assert ax * by - ay * bx > 0.0
-    assert _loop_signed_area(context, solve, constraint) > 0.0
-    # The former neighbours are islands of one patch with their own layout.
-    for decision in decisions:
-        neighbour = decision.second_patch_id if decision.first_patch_id == patch_id else decision.first_patch_id
-        island_id = solve.assembly.island_by_patch_id[neighbour]
-        (island,) = [i for i in solve.assembly.islands if i.id == island_id]
-        assert island.patch_ids == (neighbour,)
-        assert _skeleton(solve, neighbour).frame != STRIP_LAYOUT
-        assert any(v.pinned and v.patch_id == neighbour for v in solve.vertices)
-
-
-def test_strip_stitched_across_a_bent_side_is_not_applied_with_a_diagnostic() -> None:
-    base = _pass_1(make_ring_sector_between_quads_with_band_source())
-    context = run_pass_2_features(base, ON)
-    (constraint,) = context.feature_snapshot.constraints
-    patch_id = str(constraint.patch_id)
-    solve = run_skeleton_solve(context)
-    solve_off = run_skeleton_solve(base)
-    skeleton = _skeleton(solve, patch_id)
-    (island,) = solve.assembly.islands
-    assert len(island.patch_ids) == 4
-    assert all(d.reason != STITCH_LEAVING_STRIP_REASON for d in solve.assembly.decisions)
-    assert solve.assembly == solve_off.assembly
-    assert skeleton.frame != STRIP_LAYOUT
-    assert f"strip constraint not applied, patch shares its island: {patch_id}" in skeleton.diagnostics
-    assert solve.vertices == solve_off.vertices
-    assert replace(skeleton, diagnostics=()) == replace(_skeleton(solve_off, patch_id), diagnostics=())
 
 
 # ------------------------------------------------------------ Layer 4 units
@@ -315,11 +270,11 @@ def _candidate(*sides):
     )
 
 
-def test_cut_annulus_candidate_and_constraint_fields() -> None:
+def test_cut_annulus_candidate_and_form_fields() -> None:
     context = run_pass_2_features(_pass_1(make_cut_annulus_source()), ON)
     (candidate,) = context.feature_snapshot.candidates
     (instance,) = context.feature_snapshot.instances
-    (constraint,) = context.feature_snapshot.constraints
+    strip = _strip(context)
     topology = context.topology_snapshot
     loop = topology.loops[candidate.loop_id]
     assert [side.position_in_loop for side in candidate.sides] == [0, 1, 2, 3]
@@ -331,10 +286,7 @@ def test_cut_annulus_candidate_and_constraint_fields() -> None:
     assert [side.is_surface_line for side in candidate.sides] == [True, False, True, False]
     assert candidate.sides[0].chain_id == candidate.sides[2].chain_id  # the two SEAM_SELF sides
     assert instance.candidate_id == candidate.id
-    assert constraint.kind is FeatureConstraintKind.STRAIGHT_STRIP
-    assert constraint.instance_id == instance.id
-    assert constraint.patch_chain_ids == tuple(side.patch_chain_id for side in candidate.sides)
-    assert constraint.target_lengths == pytest.approx(((lengths[0] + lengths[2]) / 2, (lengths[1] + lengths[3]) / 2))
+    assert {strip.rail_pair, strip.free_ends} == {1, ()}
 
 
 def test_resolver_reasons() -> None:
@@ -414,20 +366,11 @@ def test_the_single_rail_pair_holds_the_rails_whatever_its_length() -> None:
     assert strip_rail_pair(short_rails) == 1
     instance = resolve_strip(short_rails, ON)
     assert instance.status is FeatureInstanceStatus.ACCEPTED
-    constraint = strip_constraint(instance, short_rails)
-    assert constraint.rail_pair == 1
-    assert constraint.free_end_patch_chain_ids == (PatchChainId("pc0"), PatchChainId("pc2"))
-    assert constraint.patch_chain_ids == tuple(side.patch_chain_id for side in short_rails.sides)
-    assert constraint.target_lengths == pytest.approx((6.0, 2.85))
     # Both pairs rail pairs: the longer one; an exact tie takes pair 0.
     both = _candidate(_side(0, 6.0, False), _side(1, 2.8, False), _side(2, 6.0, False), _side(3, 2.9, False))
     assert strip_rail_pair(both) == 0
-    assert strip_constraint(resolve_strip(both, ON), both).free_end_patch_chain_ids == (PatchChainId("pc1"), PatchChainId("pc3"))
     tie = _candidate(_side(0, 2.0, False), _side(1, 3.0, False), _side(2, 2.0, False), _side(3, 1.0, False))
     assert strip_rail_pair(tie) == 0
-    # Ends that are surface lines are not free.
-    straight_ends = _candidate(_side(0, 1.0), _side(1, 5.0, False), _side(2, 1.2), _side(3, 4.0, False))
-    assert strip_constraint(resolve_strip(straight_ends, ON), straight_ends).free_end_patch_chain_ids == ()
 
 
 def test_needs_straightening_threshold_is_one_percent() -> None:
@@ -446,7 +389,7 @@ def test_the_option_changes_only_the_strip_that_waits_for_it() -> None:
     def graded(*options):
         features = run_pass_2_features(base, *options).feature_snapshot
         reasons = [i.suppression_reason.value if i.suppression_reason else i.status.value for i in features.instances]
-        return len(features.candidates), Counter(reasons), [c.patch_id for c in features.constraints]
+        return len(features.candidates), Counter(reasons), [form.patch_id for form in features.forms]
 
     shapes = {"already a rectangle": 2, "long sides are straight on the surface": 2}
     assert graded(ON) == (5, {**shapes, FeatureInstanceStatus.ACCEPTED.value: 1}, [ARCH_FRONT])
@@ -463,22 +406,6 @@ def test_default_pass_2_leaves_the_solve_unchanged(name) -> None:
 
 
 REFERENCES = Path(__file__).resolve().parents[2] / "dev" / "tools" / "cftuv_parity" / "reference"
-UNMARKED = [DATA / path.name for path in sorted(DATA.glob("*.json"))] + sorted(REFERENCES.glob("*.capture.json"))
-
-
-@pytest.mark.parametrize("path", UNMARKED, ids=lambda path: path.name)
-@pytest.mark.parametrize("strips", (False, True), ids=("strips_off", "strips_on"))
-def test_a_mesh_without_marks_solves_the_same_with_the_bevel_option_at_its_default(path, strips) -> None:
-    from dev.tools.scaffold_graph_debug.snapshot_io import load_source_snapshot
-
-    base = _pass_1(load_source_snapshot(path))
-    default = run_pass_2_features(base, FeatureOptions(straighten_strips=strips))
-    assert default.feature_snapshot.options.straighten_bevel_strips
-    off = run_pass_2_features(base, FeatureOptions(straighten_strips=strips, straighten_bevel_strips=False))
-    assert default.feature_snapshot.constraints == off.feature_snapshot.constraints
-    assert run_skeleton_solve(default) == run_skeleton_solve(off)
-
-
 # --------------------------------------------- STRIP acceptance on the captures
 
 BEVEL_CASES = DATA / "bevel_cases"
@@ -532,7 +459,7 @@ def column():
 def test_column_back_wall_with_mirrored_profiles_is_not_a_strip(column) -> None:
     base, on, solve = column
     assert _instance(on, "patch:seed:f355").suppression_reason is FeatureSuppressionReason.NO_RAIL_PAIR
-    assert not [c for c in on.feature_snapshot.constraints if str(c.patch_id) == "patch:seed:f355"]
+    assert not [f for f in on.feature_snapshot.forms if f.patch_id == "patch:seed:f355"]
     assert _skeleton(solve, "patch:seed:f355") == _skeleton(run_skeleton_solve(base), "patch:seed:f355")
     # Paired positive: the column body next to it is a strip.
     assert _instance(on, "patch:seed:f1").status is FeatureInstanceStatus.ACCEPTED
@@ -540,17 +467,17 @@ def test_column_back_wall_with_mirrored_profiles_is_not_a_strip(column) -> None:
 
 def test_column_body_rails_are_its_arcs_and_its_profile_seams_are_free(column) -> None:
     _base, on, solve = column
-    (constraint,) = [c for c in on.feature_snapshot.constraints if str(c.patch_id) == "patch:seed:f1"]
+    strip = _strip(on, "patch:seed:f1")
     candidate = next(c for c in on.feature_snapshot.candidates if str(c.patch_id) == "patch:seed:f1")
     arcs, seams = (1, 3), (0, 2)
-    assert constraint.rail_pair == 1
-    assert constraint.free_end_patch_chain_ids == tuple(candidate.sides[i].patch_chain_id for i in seams)
-    assert constraint.target_lengths == pytest.approx((6.5406, (2.8200 + 2.9312) / 2.0), abs=1e-3)
+    assert strip.rail_pair == 1
+    assert strip.free_ends == tuple(candidate.sides[i].patch_chain_id for i in seams)
+    assert strip.target_lengths == pytest.approx((6.5406, (2.8200 + 2.9312) / 2.0), abs=1e-3)
     skeleton = _skeleton(solve, "patch:seed:f1")
     assert skeleton.frame == STRIP_LAYOUT
     runs = [e for e in on.relation_snapshot.patch_chain_directional_evidence if str(e.patch_id) == "patch:seed:f1"]
-    free_uses = set(constraint.free_end_patch_chain_ids)
-    assert skeleton.fill_run_ids == frozenset(e.id for e in runs if e.patch_chain_id in free_uses)
+    free_uses = set(strip.free_ends)
+    assert all(skeleton.axis_role_by_run[e.id] != "AXIS_A" for e in runs if e.patch_chain_id in free_uses)
     assert all(skeleton.axis_role_by_run[e.id] == "AXIS_A" for e in runs if e.patch_chain_id not in free_uses)
     pins = {v.source_vertex_id: v.uv for v in solve.vertices if v.pinned and v.patch_id == "patch:seed:f1"}
     # The seams' inner vertices are left to the fill; their end points are the rail ends.
@@ -558,14 +485,16 @@ def test_column_body_rails_are_its_arcs_and_its_profile_seams_are_free(column) -
         run = on.geometry_facts.chain_facts[candidate.sides[index].chain_id].source_vertex_run
         assert not set(map(str, run[1:-1])) & set(pins)
         assert {str(run[0]), str(run[-1])} <= set(pins)
-    # Each arc lies straight on one line of the strip, both with one length.
+    # Each arc lies straight on one line of the strip; the free ends keep their measured lean, so the two lengths
+    # differ by it and keep the sum of the two arcs.
     spans = []
     for index in arcs:
         run = on.geometry_facts.chain_facts[candidate.sides[index].chain_id].source_vertex_run
         uvs = [pins[str(vertex)] for vertex in run]
         assert max(v for _u, v in uvs) - min(v for _u, v in uvs) < 1e-9
         spans.append(max(u for u, _v in uvs) - min(u for u, _v in uvs))
-    assert spans == pytest.approx([constraint.target_lengths[1]] * 2, abs=1e-6)
+    assert sum(spans) == pytest.approx(2.8200 + 2.9312, abs=1e-3)
+    assert spans == pytest.approx([strip.target_lengths[1]] * 2, rel=.04)
     assert solve.axis_parallel_violations == ()
 
 
@@ -619,8 +548,9 @@ def test_noise_does_not_turn_a_mirrored_wall_into_a_strip_or_a_strip_into_a_wall
     assert _instance(lens, lens_id).suppression_reason is FeatureSuppressionReason.NO_RAIL_PAIR
     ring, ring_id = _flat_strip(_quarter_annulus, 12, 3, noise=noise * 0.5 * pi / 12, seed=seed)
     assert _instance(ring, ring_id).status is FeatureInstanceStatus.ACCEPTED
-    (constraint,) = ring.feature_snapshot.constraints
-    assert constraint.rail_pair == 0  # the two arcs
+    (form,) = ring.feature_snapshot.forms
+    sides = next(c for c in ring.feature_snapshot.candidates if c.patch_id == ring_id).sides
+    assert set(form.rails) == {(sides[0].patch_chain_id,), (sides[2].patch_chain_id,)}  # the two arcs
 
 
 @pytest.mark.parametrize("columns", (16, 23, 24, 31))
@@ -642,13 +572,13 @@ def test_an_exactly_symmetric_s_pair_is_no_rail_pair(columns) -> None:
 
 def test_all_segments_of_a_free_end_get_no_inner_pin() -> None:
     context, patch_id = _flat_strip(_mirrored_long_sides_alike_short_arcs, 12, 6)
-    (constraint,) = context.feature_snapshot.constraints
-    assert constraint.rail_pair == 1  # the short arcs; the mirrored long sides are free
+    strip = _strip(context)
+    assert strip.rail_pair == 1  # the short arcs; the mirrored long sides are free
     solve = run_skeleton_solve(context)
     skeleton = _skeleton(solve, patch_id)
     assert skeleton.frame == STRIP_LAYOUT
     runs = context.relation_snapshot.patch_chain_directional_evidence
-    for use in constraint.free_end_patch_chain_ids:
+    for use in strip.free_ends:
         pieces = [e for e in runs if e.patch_chain_id == use]
         assert pieces and all(run.id in skeleton.fill_run_ids for run in pieces)
         assert sorted(i for e in pieces for i in e.segment_indices) == list(range(12))
@@ -662,43 +592,6 @@ def test_all_segments_of_a_free_end_get_no_inner_pin() -> None:
 
 
 # ------------------------------------------------- reviewer gate additions
-
-
-def _with_constraint_uses(context, order):
-    (constraint,) = context.feature_snapshot.constraints
-    uses = tuple(constraint.patch_chain_ids[i] for i in order)
-    return replace(context, feature_snapshot=replace(
-        context.feature_snapshot, constraints=(replace(constraint, patch_chain_ids=uses),),
-    ))
-
-
-@pytest.mark.parametrize("order", [(3, 2, 1, 0), (0, 2, 1, 3)], ids=["reversed", "swapped"])
-def test_strip_uses_that_do_not_close_the_loop_are_not_applied(order) -> None:
-    base = _pass_1(make_cut_annulus_source())
-    context = run_pass_2_features(base, ON)
-    patch_id = str(context.feature_snapshot.constraints[0].patch_id)
-    solve = run_skeleton_solve(_with_constraint_uses(context, order))
-    skeleton = _skeleton(solve, patch_id)
-    assert skeleton.frame != STRIP_LAYOUT
-    assert f"strip constraint not applied, its uses do not close the loop: {patch_id}" in skeleton.diagnostics
-    assert solve.vertices == run_skeleton_solve(base).vertices
-    # Paired positive: the stated loop order still applies.
-    assert _skeleton(run_skeleton_solve(_with_constraint_uses(context, (0, 1, 2, 3))), patch_id).frame == STRIP_LAYOUT
-
-
-def test_strip_side_without_runs_falls_back_with_a_diagnostic() -> None:
-    base = _pass_1(make_cut_annulus_source())
-    context = run_pass_2_features(base, ON)
-    (constraint,) = context.feature_snapshot.constraints
-    broken = replace(constraint, patch_chain_ids=constraint.patch_chain_ids[:3] + (PatchChainId("no_such_use"),))
-    solve = run_skeleton_solve(replace(context, feature_snapshot=replace(
-        context.feature_snapshot, constraints=(broken,),
-    )))
-    skeleton = _skeleton(solve, str(constraint.patch_id))
-    assert skeleton.frame != STRIP_LAYOUT
-    assert f"strip constraint not applied, a side has no runs: {constraint.patch_id}" in skeleton.diagnostics
-    assert solve.vertices == run_skeleton_solve(base).vertices
-    assert _skeleton(run_skeleton_solve(context), str(constraint.patch_id)).frame == STRIP_LAYOUT
 
 
 def test_strip_with_a_hole_is_no_candidate() -> None:
@@ -731,9 +624,9 @@ def test_layer_4_records_are_frozen() -> None:
     features = context.feature_snapshot
     records = (
         features, features.options, features.candidates[0], features.candidates[0].sides[0],
-        features.instances[0], features.constraints[0],
+        features.instances[0], features.forms[0],
     )
-    assert {type(r) for r in records} >= {FeatureSnapshot, FeatureCandidate, FeatureInstance, FeatureConstraint}
+    assert {type(r) for r in records} >= {FeatureSnapshot, FeatureCandidate, FeatureInstance, DeclaredForm}
     for record in records:
         with pytest.raises(FrozenInstanceError):
             record.id = "changed"

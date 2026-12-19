@@ -38,9 +38,7 @@ Options:
                     outside the solved faces changed (foreign_loops_changed)
 --straighten-strips run Pass 2 with FeatureOptions(straighten_strips=True) and
                     add metric strip_islands; default off keeps baselines.
-                    Smoke runs Layer 4 only with this flag: without it, it
-                    does not exercise bevel strips at all, although
-                    Straighten Bevel Strips is on by default everywhere else
+                    Smoke runs Layer 4 only with this flag
 --world-up X,Y,Z    run Pass 2 and the Pass 3 user filter with this up axis and
                     add metrics filter_split / filter_join; default off keeps
                     baselines (the pipeline default is no filter). The axis is
@@ -127,9 +125,8 @@ solve_diagnostics, first_solve_...   Layer 5 degradation diagnostics
 axis_violations, seam_mismatches     G5a invariants (must be 0)
 residual_max / residual_ok           lstsq residual; only residual_ok is baselined
 written_loops, pinned_loops          UV write summary (--write-uv)
-strip_islands                        islands laid by a STRAIGHT_STRIP constraint (--straighten-strips)
-ladder_islands                       islands laid by a STRAIGHT_LADDER constraint, a marked bevel strip (--straighten-strips)
-bevel_ladder_constraints             STRAIGHT_LADDER constraints emitted by Layer 4 (--straighten-strips)
+strip_islands                        islands whose every patch has a declared form (--straighten-strips)
+forms_applied, forms_refused         declared forms laid, and not laid (--straighten-strips)
 foreign_loops_changed                loops outside the solved faces touched (must be 0)
 filter_split, filter_join            SeamDirectives of the user filter (--world-up)
 seam_flags_changed                   seam flags that differ after write_quilt_uvs (--unwrap-quilts, must be 0)

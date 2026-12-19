@@ -38,7 +38,6 @@ def build_payload(
     straighten_strips: bool,
     object_name: str,
     capture: bool = True,
-    straighten_bevel_strips: bool = True,
     world_up: tuple[float, float, float] | None = None,
     horizontal_angle_degrees: float = 45.0,
 ) -> dict[str, Any]:
@@ -75,7 +74,6 @@ def build_payload(
         run_pass_1_relations(run_pass_0(source)),
         FeatureOptions(
             straighten_strips=bool(straighten_strips),
-            straighten_bevel_strips=bool(straighten_bevel_strips),
         ),
     )
     context = run_pass_3_filters(context, FilterOptions(world_up, horizontal_angle_degrees))
@@ -134,7 +132,7 @@ def _summary(payload: dict[str, Any]) -> str:
     islands = sum(
         len(layers[name])
         for name in (
-            "Scaffold_Islands_UNFOLDED", "Scaffold_Islands_FRAME_FREE", "Scaffold_Islands_STRIP", "Scaffold_Islands_LADDER",
+            "Scaffold_Islands_UNFOLDED", "Scaffold_Islands_FRAME_FREE", "Scaffold_Islands_STRIP",
         )
     )
     return (
@@ -173,7 +171,6 @@ def show_or_refresh(context: Any) -> tuple[dict[str, Any], str]:
     payload = build_payload(
         context,
         straighten_strips=bool(settings.straighten_strips),
-        straighten_bevel_strips=bool(getattr(settings, "straighten_bevel_strips", True)),
         object_name=source_object.name,
         world_up=world_up,
         horizontal_angle_degrees=horizontal_angle,

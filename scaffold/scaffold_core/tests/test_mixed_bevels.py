@@ -106,7 +106,7 @@ def test_open_strip_needs_evidence_beyond_its_two_supports(mode):
     marked = _context(_split(make_corner_bevel_source(rows=3, marked=True), mode))
     marked_features = run_pass_2_features(marked).feature_snapshot
     role, = marked_features.bevels
-    assert role.rail_a_patch_chain_ids and role.rail_b_patch_chain_ids and not marked_features.constraints
+    assert role.rail_a_patch_chain_ids and role.rail_b_patch_chain_ids and not marked_features.forms
 
 
 def test_interior_diagonal_slit_and_broken_group_are_not_profile_evidence():
