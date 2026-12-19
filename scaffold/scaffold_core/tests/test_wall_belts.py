@@ -244,6 +244,5 @@ def test_a_wall_belt_returns_over_upright_hinges():
     following = context.relation_snapshot.line_lattice.following
     assert found(without_step(context, next(a for a, (_, hinge) in following.items() if hinge))) == []
     filters = context.filter_snapshot
-    lying = replace(context, filter_snapshot=replace(filters, options=FilterOptions((1., 0., 0.)), axes={}))
-    assert all(lying.filter_snapshot.axis_for(p)[2] == 0. for p in top.patches)
+    lying = replace(context, filter_snapshot=replace(filters, options=FilterOptions((1., 0., 0.))))
     assert found(lying) == []

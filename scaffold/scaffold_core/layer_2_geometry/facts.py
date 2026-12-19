@@ -36,7 +36,6 @@ class PatchGeometryFacts:
     # normal): the area for a planar patch, about 0 when they cancel.
     area_vector_length: float
     normal_error_radians: float = 0.0
-    area_vector_error: Vector3 = (0.0, 0.0, 0.0)
     # Unit normal and angular uncertainty of each face in source-face order.
     face_normals: tuple[tuple[Vector3, float], ...] = ()
     face_areas: tuple[float, ...] = ()

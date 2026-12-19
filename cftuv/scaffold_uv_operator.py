@@ -239,11 +239,11 @@ def _prepare(context, straighten_strips, *, automatic, trace=None, inspection_ap
     """Resolve virtual seams and all local join refusals before inspection or quilt planning."""
     obj = context.active_object
     options = context.scene.hotspotuv_decal_mesh
-    if not automatic:
-        try:
-            up = obj.matrix_world.to_3x3().inverted() @ Vector((0., 0., 1.))
-        except ValueError as exc:
-            raise ValueError("SCAFFOLD_UV_INVALID_TRANSFORM") from exc
+    # Up is the scene's vertical in the space of the mesh. The shape of the mesh never decides it (LAT-8).
+    try:
+        up = obj.matrix_world.to_3x3().inverted() @ Vector((0., 0., 1.))
+    except ValueError as exc:
+        raise ValueError("SCAFFOLD_UV_INVALID_TRANSFORM zero scale: the object has no vertical") from exc
 
     original = None
 
@@ -260,8 +260,7 @@ def _prepare(context, straighten_strips, *, automatic, trace=None, inspection_ap
         base, status, binding = _relations(context, api, roles, warnings, review, original)
         features = api.features(straighten_strips=straighten_strips)
         second = _checked(api.passes.run_pass_2_features(base, features))
-        policy = api.filters(intrinsic=True) if automatic else api.filters(world_up=tuple(up.normalized()))
-        pipeline = _checked(api.passes.run_pass_3_filters(second, policy))
+        pipeline = _checked(api.passes.run_pass_3_filters(second, api.filters(world_up=tuple(up.normalized()))))
         if review and binding.strips:
             prepared = review.prepare_quilts(api, pipeline, binding)
         else:
@@ -294,7 +293,7 @@ def _unwrap(context, straighten_strips, trace):
         raise ValueError("SCAFFOLD_UV_INCOMPLETE")
     layout = api.layout(plan.context.source_snapshot, result, mode=mode, matrix_world=tuple(map(tuple, obj.matrix_world)),
                         scale=scale, belt_anchors=plan.belt_anchors, band_axes=dict(plan.axes),
-                        wall_islands=plan.walls, structural_axes=plan.context.filter_snapshot.axes if automatic else None)
+                        wall_islands=plan.walls)
     fill_options = {}
     if constrained:
         fill_options["constrained"] = True

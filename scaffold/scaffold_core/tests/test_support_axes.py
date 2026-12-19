@@ -35,7 +35,7 @@ def _wall(width, left, right, bump, turn=None, straighten=False, twist=0.):
                 faces[str(a)] = tuple(map(str, (a, a + 1, a + n + 1, a + n)))
     base = run_pass_1_relations(run_pass_0(_mesh("wall", points, faces)))
     features = run_pass_2_features(base, FeatureOptions(straighten_strips=straighten))
-    plan = plan_quilts(run_pass_3_filters(features, FilterOptions(intrinsic=True)))
+    plan = plan_quilts(run_pass_3_filters(features, FilterOptions(world_up=(0., 0., 1.))))
     result, _ = solve_quilts(plan, structural_rows=True)
     skeleton, = result.skeletons
     roles = {frozenset((int(e.start_source_vertex_id), int(e.end_source_vertex_id))): skeleton.axis_role_by_run[e.id]
@@ -95,7 +95,7 @@ def test_the_island_names_each_right_corner_its_chords_veto(degrees):
     from scaffold_core.tests.test_lattice_gaps import _leaning_quad
 
     base = run_pass_1_relations(run_pass_0(_leaning_quad(degrees)))
-    plan = plan_quilts(run_pass_3_filters(run_pass_2_features(base, FeatureOptions()), FilterOptions(intrinsic=True)))
+    plan = plan_quilts(run_pass_3_filters(run_pass_2_features(base, FeatureOptions()), FilterOptions(world_up=(0., 0., 1.))))
     result, _ = solve_quilts(plan, structural_rows=True)
     skeleton, = result.skeletons
     vetoed = [d for d in skeleton.diagnostics if d.startswith(RIGHT_CORNER_VETOED)]

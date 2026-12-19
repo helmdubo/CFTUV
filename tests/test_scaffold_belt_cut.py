@@ -87,9 +87,8 @@ def host(monkeypatch):
         else:
             monkeypatch.setattr(scaffold_bevel, "query", Mock(return_value=(binding, bevel and inferred)))
         source = NS(faces={"f0": object()})
-        filters = NS(axes={"patch": (1., 0., 0.)})
-        raw = NS(source_snapshot=source, diagnostics=NS(has_blocking=False), filter_snapshot=filters)
-        joined = NS(source_snapshot=source, diagnostics=raw.diagnostics, joined=True, filter_snapshot=filters)
+        raw = NS(source_snapshot=source, diagnostics=NS(has_blocking=False))
+        joined = NS(source_snapshot=source, diagnostics=raw.diagnostics, joined=True)
         read = Mock(side_effect=lambda ctx, api, roles, *_: (raw, "", roles))
         monkeypatch.setattr(uv, "_relations", read)
         belt = NS(anchors=(("p", "a", "b"),)) if case == "belt" else None
@@ -126,7 +125,7 @@ def host(monkeypatch):
             layers.active.uv = (7., 8.)
             return nullcontext(info)
 
-        passes = NS(run_pass_2_features=lambda p, _: p, run_pass_3_filters=lambda p, _: p)
+        passes = NS(run_pass_2_features=lambda p, _: p, run_pass_3_filters=Mock(side_effect=lambda p, _: p))
         api = NS(features=NS, filters=NS, passes=passes, prepare_quilts=Mock(return_value=joined),
                  read_self_seams=Mock(return_value=[]),
                  assemble_quilts=Mock(return_value=plan), solve_quilts=Mock(return_value=(result, ("PLAN_NOTE",))),
@@ -157,7 +156,8 @@ def test_one_plan_one_solve_one_write(host, case, observe):
     api.layout.assert_called_once()
     assert api.layout.call_args.args[1] is h.result
     assert api.layout.call_args.kwargs["mode"] == ("NEAREST" if auto else "OFF")
-    assert api.layout.call_args.kwargs.get("structural_axes") == ({"patch": (1., 0., 0.)} if auto else None)
+    up, = (call.args[1] for call in api.passes.run_pass_3_filters.call_args_list)
+    assert vars(up) == {"world_up": (0., 0., 1.)}  # both buttons and a script: the vertical of the scene
     assert api.layout.call_args.kwargs["band_axes"] == dict(plan.axes)
     assert api.layout.call_args.kwargs["belt_anchors"] == (plan.belt.anchors if plan.belt else ())
     expected = dict(preserve_flags=True, layout=h.info["layout"])

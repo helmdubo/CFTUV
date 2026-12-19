@@ -99,7 +99,8 @@ def _rounded_context(source=None):
 def test_no_world_up_means_no_filter() -> None:
     snapshot = build_filter_snapshot(*_fake({"p": UP}), FilterOptions())
 
-    assert snapshot == FilterSnapshot(options=FilterOptions())
+    assert snapshot == FilterSnapshot(options=FilterOptions(), diagnostics=snapshot.diagnostics)
+    assert [d.code for d in snapshot.diagnostics] == ["FILTER_AXIS_AMBIGUOUS"]
 
 
 def test_classes_by_the_angle_between_the_patch_normal_and_up() -> None:
@@ -268,7 +269,9 @@ def test_a_different_world_up_reclassifies() -> None:
 def test_pass_3_without_world_up_stores_an_empty_snapshot() -> None:
     context = run_pass_3_filters(_rounded_context(), FilterOptions())
 
-    assert context.filter_snapshot == FilterSnapshot()
+    filters = context.filter_snapshot
+    assert filters == FilterSnapshot(diagnostics=filters.diagnostics)
+    assert [d.code for d in filters.diagnostics] == ["FILTER_AXIS_AMBIGUOUS"]
     assert context.pass_timings[-1].name == "pass_3.filter_snapshot"
 
 

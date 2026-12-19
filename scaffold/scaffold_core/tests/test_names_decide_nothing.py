@@ -74,7 +74,7 @@ def pressed(source, mode):
         premise(binding.strips and binding.junctions, "the seams give strips and junctions")
         context = replace(context, bound_bevel_roles=binding.feature_roles)
     features = run_pass_2_features(context, FeatureOptions(straighten_strips=mode != "U"))
-    plan = plan_quilts(run_pass_3_filters(features, FilterOptions(intrinsic=True)), binding)
+    plan = plan_quilts(run_pass_3_filters(features, FilterOptions(world_up=(0., 0., 1.))), binding)
     return plan.context, plan, solve_quilts(plan, structural_rows=True)[0]
 
 

@@ -36,7 +36,7 @@ from scaffold_core.user_filters.model import FilterOptions
 
 AXES = {"AXIS_A": "AXIS_B", "AXIS_B": "AXIS_A"}
 PARALLEL = LatticeRelationKind.PARALLEL
-INTRINSIC = FilterOptions(intrinsic=True)
+NO_UP = FilterOptions()
 
 
 def _floor_and_wall(bump=.2):
@@ -113,7 +113,7 @@ def _lattices(context):
     return {p.patch_id: p for p in lattice_of(context).patches}
 
 
-def _solve(base, filters=INTRINSIC):
+def _solve(base, filters=NO_UP):
     plan = plan_quilts(run_pass_3_filters(base, filters))
     result, _ = solve_quilts(plan, structural_rows=True)
     return plan, result
@@ -151,7 +151,7 @@ def test_the_patch_lattice_is_the_same_in_a_frame_free_quilt_and_in_a_rigid_isla
     floor = "patch:seed:F00"
     frames = {}
     lattices = {}
-    for name, filters in (("quilt", INTRINSIC), ("split", FilterOptions(world_up=(0., 0., 1.)))):
+    for name, filters in (("quilt", NO_UP), ("split", FilterOptions(world_up=(0., 0., 1.)))):
         plan, result = _solve(base, filters)
         island = result.assembly.island_by_patch_id[floor]
         frames[name] = next(s.frame for s in result.skeletons if s.island_id == island)
@@ -230,7 +230,7 @@ def test_the_patch_lattice_agrees_with_the_layer_5_island_where_both_decide(name
 
 
 def _view(source):
-    prepared = prepare_quilts(run_pass_3_filters(_relations(source), INTRINSIC))
+    prepared = prepare_quilts(run_pass_3_filters(_relations(source), NO_UP))
     return prepared, inspect_lattice(prepared.context, prepared.structure)
 
 

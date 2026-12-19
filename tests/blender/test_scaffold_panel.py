@@ -783,6 +783,61 @@ def _folded_face_keeps_its_scale():
     bpy.data.meshes.remove(mesh)
 
 
+def _up_is_the_vertical_of_the_scene():
+    """A hall without a floor turned as an object is cut like the same hall with the turn applied to its mesh."""
+    from math import radians
+    from mathutils import Matrix, Vector
+
+    points = [(x, y, z) for x in (0, 12) for y in (0, 10) for z in (0, 4)]
+    faces = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (1, 5, 7, 3)]
+
+    def cuts(matrix, apply):
+        mesh = bpy.data.meshes.new("hall")
+        mesh.from_pydata([matrix @ Vector(p) for p in points] if apply else points, [], faces)
+        for edge in mesh.edges:
+            edge.use_seam = True
+        obj = bpy.data.objects.new("hall", mesh)
+        bpy.context.scene.collection.objects.link(obj)
+        obj.matrix_world = Matrix() if apply else matrix
+        for other in tuple(bpy.context.selected_objects):
+            other.select_set(False)
+        obj.select_set(True)
+        bpy.context.view_layer.objects.active = obj
+        bpy.context.view_layer.update()
+        try:
+            assert bpy.ops.hotspotuv.unwrap_scaffold(straighten_strips=False) == {"FINISHED"}
+            uv = mesh.uv_layers.active.uv
+            sides = {}
+            for polygon in mesh.polygons:
+                loops = list(polygon.loop_indices)
+                for a, b in zip(loops, loops[1:] + loops[:1]):
+                    ends = {mesh.loops[i].vertex_index: tuple(uv[i].vector) for i in (a, b)}
+                    sides.setdefault(frozenset(ends), []).append(ends)
+            return {edge for edge, uses in sides.items() if len(uses) == 2 and uses[0] != uses[1]}
+        finally:
+            bpy.data.objects.remove(obj)
+            bpy.data.meshes.remove(mesh)
+
+    standing, side = Matrix(), Matrix.Rotation(radians(90), 4, "X")
+    quarter = Matrix.Rotation(radians(90), 4, "Z")
+    mirror = Matrix.Diagonal((-1, 1, 1, 1))
+    found = {}
+    for name, matrix in (("standing", standing), ("turned", Matrix.Rotation(radians(37), 4, "Z")), ("mirrored", mirror),
+                         ("on its side", side), ("on its side and turned", quarter @ side), ("mirrored on its side", side @ mirror), ("tripled", Matrix.Scale(3, 4))):
+        found[name] = cuts(matrix, False)
+        assert found[name] == cuts(matrix, True), name
+    assert found["standing"] == found["turned"] == found["mirrored"] == found["tripled"] != found["on its side"]
+    assert found["on its side"] == found["on its side and turned"]
+    for matrix, reason in ((Matrix.Diagonal((1, 1, 0, 1)), "SCAFFOLD_UV_INVALID_TRANSFORM zero scale"),
+                           (Matrix.Diagonal((1, 1, 1.5, 1)), "HEIGHT_NON_UNIFORM_TRANSFORM")):
+        try:
+            cuts(matrix, False)
+        except RuntimeError as exc:
+            assert reason in str(exc), exc
+        else:
+            raise AssertionError(f"expected {reason}")
+
+
 def _undo_overlay():
     from cftuv import scaffold_overlay as overlay
 
@@ -815,6 +870,7 @@ if __name__ == "__main__":
     try:
         _run()
         _folded_face_keeps_its_scale()
+        _up_is_the_vertical_of_the_scene()
         _undo_overlay()
     finally:
         cftuv.unregister()

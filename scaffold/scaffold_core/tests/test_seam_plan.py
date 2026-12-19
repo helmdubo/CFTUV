@@ -12,7 +12,7 @@ from math import acos, cos, dist, pi, radians, sin
 import pytest
 
 from scaffold_core.layer_3_relations.line_lattice import walks
-from scaffold_core.layer_5_runtime.islands import StitchOutcome
+from scaffold_core.layer_5_runtime.islands import StitchOutcome, build_islands
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.bevel_binding import bind_bevels
 from scaffold_core.pipeline.bevel_joins import bevel_proposals
@@ -26,7 +26,7 @@ from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.fixtures.capped_prism import make_capped_square_prism_all_seams_source
 from scaffold_core.tests.fixtures.strip_patches import _mesh as _named_mesh
 from scaffold_core.tests.test_bevel_joins import _corner
-from scaffold_core.tests.test_lattice_invariance import premise, solve, without_step
+from scaffold_core.tests.test_lattice_invariance import premise, relations, solve, without_step
 from scaffold_core.tests.test_slope_bands import _pitch
 from scaffold_core.user_filters.model import (
     FilterOptions, PatchClassRule, RULE_BEVEL_WITH_ITS_SURFACES, RULE_PREFER_HORIZONTAL, SeamDirectiveKind,
@@ -131,14 +131,12 @@ def test_arc_density_does_not_choose_a_different_end(reverse, n):
     _assert_opening(_belt(panels, reverse), {"outer", "right"})
 
 
-def test_symmetric_intrinsic_ring_reports_source_tie_without_sorting_world_axes():
+def test_symmetric_ring_reports_source_tie_without_sorting_world_axes():
     points = [(0., 0.), (6., 0.), (6., 4.), (0., 4.)]
     cuts = []
     for shape in (points, [(-y, x) for x, y in points]):
         context, _, _ = _belt([(f"wall{i}", [p]) for i, p in enumerate(shape)], False)
-        filters = context.filter_snapshot
-        plan = plan_quilts(replace(context, filter_snapshot=replace(
-            filters, options=replace(filters.options, intrinsic=True))))
+        plan = plan_quilts(context)
         opening, = cycle_openings(plan)
         assert opening.default_by_source
         assert f"CYCLE_CUT_DEFAULT_SOURCE_ORDER {opening.cut}" in plan.notes
@@ -146,7 +144,7 @@ def test_symmetric_intrinsic_ring_reports_source_tie_without_sorting_world_axes(
     assert cuts[0] == cuts[1]
 
 
-@pytest.mark.parametrize("filters", [FilterOptions(intrinsic=True), FilterOptions((0., 0., 1.))], ids=["auto", "up_z"])
+@pytest.mark.parametrize("filters", [FilterOptions(), FilterOptions((0., 0., 1.))], ids=["no_up", "up_z"])
 def test_equal_corners_open_away_from_a_wall_with_a_window(filters):
     """The wall with the window comes first in the source, so the order of the source alone would open beside it."""
     plan = [(0., 0.), (6., 0.), (6., 4.), (0., 4.)]
@@ -158,6 +156,21 @@ def test_equal_corners_open_away_from_a_wall_with_a_window(filters):
     context, quilts, _ = solve(_mesh("room", points, faces, [(f"b{i}", f"t{i}") for i in range(4)]), filters)
     opening, = cycle_openings(quilts)
     assert set(context.geometry_facts.chain_facts[opening.cut].source_vertex_run) == {"b2", "t2"}
+
+
+def test_of_equal_seams_those_of_a_wall_with_a_window_are_sewn_last():
+    """The third wall has the window. The source order alone would sew its two seams first."""
+    points = {f"{n}{i}": (x, y, z) for i, (x, y) in enumerate([(0., 0.), (4., 0.), (4., 4.), (0., 4.)])
+              for n, z in (("b", 0.), ("t", 3.))}
+    points.update(h0=(3., 4., 1.), h1=(1., 4., 1.), h2=(1., 4., 2.), h3=(3., 4., 2.))
+    rim, hole = ("b2", "b3", "t3", "t2"), ("h0", "h1", "h2", "h3")
+    plain = [(f"b{i}", f"b{(i+1) % 4}", f"t{(i+1) % 4}", f"t{i}") for i in range(4)]
+    faces = plain[:2] + [(rim[k], rim[(k+1) % 4], hole[(k+1) % 4], hole[k]) for k in range(4)] + plain[3:]
+    context = relations(_mesh("room", points, faces, [(f"b{i}", f"t{i}") for i in range(4)]))
+    decisions = build_islands(context).decisions
+    assert all(d.priority_tie for d in decisions)
+    runs = [set(context.geometry_facts.chain_facts[d.chain_id].source_vertex_run) for d in decisions]
+    assert runs == [{"b0", "t0"}, {"b1", "t1"}, {"b3", "t3"}, {"b2", "t2"}]
 
 
 def _court(rise, first, reverse):

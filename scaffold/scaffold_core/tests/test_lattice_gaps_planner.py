@@ -11,7 +11,7 @@ Rules:
 - The solver mode sets only the metric, never constraints, roles, pins or outcomes (LAT-7); a threshold
   of the mode is found by bisection, never written as a constant.
 - A tie within tolerance is recorded and decided by source order (LAT-6 for cuts, LAT-7 for the skeleton).
-- Up comes only from an explicit source; an ambiguous guess classes nothing (LAT-8).
+- Up comes only from an explicit source; without one nothing is classed (LAT-8).
 - No production logic here.
 """
 
@@ -145,6 +145,19 @@ def test_explicit_up_keeps_one_cut_decided_by_source_order():
     assert all(by_source for _, by_source in cuts.values()), cuts
 
 
+@pytest.mark.parametrize("make", (make_saddle_source, make_seamed_flat_wall_source))
+def test_equal_seams_are_sewn_in_source_order_under_an_explicit_up(make):
+    """The order of the seams once took the place of a seam in space under an explicit up, and recorded no tie."""
+    found = []
+    for degrees, offset in ((0., 0.), (0., 64.), (13., 0.), (40., 0.), (77., 64.), (190., 0.)):
+        context, plan, result = solve(moved(make(), degrees, offset),
+                                      FilterOptions(world_up=turned((0., 0., 1.), degrees)))
+        signature = plan_signature(context, plan, result)
+        found.append((signature["quilts"], signature["cuts"], signature["seams"],
+                      {d.chain_id for d in result.assembly.decisions if d.priority_tie}))
+    assert found[0][3] and all(place == found[0] for place in found)
+
+
 # =========================================================================== LAT-8: up only from an explicit source
 
 
@@ -158,9 +171,7 @@ def _open_hall(x=12., y=10., z=4.):
     return _mesh("hall", points, faces, seams)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-II LAT-8: without an explicit up an open 12 x 10 x 4 m hall gets no class at all, only the named "
-    "diagnostic FILTER_AXIS_AMBIGUOUS [K8; user_filters guesses the axis by supported area]"))
+# Closed by CUT-8h (K8): the shape of a mesh never names an up axis.
 def test_open_hall_without_an_explicit_up_gets_no_class():
     context, _, _ = solve(_open_hall())
     filters = context.filter_snapshot
@@ -169,9 +180,7 @@ def test_open_hall_without_an_explicit_up_gets_no_class():
     assert (classes, "FILTER_AXIS_AMBIGUOUS" in codes) == ({}, True), codes
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-II LAT-8: without an explicit up a flat marked sheet keeps its classes under a rise below tau times "
-    "its size [K9; the automatic axis ties two areas and picks one]"))
+# Closed by CUT-8h (K9): no area is compared, so no tie of two areas is left.
 def test_flat_marked_sheet_keeps_its_classes_under_a_rise_below_tolerance():
     classes = {}
     for rise in (1.e-7, 4.5e-4):  # a fan needs a non-zero rise
@@ -182,6 +191,19 @@ def test_flat_marked_sheet_keeps_its_classes_under_a_rise_below_tolerance():
         premise(rise < STRUCTURAL_TOLERANCE * size, "the rise is below tau times the sheet")
         classes[rise] = {r.patch_id: r.patch_class for r in solve(source)[0].filter_snapshot.patch_classes}
     assert classes[4.5e-4] == classes[1.e-7]
+
+
+def test_the_up_axis_classes_the_same_hall_by_how_it_stands():
+    """The shape is one, the classes follow the axis that was given: standing, on its side, on its back."""
+    horizontal = {}
+    for axis in range(3):
+        for sign in (1., -1.):
+            up = tuple(sign * (i == axis) for i in range(3))
+            context, _, _ = solve(_open_hall(), FilterOptions(world_up=up))
+            horizontal[axis, sign] = {context.topology_snapshot.patches[r.patch_id].source_face_ids[0]
+                                      for r in context.filter_snapshot.patch_classes if r.patch_class.value == "HORIZONTAL"}
+    assert [horizontal[axis, 1.] for axis in range(3)] == [{"f0", "f1"}, {"f2", "f3"}, {"f4"}]
+    assert all(horizontal[axis, 1.] == horizontal[axis, -1.] for axis in range(3))
 
 
 # =========================================================================== LAT-5 (DD-47) and LAT-7: island lines
@@ -210,7 +232,7 @@ GUARDED = {
 
 
 # A guard of DD-47, green: a line of the lattice is one line of the island that stitches its hinges.
-@pytest.mark.parametrize("filters", [FilterOptions(), FilterOptions(world_up=(0., 0., 1.))], ids=["auto", "up_z"])
+@pytest.mark.parametrize("filters", [FilterOptions(), FilterOptions(world_up=(0., 0., 1.))], ids=["no_up", "up_z"])
 @pytest.mark.parametrize("name", sorted(GUARDED))
 def test_a_lattice_line_is_one_island_line(name, filters):
     context, _, result = solve(GUARDED[name](), filters)
