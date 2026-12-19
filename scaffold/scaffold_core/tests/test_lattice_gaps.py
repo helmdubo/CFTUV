@@ -241,9 +241,10 @@ def test_the_chord_veto_never_drops_a_right_corner_line_silently():
 SOURCE_ORDER = (5, 6, 7, 8, 1, 2, 3, 4)  # the first rectangle in source order has the larger ids
 
 
-def _two_rectangles(eps):
-    """partition_lines over two disconnected right-corner rectangles in SOURCE_ORDER; L1 longer by a relative eps."""
-    lengths = {f"L{i}": 2. if i % 2 else 1. for i in SOURCE_ORDER}
+def _two_rectangles(eps, first=(2., 1.)):
+    """partition_lines over two disconnected right-corner rectangles in SOURCE_ORDER; L1 longer by a relative eps.
+    The rectangle L1-L4 is 2 x 1 m, L5-L8 has the sides first."""
+    lengths = {f"L{i}": (first if i > 4 else (2., 1.))[(i + 1) % 2] for i in SOURCE_ORDER}
     lengths["L1"] *= 1 + eps
     runs = [SimpleNamespace(id=f"r{i}", length=lengths[f"L{i}"], patch_id="p", loop_id="l") for i in SOURCE_ORDER]
     corners = [SimpleNamespace(kind=RunCornerKind.RIGHT, first_directional_evidence_id=f"r{base + k + 1}",
@@ -252,16 +253,16 @@ def _two_rectangles(eps):
     return partition_lines(runs, {f"r{i}": f"L{i}" for i in SOURCE_ORDER}, lengths, corners)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-II LAT-7: supports equal within tau give the island support to the first in source order [K5; "
-    "partition_lines without a rank is the solver's path (frame_free.bipartition_families): _support_seed ties by "
-    "isclose 1e-9, then by the order of the runs. The lattice (rank by tiers and the Layer 0 edge order) passes since "
-    "LAT-4; the island's seed is not changed in phase I, debt in lattice_budget.json]"))
 def test_supports_equal_within_tolerance_keep_the_support_of_source_order():
+    # Closed by CUT-8a (K5): the solver's path, partition_lines without a rank, ties its seed by tau.
     cases = {eps: _two_rectangles(eps) for eps in (0., 1.e-9, 6.e-8, 1.e-6)}
     premise(STRUCTURAL_TOLERANCE > 2 * 1.e-6, "every eps is within tau")
     premise(all(len(groups) == 4 for groups in cases.values()), "one rectangle is reached")
     assert _differing({"L5": 0, "L6": 1, "L7": 0, "L8": 1}, cases) == {}
+    # Beyond tau there is no tie: the longer rectangle is the support.
+    assert _two_rectangles(4 * STRUCTURAL_TOLERANCE) == {"L1": 0, "L2": 1, "L3": 0, "L4": 1}
+    # The support is the component of the largest total length, not the one of the longest line.
+    assert _two_rectangles(0., first=(1.6, 1.6)) == {"L5": 0, "L6": 1, "L7": 0, "L8": 1}
 
 
 def _tied_firsts(context, source, signature):

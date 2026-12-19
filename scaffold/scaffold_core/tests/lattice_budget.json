@@ -81,17 +81,17 @@
     },
     "plan": {
       "tolerance_calls": 17,
-      "float_thresholds": 26,
+      "float_thresholds": 25,
       "named_threshold_compares": 61,
       "raw_value_keys": 8,
       "round_calls": 8,
       "position_reads": 30
     },
     "solver": {
-      "tolerance_calls": 23,
+      "tolerance_calls": 22,
       "float_thresholds": 34,
       "named_threshold_compares": 75,
-      "raw_value_keys": 33,
+      "raw_value_keys": 32,
       "round_calls": 7,
       "position_reads": 22
     },
@@ -175,7 +175,7 @@
         "pipeline/height_layout.py": 18,
         "pipeline/patch_traits.py": 1,
         "pipeline/relief_stations.py": 2,
-        "user_filters/build.py": 4,
+        "user_filters/build.py": 3,
         "user_filters/model.py": 1
       },
       "named_threshold_compares": {
@@ -227,8 +227,7 @@
         "layer_5_runtime/relief_fill.py": 2,
         "layer_5_runtime/self_seams.py": 1,
         "layer_5_runtime/skeleton.py": 2,
-        "layer_5_runtime/slit_fill.py": 3,
-        "layer_5_runtime/transition_frame.py": 1
+        "layer_5_runtime/slit_fill.py": 3
       },
       "float_thresholds": {
         "layer_5_runtime/axis_solve.py": 5,
@@ -269,7 +268,7 @@
         "layer_5_runtime/quilt_fill.py": 4,
         "layer_5_runtime/relief_fill.py": 6,
         "layer_5_runtime/skeleton.py": 6,
-        "layer_5_runtime/transition_frame.py": 2,
+        "layer_5_runtime/transition_frame.py": 1,
         "layer_5_runtime/uv_quality.py": 3
       },
       "round_calls": {
@@ -333,14 +332,6 @@
           "layer_5_runtime/skeleton.py::surface_support"
         ],
         "growth": "LAT-2"
-      },
-      {
-        "removes": "ничья затравки острова по порядку исходников",
-        "slice": "LAT-7",
-        "why": "K5: partition_lines без rank — путь солвера (frame_free.bipartition_families); _support_seed берёт ничью по isclose 1e-9, затем первую линию в порядке исходников (CUT-1). Решётка (ранг по ярусам τ и порядку рёбер L0) с LAT-4 ничьи решает; затравка острова в фазе I не меняется (test_supports_equal_within_tolerance_keep_the_support_of_source_order, PHASE-II LAT-7)",
-        "anchors": [
-          "layer_3_relations/line_lattice.py::_support_seed"
-        ]
       },
       {
         "removes": "LAW_ERROR_MAX: сверка закона поверхности с 3D-поворотом по 5°, не по τ_angle",

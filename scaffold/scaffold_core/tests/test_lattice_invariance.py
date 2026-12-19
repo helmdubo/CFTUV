@@ -509,6 +509,41 @@ def test_ring_relations_and_plan_survive_micron_noise(seed):
         assert alike(reference, noisy, swap=True) == [], f"{microns} um at {offset} m"
 
 
+# --------------------------------------------------------------------------- the class boundary in ten places
+
+
+# Degrees about AXIS and a shift, all within 250 m of the origin: the place may mark a class, never choose it.
+TEN_PLACES = [(0., (0., 0., 0.)), (0., (50., 0., 0.)), (0., (200., 0., 0.)), (0., (0., 200., 0.)), (0., (50., 50., 50.)),
+              (13., (0., 0., 0.)), (77., (0., 0., 0.)), (13., (140., 140., 140.)), (77., (140., 140., 140.)),
+              (30., (0., 0., 200.))]
+
+
+def _chamfer(lean):
+    """A wall, a 10 cm chamfer lean degrees steeper than 45 and a roof, 30 cm long."""
+    angle = radians(45. + lean)
+    x, z = .1 * cos(angle), .1 * sin(angle)
+    profile = [(0., 0.), (0., 3.), (x, 3. + z), (x + 3., 3. + z)]
+    return _mesh("chamfer", {f"v{i}_{j}": (px, .3 * j, pz) for i, (px, pz) in enumerate(profile) for j in (0, 1)},
+                 {str(i): (f"v{i}_0", f"v{i}_1", f"v{i+1}_1", f"v{i+1}_0") for i in range(3)},
+                 [(f"v{i}_0", f"v{i}_1") for i in (1, 2)])
+
+
+@pytest.mark.parametrize("lean,cuts", [(.01, 1), (-.01, 1), (.002, 0)])
+def test_a_chamfer_at_the_class_boundary_keeps_its_plan_in_ten_places(lean, cuts):
+    # tau is 0.0057 degrees: beyond it the chamfer has a class of its own, within it wall and roof contradict.
+    plans, marks = [], set()
+    for degrees, shift in TEN_PLACES:
+        source = _chamfer(lean)
+        place = lambda p: _f32(tuple(a + b for a, b in zip(turned(p, degrees), shift)))
+        source = replace(source, vertices={k: replace(v, position=place(v.position)) for k, v in source.vertices.items()})
+        solved = solve(source, FilterOptions(world_up=turned((0., 0., 1.), degrees)))
+        plans.append(plan_signature(*solved) | {"classes": [c.patch_class for c in solved[0].filter_snapshot.patch_classes]})
+        marks |= {c.uncertain for c in solved[0].filter_snapshot.patch_classes}
+    assert len(plans[0]["cuts"]) == cuts
+    assert all(plan == plans[0] for plan in plans)
+    assert marks == {False, True}
+
+
 # --------------------------------------------------------------------------- E1: the stair wall, wide and tall
 
 

@@ -120,10 +120,8 @@ def test_row_wall_keeps_its_bridge_row_across_the_planarity_threshold():
 # ================================================================ LAT-7 / LAT-6: ties of the solver and the plan
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-II LAT-7: the same skeleton axis signs after rotating the ring by 13 degrees and moving it to R 78, "
-    "inside the envelope R <= 3000 [K4a; the frame root is chosen by raw area]"))
 def test_rotated_and_moved_ring_keeps_its_axis_signs():
+    # Closed by CUT-8a (K4a, K4b): the island's support seed ties by tau, not by the last bit of a length.
     roles, signs = _axes(solve(_exact_ring())[2])
     premise(len(signs) == 16, f"the ring has 16 signed runs, not {len(signs)}")
     moved_roles, moved_signs = _axes(solve(moved(_exact_ring(), 13., 64.))[2])
@@ -131,9 +129,6 @@ def test_rotated_and_moved_ring_keeps_its_axis_signs():
     assert moved_signs == signs
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-II LAT-7: the same skeleton axis signs under 1 um noise when four runs of 4 m tie "
-    "[K4b; the skeleton axis A reference is chosen by raw length]"))
 @pytest.mark.parametrize("seed", (23, 41, 59))
 def test_micron_noise_keeps_the_axis_signs_of_equal_runs(seed):
     roles, signs = _axes(solve(_exact_ring())[2])

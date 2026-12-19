@@ -146,7 +146,7 @@ def _occurrences(context, structure, semantics, ids, labels, islands, add):
             if patch in classes:
                 c = classes[patch]
                 attrs.update(filter_class=c.patch_class.value, class_rule=c.rule.value, angle_to_up=c.angle_degrees,
-                             angle_error_degrees=c.angle_error_degrees, face_angle_range_degrees=c.face_angle_range_degrees,
+                             face_angle_range_degrees=c.face_angle_range_degrees, class_uncertain=c.uncertain,
                              supporting_patch_ids=c.supporting_patch_ids)
             tag = roles[uid][0]["role"] if uid in roles else loop.side_status[i]
             face = next((f for f in faces if f is not None), patch)

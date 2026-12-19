@@ -15,6 +15,7 @@ import pytest
 from scaffold_core.pipeline.chain_relations import chain_relations
 from scaffold_core.layer_5_runtime.islands import build_islands, seam_rigidity
 from scaffold_core.layer_3_relations.model import DihedralKind
+from scaffold_core.layer_3_relations.roundoff import structural_match
 from scaffold_core.pipeline.inspection import inspect_chain_structure
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
@@ -166,7 +167,7 @@ def test_cove_has_conflicting_support_and_no_implicit_cut(segments, reverse):
     context = _extrude([(0., -2), *arc, (2, .1)], (1, segments + 1), reverse)
     filters = context.filter_snapshot
     record, = [r for r in filters.patch_classes if r.patch_class is PatchClass.UNRESOLVED]
-    assert abs(record.angle_degrees - 45) <= record.angle_error_degrees
+    assert structural_match(abs(radians(record.angle_degrees - 45)), 0.)
     assert len(record.supporting_patch_ids) == 2 and not filters.directives
     if segments > 1:
         low, high = record.face_angle_range_degrees
