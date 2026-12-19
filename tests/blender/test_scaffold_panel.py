@@ -355,9 +355,9 @@ def _overlay(mesh):
                            "Conflicts": 7, "Odd cycle": 1, "Ring": 6, "Nodes": 8, "Node": 8, "Defect +": 8,
                            "Uncertain": 0}
     assert len(view.points["Rect"]) == 36 and len(view.points["Line"]) == 48
-    assert not any(view.points[key] for key in ("Rim", "Deviation", "Rib", "Free", "Inexact"))
+    assert not any(view.points[key] for key in ("Rim", "Rib", "Free", "Inexact"))
     assert view.points["Spine"] == view.points["Line"]  # six rings around the cube, G0 DD-56
-    assert overlay._LAYERS["Spines"] == ("Spine", "Deviation", "Rib", "Free", "Inexact")
+    assert overlay._LAYERS["Spines"] == ("Spine", "Rib", "Free", "Inexact")
     obj, base, graph, traits, names, roles = geometry.call_args.args
     assert len(roles.pieces) == 24 and set(roles.pieces.values()) == {("Spine",)} and roles.compound == 6
     _overlay_traits(overlay, obj, base, graph, names, roles)
@@ -368,11 +368,10 @@ def _overlay(mesh):
     _overlay_nodes(overlay, view, obj, base, graph)
     _overlay_uncertain(overlay, view, obj, base, graph)
     uses = [u for loop in graph.loops for u in loop.uses]
-    # One role per piece: a via-belt segment of the planner, a rib, a free side, and a tie marked at its corner.
+    # One role per piece: a rib, a free side, and a tie marked at its corner.
     a, b, c, d = uses[:4]
-    path = replace(graph.spines[0], deviations=(b,))
     opening = SimpleNamespace(status="THROUGH_OPENING", reveals=(), sides=((a, b),))
-    graph = replace(graph, spines=(path,), openings=(opening,))
+    graph = replace(graph, openings=(opening,))
     tied = replace(roles, pieces={**roles.pieces, c.id: ("Rib",), d.id: (None,)}, inexact=(((a.id, 0, True), (b.id, 0, False)),))
     points, counts, labels = overlay._geometry(obj, base, graph, traits, names, tied)
     assert counts["Spines"] == 6 and counts["Rib"] == counts["Free"] == counts["Inexact"] == 1
@@ -384,17 +383,17 @@ def _overlay(mesh):
         corners = points["Line"][start:start + 8]
         assert all(corners[i - 1] is corners[i] for i in range(0, 8, 2))
     assert len(points["Rim"]) == 4 and all(p is points["Line"][i] for i, p in enumerate(points["Rim"]))
-    for key, use in (("Deviation", b), ("Rib", c), ("Free", d)):
+    for key, use in (("Rib", c), ("Free", d)):
         start = 2 * uses.index(use)
         assert len(points[key]) == 2
         assert all(p is points["Line"][start + i] for i, p in enumerate(points[key]))
-    assert len(points["Spine"]) == 2 * (len(uses) - 3)
+    assert len(points["Spine"]) == 2 * (len(uses) - 2)
     # The mark starts at the common corner and runs a short way along each side.
     near, first, near_too, second = points["Inexact"]
     assert near is points["Line"][1] and near_too is points["Line"][2] and near == near_too
     for end, far in ((first, points["Line"][0]), (second, points["Line"][3])):
         assert 0 < (end - near).length < .46 * (far - near).length and (end - near).angle(far - near) < 1e-3
-    assert overlay._STYLE["Spine"][2] == overlay._STYLE["Deviation"][2] > overlay._STYLE["Rib"][2] > overlay._STYLE["Free"][2]
+    assert overlay._STYLE["Spine"][2] > overlay._STYLE["Rib"][2] > overlay._STYLE["Free"][2]
     assert overlay._STYLE["Rib"][2] > overlay._STYLE["Rim"][2]
     with patch.object(overlay.scaffold_graph, "quilt_faces", side_effect=ValueError("NO_QUILTS")):
         try:
