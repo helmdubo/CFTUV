@@ -19,8 +19,6 @@ FORBIDDEN_TOKENS = (
     "WALL",
     "FLOOR",
     "SLOPE",
-    "AlignmentClass",
-    "PatchAxes",
     "WorldOrientation",
     "DihedralKind",
     "Feature",

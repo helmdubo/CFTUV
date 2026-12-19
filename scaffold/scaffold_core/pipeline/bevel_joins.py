@@ -13,7 +13,7 @@ from math import fsum
 
 from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
 from scaffold_core.layer_2_geometry.measures import dot, float32_radius
-from scaffold_core.layer_3_relations.alignment import chain_order
+from scaffold_core.layer_3_relations.line_lattice import chain_order
 from scaffold_core.layer_3_relations.build import is_normal_patch_adjacency
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
 from scaffold_core.layer_4_features.model import FeatureConstraintKind

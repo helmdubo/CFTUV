@@ -539,8 +539,6 @@ def relation_summary_to_dict(
         "patch_adjacency_count": len(relations.patch_adjacencies),
         "chain_directional_run_count": len(chain_directional_runs),
         "patch_chain_directional_evidence_count": len(relations.patch_chain_directional_evidence),
-        "alignment_class_count": len(relations.alignment_classes),
-        "patch_axes_count": len(relations.patch_axes),
         "loop_corner_count": len(relations.loop_corners),
         "patch_chain_shape_relation_count": len(relations.patch_chain_shape_relations),
         "patch_chain_shape_kind_counts": _patch_chain_shape_kind_counts(relations),
@@ -620,20 +618,6 @@ def relation_summary_to_dict(
                 key=lambda item: item.id,
             )
         ],
-        "alignment_classes": [
-            {
-                "id": alignment_class.id,
-                "kind": str(alignment_class.kind.value),
-                "member_directional_evidence_ids": list(alignment_class.member_directional_evidence_ids),
-                "patch_ids": [str(patch_id) for patch_id in alignment_class.patch_ids],
-                "dominant_direction": list(alignment_class.dominant_direction),
-                "confidence": alignment_class.confidence,
-            }
-            for alignment_class in sorted(
-                relations.alignment_classes,
-                key=lambda item: item.id,
-            )
-        ],
         "loop_corners": [
             _loop_corner_to_dict(corner)
             for corner in sorted(relations.loop_corners, key=lambda item: item.id)
@@ -642,22 +626,6 @@ def relation_summary_to_dict(
         "run_endpoint_junctions": [
             _run_endpoint_junction_to_dict(junction)
             for junction in sorted(relations.run_endpoint_junctions, key=lambda item: item.id)
-        ],
-        "patch_axes": [
-            {
-                "patch_id": str(patch_axes.patch_id),
-                "source": str(patch_axes.source.value),
-                "primary_alignment_class_id": patch_axes.primary_alignment_class_id,
-                "secondary_alignment_class_id": patch_axes.secondary_alignment_class_id,
-                "primary_direction": list(patch_axes.primary_direction),
-                "secondary_direction": list(patch_axes.secondary_direction),
-                "confidence": patch_axes.confidence,
-                "candidate_scores": _patch_axes_candidate_scores(patch_axes),
-            }
-            for patch_axes in sorted(
-                relations.patch_axes.values(),
-                key=lambda item: str(item.patch_id),
-            )
         ],
     })
     return summary
@@ -726,12 +694,6 @@ def _patch_chain_shape_relation_to_dict(relation) -> dict[str, object]:
         "law_error_max": relation.law_error_max,
         "confidence": relation.confidence,
     }
-
-
-def _patch_axes_candidate_scores(patch_axes) -> list[dict[str, object]]:
-    if not patch_axes.evidence:
-        return []
-    return list(patch_axes.evidence[0].data.get("candidate_scores", ()))
 
 
 def _local_face_fan_to_dict(facts) -> dict[str, object]:

@@ -149,8 +149,6 @@ def test_inspection_default_output_is_compact() -> None:
         "patch_chain_directional_evidence_count": 8,
         "loop_corner_count": 2,
         # The top square is cut at its four corners; the box rim is one line.
-        "alignment_class_count": 2,
-        "patch_axes_count": 2,
         "patch_chain_shape_relation_count": 5,
         "patch_chain_shape_kind_counts": {
             "SURFACE_LINE": 5,

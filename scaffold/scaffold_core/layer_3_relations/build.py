@@ -17,7 +17,6 @@ from scaffold_core.layer_0_source.snapshot import SourceMeshSnapshot
 from scaffold_core.layer_1_topology.model import PatchChain, SurfaceModel
 from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot
 from scaffold_core.layer_2_geometry.measures import cross, direction_roundoff, length, scale, signed_dihedral
-from scaffold_core.layer_3_relations.alignment import build_alignment_classes, build_patch_axes, source_order
 from scaffold_core.layer_3_relations.chain_refinement import (
     build_patch_chain_directional_evidence,
     build_patch_chain_spans,
@@ -88,13 +87,6 @@ def build_relation_snapshot(
     )
     rounded = {(p.patch_chain_id, frozenset(p.segment_indices)) for p in patch_chain_shape_relations if p.tangent_arc}
     run_bridged_corner_relations = build_run_bridged_corner_relations(run_corner_relations, patch_chain_spans, rounded)
-    order = source_order(patch_chain_directional_evidence, topology, source)
-    alignment_classes = build_alignment_classes(patch_chain_directional_evidence, order)
-    patch_axes = build_patch_axes(
-        topology,
-        patch_chain_directional_evidence,
-        alignment_classes,
-    )
     snapshot = RelationSnapshot(
         patch_adjacencies=patch_adjacencies,
         patch_chain_directional_evidence=patch_chain_directional_evidence,
@@ -103,8 +95,6 @@ def build_relation_snapshot(
         run_endpoint_junctions=run_endpoint_junctions,
         run_corner_relations=run_corner_relations,
         run_bridged_corner_relations=run_bridged_corner_relations,
-        alignment_classes=alignment_classes,
-        patch_axes=patch_axes,
         patch_chain_shape_relations=patch_chain_shape_relations,
         # Shared topological readings for strip, bevel and profile planning.
         patch_quad_ladder_relations=build_patch_quad_ladder_relations(topology, source),

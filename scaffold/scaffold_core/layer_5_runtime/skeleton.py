@@ -641,7 +641,7 @@ def _strip_layout(strip, runs, node_by_run_end, diagnostics, source_edges):
     if strip.rail_pair is not None:
         # A change of diagonals can rotate the starting use of the loop.
         # Choose the positive rail by its own profile, never by face order:
-        # a tie by its first edge in the source (alignment.chain_order).
+        # a tie by its first edge in the source (line_lattice.chain_order).
         place = {edge: i for i, edge in enumerate(source_edges)}
 
         def rank(index):

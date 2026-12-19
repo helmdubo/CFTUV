@@ -40,21 +40,6 @@ class DihedralKind(str, Enum):
     CONCAVE = "CONCAVE"
 
 
-class AlignmentClassKind(str, Enum):
-    """Conservative G3c2 alignment grouping kind."""
-
-    LINEAR = "LINEAR"
-    UNKNOWN = "UNKNOWN"
-
-
-class PatchAxisSource(str, Enum):
-    """Conservative G3c3 patch-axis selection source."""
-
-    DUAL_ALIGNMENT = "DUAL_ALIGNMENT"
-    SINGLE_ALIGNMENT = "SINGLE_ALIGNMENT"
-    NO_ALIGNMENT = "NO_ALIGNMENT"
-
-
 class PatchChainEndpointRole(str, Enum):
     """One end of a directional run in the walk of its use."""
 
@@ -127,29 +112,6 @@ class PatchChainDirectionalEvidence:
     evidence: tuple[Evidence, ...] = ()
     shape_kind: PatchChainShapeKind | None = None
     shape_relation_id: str | None = None
-
-
-@dataclass(frozen=True)
-class AlignmentClass:
-    id: str
-    member_directional_evidence_ids: tuple[str, ...]
-    patch_ids: tuple[PatchId, ...]
-    dominant_direction: Vector3
-    kind: AlignmentClassKind
-    confidence: float
-    evidence: tuple[Evidence, ...] = ()
-
-
-@dataclass(frozen=True)
-class PatchAxes:
-    patch_id: PatchId
-    primary_alignment_class_id: str | None
-    secondary_alignment_class_id: str | None
-    primary_direction: Vector3
-    secondary_direction: Vector3
-    source: PatchAxisSource
-    confidence: float
-    evidence: tuple[Evidence, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -382,8 +344,6 @@ class RelationSnapshot:
     run_endpoint_junctions: tuple[RunEndpointJunction, ...] = ()
     run_corner_relations: tuple[RunCornerRelation, ...] = ()
     run_bridged_corner_relations: tuple[RunBridgedCornerRelation, ...] = ()
-    alignment_classes: tuple[AlignmentClass, ...] = ()
-    patch_axes: Mapping[PatchId, PatchAxes] = field(default_factory=dict)
     patch_chain_shape_relations: tuple[PatchChainShapeRelation, ...] = ()
     patch_quad_ladder_relations: tuple[PatchQuadLadderRelation, ...] = ()
     diagnostics: tuple[Diagnostic, ...] = ()

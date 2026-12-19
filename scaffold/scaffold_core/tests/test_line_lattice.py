@@ -146,3 +146,22 @@ def test_long_raked_end_cannot_hide_the_shared_generator_of_a_folded_wall_and_it
         assert set(roles[k] for k in window) == {"AXIS_A", "AXIS_B"}
         assert roles["v5"] == roles["v10"] == roles["v3"]
         assert roles["v6"] == roles["v9"]
+
+
+def test_the_two_sides_of_a_seam_come_in_the_source_order_of_their_patches_not_by_id() -> None:
+    # LAT-4 review G: the two sides of one Chain share their smallest Layer 0 edge index; the side whose patch
+    # holds the smaller Layer 0 face index comes first (source_order), never the id.
+    # Face fb comes first in the source but its patch id sorts after fa's.
+    from scaffold_core.layer_3_relations.line_lattice import source_order
+    from scaffold_core.tests.fixtures.strip_patches import _mesh
+
+    points = {"a": (0., 0., 0.), "b": (1., 0., 0.), "c": (1., 1., 0.), "d": (0., 1., 0.), "e": (2., 0., 0.),
+              "f": (2., 1., 0.)}
+    source = _mesh("two_sides", points, {"fb": ["b", "e", "f", "c"], "fa": ["a", "b", "c", "d"]},
+                   seam_edges=(("b", "c"),))
+    context = run_pass_1_relations(run_pass_0(source))
+    runs = context.relation_snapshot.patch_chain_directional_evidence
+    order = source_order(runs, context.topology_snapshot, context.source_snapshot)
+    seam = sorted((e for e in runs if e.source_edge_ids == ("e_b_c",)), key=lambda e: order[e.id])
+    assert [str(e.patch_id) for e in seam] == ["patch:seed:fb", "patch:seed:fa"]
+    assert [e.id for e in seam] != sorted(e.id for e in seam)

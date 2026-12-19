@@ -37,9 +37,9 @@ from scaffold_core.layer_2_geometry.measures import (
     EPSILON, add, angle_between, cross, dot, length, max_station_error, normalize, scale,
     signed_dihedral, subtract,
 )
-from scaffold_core.layer_3_relations.alignment import source_order
 from scaffold_core.layer_3_relations.model import (
     DihedralKind,
+    PatchChainDirectionalEvidence,
     PatchChainEndpointRole,
     PatchChainShapeKind,
     RelationSnapshot,
@@ -283,6 +283,41 @@ class MeshLattice:
 
 
 # =========================================================================== one index per mesh
+
+
+def source_order(
+    runs: tuple[PatchChainDirectionalEvidence, ...],
+    topology: SurfaceModel,
+    source: SourceMeshSnapshot | None,
+) -> dict[str, tuple[int, ...]]:
+    """The source order of runs (DD-56, LAT-4), one definition for the lattice and the plan; never an id.
+
+    The smallest Layer 0 edge index of a run; the two sides of one Chain share it, so then the smallest Layer 0
+    face index of the run's patch, the loop's place in its patch, the use's place in the loop and the run's place
+    on its use's walk. Without the source the edge and face keys tie and the rest decides.
+    """
+    edge_index = {edge: i for i, edge in enumerate(source.edges)} if source is not None else {}
+    face_index = {face: i for i, face in enumerate(source.faces)} if source is not None else {}
+    first_face = {patch_id: min((face_index[face] for face in patch.source_face_ids if face in face_index),
+                                default=len(face_index)) for patch_id, patch in topology.patches.items()}
+    loop_place = {loop_id: i for patch in topology.patches.values() for i, loop_id in enumerate(patch.loop_ids)}
+    walk = defaultdict(int)
+    order = {}
+    for e in runs:
+        first_edge = min((edge_index[edge] for edge in e.source_edge_ids if edge in edge_index), default=len(edge_index))
+        order[e.id] = (first_edge, first_face.get(e.patch_id, len(face_index)), loop_place.get(e.loop_id, 0),
+                       e.position_in_loop, walk[e.patch_chain_id])
+        walk[e.patch_chain_id] += 1
+    return order
+
+
+def chain_order(topology: SurfaceModel, source: SourceMeshSnapshot) -> dict[ChainId, int]:
+    """The source order of Chains: their smallest Layer 0 edge index, the first key of source_order.
+
+    The one witness that parts seams no measure can part. Two Chains share no edge, so it never ties.
+    """
+    edge_index = {edge: i for i, edge in enumerate(source.edges)}
+    return {key: min(edge_index[edge] for edge in chain.source_edge_ids) for key, chain in topology.chains.items()}
 
 
 class _Index:

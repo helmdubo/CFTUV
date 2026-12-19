@@ -72,10 +72,10 @@
   },
   "budget": {
     "lattice": {
-      "tolerance_calls": 90,
+      "tolerance_calls": 86,
       "float_thresholds": 17,
-      "named_threshold_compares": 83,
-      "raw_value_keys": 12,
+      "named_threshold_compares": 78,
+      "raw_value_keys": 10,
       "round_calls": 1,
       "position_reads": 11
     },
@@ -111,7 +111,6 @@
         "layer_2_geometry/facts.py": 3,
         "layer_2_geometry/measures.py": 3,
         "layer_2_geometry/profile_translation.py": 2,
-        "layer_3_relations/alignment.py": 4,
         "layer_3_relations/build.py": 2,
         "layer_3_relations/chain_refinement.py": 9,
         "layer_3_relations/line_lattice.py": 16,
@@ -136,7 +135,6 @@
         "layer_2_geometry/build.py": 11,
         "layer_2_geometry/measures.py": 17,
         "layer_2_geometry/profile_translation.py": 4,
-        "layer_3_relations/alignment.py": 5,
         "layer_3_relations/chain_plane.py": 1,
         "layer_3_relations/chain_refinement.py": 3,
         "layer_3_relations/line_lattice.py": 1,
@@ -149,7 +147,6 @@
         "layer_4_features/transitions.py": 1
       },
       "raw_value_keys": {
-        "layer_3_relations/alignment.py": 2,
         "layer_3_relations/chain_refinement.py": 1,
         "layer_3_relations/line_lattice.py": 4,
         "layer_3_relations/quad_ladders.py": 3,
@@ -321,17 +318,6 @@
           "layer_3_relations/line_lattice.py": 1
         }
       }
-    },
-    "CUT-3": {
-      "note": "Догадка о верхе сама собирает направления прогонов в пространстве (_shell_directions): до CUT-3 это делал build_alignment_classes в группе решётки. Решение переехало, не прибавилось: после CUT-4, когда уходит alignment.py, у решётки станет на 4 вызова допуска и 5 сравнений меньше.",
-      "plan": {
-        "tolerance_calls": {
-          "user_filters/build.py": 1
-        },
-        "named_threshold_compares": {
-          "user_filters/build.py": 1
-        }
-      }
     }
   },
   "moves": {
@@ -353,16 +339,6 @@
           "layer_5_runtime/skeleton.py::surface_support"
         ],
         "growth": "LAT-2"
-      },
-      {
-        "removes": "PatchAxes",
-        "slice": "LAT-6",
-        "why": "оси патча — группы решётки",
-        "anchors": [
-          "layer_3_relations/model.py::PatchAxes",
-          "layer_3_relations/model.py::RelationSnapshot.patch_axes"
-        ],
-        "growth": "CUT-3"
       },
       {
         "removes": "ничья затравки острова по порядку исходников",

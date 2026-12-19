@@ -38,13 +38,6 @@ DISPLAY = ("scaffold_core.pipeline.inspection", "scaffold_core.pipeline.uv_graph
 GENERATED = {"__eq__", "__hash__", "__repr__", "__init__", "__post_init__"}
 
 UNREAD = {
-    # AlignmentClass and PatchAxes.
-    "CUT-4": {
-        "AlignmentClass": "evidence kind patch_ids",
-        "PatchAxes": "confidence evidence patch_id primary_alignment_class_id primary_direction "
-                     "secondary_alignment_class_id secondary_direction source",
-        "RelationSnapshot": "alignment_classes patch_axes",
-    },
     # The lever of a closure decides nothing. belt_proposal reads the sections, but only on the Tier 3 mesh "rounded".
     "CUT-5": {
         "LatticeClosure": "lever",
@@ -130,7 +123,7 @@ UNREAD = {
         "VertexGeometryFacts": "vertex_id",
     },
 }
-UNREAD_COUNT = 152  # 195 of CUT-3; CUT-4 removed 45 with the families and the scaffold graph,
+UNREAD_COUNT = 139  # 195 of CUT-3; CUT-4 removed 58 with the families, the scaffold graph and the axes of a patch,
 # and took the last reader off two
 
 
