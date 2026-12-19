@@ -553,7 +553,7 @@ def joined_strip_guides(context: PipelineContext, binding: BevelBinding, result:
             sk = skeletons[key]
             if sk.frame != FRAME_FREE or key in pinned or sk.ladder_pins or sk.ladder_ties:
                 raise ValueError("STRIP_GUIDE_FIXED")
-            if (key in unresolved or sk.node_frame_mismatches or sk.rail_frame_conflicts
+            if (key in unresolved or sk.node_frame_mismatches or sk.line_frame_conflicts
                     or sk.axis_a.contradiction_by_run or sk.axis_b.contradiction_by_run
                     or result.axis_parallel_violations or result.seam_length_mismatches):
                 raise ValueError("STRIP_GUIDE_CONFLICT")

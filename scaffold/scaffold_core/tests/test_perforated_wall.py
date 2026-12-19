@@ -88,7 +88,7 @@ def test_curved_wall_keeps_openings_and_both_returns_in_one_frame(straighten, be
     skeleton, = r.skeletons
     assert skeleton.frame == "UNFOLDED"
     assert not skeleton.axis_a.contradiction_by_run and not skeleton.axis_b.contradiction_by_run
-    assert not r.node_frame_mismatches and not r.rail_frame_conflicts
+    assert not r.node_frame_mismatches and not r.line_frame_conflicts
     assert not r.axis_parallel_violations and not r.seam_length_mismatches
     (developed_patch, points), = island.frame.developments
     assert developed_patch == wall.id

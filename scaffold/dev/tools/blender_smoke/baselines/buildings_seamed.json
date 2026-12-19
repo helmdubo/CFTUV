@@ -24,7 +24,7 @@
    "TOPOLOGY_CHAIN_SEAM_SELF": 1,
    "TOPOLOGY_CHAIN_SHARED": 2
   },
-  "rail_frame_conflicts": 0,
+  "line_frame_conflicts": 0,
   "residual_ok": true,
   "rigid_islands": 2,
   "seam_mismatches": 0,
@@ -61,7 +61,7 @@
   "pipeline_codes": {
    "TOPOLOGY_CHAIN_BORDER": 2
   },
-  "rail_frame_conflicts": 0,
+  "line_frame_conflicts": 0,
   "residual_ok": true,
   "rigid_islands": 2,
   "seam_mismatches": 0,
@@ -100,7 +100,7 @@
    "TOPOLOGY_CHAIN_BORDER": 489,
    "TOPOLOGY_CHAIN_SHARED": 1472
   },
-  "rail_frame_conflicts": 0,
+  "line_frame_conflicts": 0,
   "residual_ok": false,
   "rigid_islands": 109,
   "seam_mismatches": 0,
@@ -139,7 +139,7 @@
    "TOPOLOGY_CHAIN_BORDER": 489,
    "TOPOLOGY_CHAIN_SHARED": 1472
   },
-  "rail_frame_conflicts": 0,
+  "line_frame_conflicts": 0,
   "residual_ok": false,
   "rigid_islands": 109,
   "seam_mismatches": 0,
@@ -177,7 +177,7 @@
    "TOPOLOGY_CHAIN_BORDER": 62,
    "TOPOLOGY_CHAIN_SHARED": 32
   },
-  "rail_frame_conflicts": 0,
+  "line_frame_conflicts": 0,
   "residual_ok": true,
   "rigid_islands": 28,
   "seam_mismatches": 0,
@@ -215,7 +215,7 @@
    "TOPOLOGY_CHAIN_BORDER": 13,
    "TOPOLOGY_CHAIN_SHARED": 13
   },
-  "rail_frame_conflicts": 0,
+  "line_frame_conflicts": 0,
   "residual_ok": true,
   "rigid_islands": 2,
   "seam_mismatches": 0,
@@ -253,7 +253,7 @@
    "TOPOLOGY_CHAIN_BORDER": 4,
    "TOPOLOGY_CHAIN_SHARED": 5
   },
-  "rail_frame_conflicts": 0,
+  "line_frame_conflicts": 0,
   "residual_ok": true,
   "rigid_islands": 2,
   "seam_mismatches": 0,
@@ -291,7 +291,7 @@
    "TOPOLOGY_CHAIN_BORDER": 25,
    "TOPOLOGY_CHAIN_SHARED": 84
   },
-  "rail_frame_conflicts": 0,
+  "line_frame_conflicts": 0,
   "residual_ok": true,
   "rigid_islands": 9,
   "seam_mismatches": 0,
@@ -328,7 +328,7 @@
   "pipeline_codes": {
    "TOPOLOGY_CHAIN_BORDER": 3
   },
-  "rail_frame_conflicts": 0,
+  "line_frame_conflicts": 0,
   "residual_ok": true,
   "rigid_islands": 3,
   "seam_mismatches": 0,
@@ -366,7 +366,7 @@
    "TOPOLOGY_CHAIN_BORDER": 270,
    "TOPOLOGY_CHAIN_SHARED": 744
   },
-  "rail_frame_conflicts": 0,
+  "line_frame_conflicts": 0,
   "residual_ok": false,
   "rigid_islands": 55,
   "seam_mismatches": 0,
@@ -404,7 +404,7 @@
    "TOPOLOGY_CHAIN_BORDER": 90,
    "TOPOLOGY_CHAIN_SHARED": 295
   },
-  "rail_frame_conflicts": 0,
+  "line_frame_conflicts": 0,
   "residual_ok": false,
   "rigid_islands": 31,
   "seam_mismatches": 0,
@@ -441,7 +441,7 @@
   "pipeline_codes": {
    "TOPOLOGY_CHAIN_BORDER": 3
   },
-  "rail_frame_conflicts": 0,
+  "line_frame_conflicts": 0,
   "residual_ok": true,
   "rigid_islands": 1,
   "seam_mismatches": 0,
@@ -479,7 +479,7 @@
    "PATCH_CHAIN_SHAPE_LAW_MISMATCH": 1,
    "TOPOLOGY_CHAIN_BORDER": 1
   },
-  "rail_frame_conflicts": 0,
+  "line_frame_conflicts": 0,
   "residual_ok": true,
   "rigid_islands": 1,
   "seam_mismatches": 0,

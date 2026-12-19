@@ -82,7 +82,7 @@ class SolveResult:
     patch_by_source_face: Mapping[str, str] = field(default_factory=dict)
     node_frame_mismatches: tuple[str, ...] = ()
     vertex_by_face_corner: Mapping[tuple[str, str], str] = field(default_factory=dict)
-    rail_frame_conflicts: tuple[str, ...] = ()
+    line_frame_conflicts: tuple[str, ...] = ()
     # The UV cut set as data (plan Slice AH): tree seams and proven closures lie
     # inside one quilt and are not cuts; every other Chain shared by two
     # patch uses is a cut, and so are the source edges listed here.
@@ -218,10 +218,10 @@ def _solve_assembly(context, topology: QuiltTopology, structural_rows, *, develo
             for node in skeleton.node_frame_mismatches
         ),
         vertex_by_face_corner=vertex_by_face_corner,
-        rail_frame_conflicts=tuple(
+        line_frame_conflicts=tuple(
             f"{skeleton.island_id}:{conflict}"
             for skeleton in skeletons
-            for conflict in skeleton.rail_frame_conflicts
+            for conflict in skeleton.line_frame_conflicts
         ),
         stitched_chain_ids=topology.stitched_chain_ids,
         uv_cut_chain_ids=topology.uv_cut_chain_ids,

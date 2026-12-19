@@ -189,5 +189,5 @@ def check_slope_frames(bands: tuple[SlopeBand, ...], result: SolveResult) -> Non
     if result.has_invalid_skeleton(affected):
         raise ValueError("SLOPE_BAND_INVALID_SKELETON")
     frames = {s.island_id: s for s in result.skeletons}
-    if any(i not in frames or frames[i].node_frame_mismatches or frames[i].rail_frame_conflicts for i in affected):
+    if any(i not in frames or frames[i].node_frame_mismatches or frames[i].line_frame_conflicts for i in affected):
         raise ValueError("SLOPE_BAND_FRAME_CONFLICT")

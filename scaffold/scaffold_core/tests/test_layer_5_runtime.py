@@ -256,7 +256,7 @@ def test_artist_multiseam_band_rims_open_where_the_island_cuts_them() -> None:
     for first, second in hinges:
         assert evidence[first].parent_chain_id == evidence[second].parent_chain_id in result.stitched_chain_ids
         assert signs[first] == -signs[second]
-    assert result.rail_frame_conflicts == ()
+    assert result.line_frame_conflicts == ()
 
 
 def test_capped_odd_strip_prism_band_unwraps_to_an_exact_rectangle() -> None:
@@ -313,7 +313,7 @@ def test_artist_walls_captures_keep_g5a_invariants() -> None:
         # dropped 16 before; its f14 and f15 cross runs are the jogs).
         assert not any("contradictory" in diagnostic for diagnostic in result.diagnostics), name
         # Every island line runs one way along its axis in the unfolded frame.
-        assert result.rail_frame_conflicts == (), name
+        assert result.line_frame_conflicts == (), name
 
 
 def test_fully_seamed_box_unfolds_as_one_consistent_island() -> None:
@@ -1001,7 +1001,7 @@ def test_rigid_seams_enter_the_island_tree_first() -> None:
     floor_b_roles = {role for run_id, role in skeleton.axis_role_by_run.items() if ":f_floor_b:" in run_id}
     assert floor_b_roles == {"AXIS_A", "AXIS_B"}
     assert result.node_frame_mismatches == ()
-    assert result.rail_frame_conflicts == ()
+    assert result.line_frame_conflicts == ()
 
 
 def test_rigid_seam_is_a_straight_hinge_or_coplanar_join_of_planar_unwarped_patches() -> None:
@@ -1192,7 +1192,7 @@ def test_island_cut_opens_the_rings_of_a_two_seam_tube() -> None:
 
     assert len(rings) == 2 and rings <= _island_lines(skeleton)
     assert all(run in skeleton.orientation_by_run for ring in rings for run in ring)
-    assert result.rail_frame_conflicts == ()
+    assert result.line_frame_conflicts == ()
 
 
 def test_reflex_corner_island_lines_agree_with_the_unfolded_frame() -> None:
@@ -1209,7 +1209,7 @@ def test_reflex_corner_island_lines_agree_with_the_unfolded_frame() -> None:
     (skeleton,) = result.skeletons
 
     assert skeleton.frame == "UNFOLDED"
-    assert result.rail_frame_conflicts == ()
+    assert result.line_frame_conflicts == ()
     assert skeleton.line_by_run[run_on["e_a_bottom"]] != skeleton.line_by_run[run_on["e_b_notch_bottom"]]
     assert skeleton.line_by_run[run_on["e_a_top"]] == skeleton.line_by_run[run_on["e_b_top"]]
 
@@ -1244,9 +1244,9 @@ def test_framed_island_reports_an_island_line_against_its_frame() -> None:
     folded = replace(lattice, following={**lattice.following, first: (second, None)})
     result = run_skeleton_solve(replace(context, relation_snapshot=replace(relations, line_lattice=folded)))
 
-    assert run_skeleton_solve(context).rail_frame_conflicts == ()
+    assert run_skeleton_solve(context).line_frame_conflicts == ()
     assert all(skeleton.frame == "UNFOLDED" for skeleton in result.skeletons)
-    assert any("island line runs against the unfolded frame" in conflict for conflict in result.rail_frame_conflicts)
+    assert any("island line runs against the unfolded frame" in conflict for conflict in result.line_frame_conflicts)
 
 
 def test_frame_free_island_takes_its_lines_from_the_lattice_and_turns_only_whole_lines() -> None:

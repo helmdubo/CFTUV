@@ -158,7 +158,7 @@ def solve_quilts(plan: QuiltPlan, *, structural_rows: bool):
     check_slope_frames(plan.slopes, result)
     if plan.walls:
         if (result.has_invalid_skeleton(plan.walls)
-                or any(s.rail_frame_conflicts or s.node_frame_mismatches
+                or any(s.line_frame_conflicts or s.node_frame_mismatches
                        for s in result.skeletons if s.island_id in plan.walls)):
             raise ValueError("WALL_BELT_FRAME")
         if not plan.walls <= {s.island_id for s in result.skeletons

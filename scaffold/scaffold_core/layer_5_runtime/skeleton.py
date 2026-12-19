@@ -126,7 +126,7 @@ class IslandSkeleton:
     frame: str = FRAME_FREE
     node_frame_mismatches: tuple[str, ...] = ()
     vertex_by_run_end: Mapping[tuple[str, str], str] = field(default_factory=dict)
-    rail_frame_conflicts: tuple[str, ...] = ()
+    line_frame_conflicts: tuple[str, ...] = ()
     # Vector of a bridge from a bridged right corner or a certified strip.
     bridge_vector_by_run: Mapping[str, tuple[float, float]] = field(default_factory=dict)
     # Ladder island: (vertex occurrence, patch) -> (source vertex, (u, v)) of
@@ -409,7 +409,7 @@ def _island_skeleton(island, assembly, relations, geometry, lookups, strip=None,
             if axes is not None:
                 frame_coordinates = _frame_coordinates(points, axes)
     # A strip island takes its axes from the constraint, not from its lines: the check does not apply to it.
-    rail_conflicts = () if strip_layout is not None or frame is None else _line_conflicts(walked, roles, signs)
+    line_conflicts = () if strip_layout is not None or frame is None else _line_conflicts(walked, roles, signs)
     fits = _fit_axes(runs, roles, signs, node_by_run_end, length_of, bridge_vectors)
     if drift is None and strip_layout is None:
         drift = max(fit.drift for fit in fits)
@@ -480,7 +480,7 @@ def _island_skeleton(island, assembly, relations, geometry, lookups, strip=None,
         frame=layout,
         node_frame_mismatches=mismatches,
         vertex_by_run_end=vertex_by_run_end,
-        rail_frame_conflicts=rail_conflicts,
+        line_frame_conflicts=line_conflicts,
         bridge_vector_by_run=bridge_vectors,
         quilt_ladder_by_patch=ladder_outcomes,
         ladder_ties=ladder_ties,

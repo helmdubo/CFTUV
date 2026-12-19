@@ -156,7 +156,7 @@ island does not stitch, G0 DD-47) against the frame:
 
 ```text
 closed_island_lines                  lines the island leaves without ends: unsigned
-rail_frame_conflicts                 lines that run against the frame (must be 0)
+line_frame_conflicts                 lines that run against the frame (must be 0)
 ```
 
 Corner turn metrics read the Layer 3 RIGHT run corners and bridged right

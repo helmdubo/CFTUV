@@ -132,7 +132,7 @@ def test_skip_when_pins_rigid_frame_or_conflict_already_claim_the_chart(arc):
     rigid = replace(result, skeletons=(replace(first, frame="UNFOLDED"), *rest))
     for fixed in (pinned, rigid):
         assert joined_strip_guides(plan, binding, fixed) == ({}, ("STRIP_GUIDE_FIXED island:0",))
-    conflicting = replace(result, skeletons=(replace(first, rail_frame_conflicts=("conflict",)), *rest))
+    conflicting = replace(result, skeletons=(replace(first, line_frame_conflicts=("conflict",)), *rest))
     assert joined_strip_guides(plan, binding, conflicting) == ({}, ("STRIP_GUIDE_CONFLICT island:0",))
 
 

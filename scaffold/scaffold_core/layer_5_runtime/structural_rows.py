@@ -200,7 +200,7 @@ def align_rows(context, skeleton, runs, lookups, frame, drift, stations, corners
                     pending.append((label, records))
             if not pending:
                 continue
-            if skeleton.node_frame_mismatches or skeleton.rail_frame_conflicts:
+            if skeleton.node_frame_mismatches or skeleton.line_frame_conflicts:
                 reason = "FRAME"
             else:
                 adjusted, reason = align_axis_rows(

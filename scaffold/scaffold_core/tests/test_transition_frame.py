@@ -95,7 +95,7 @@ def test_warped_fringe_preserves_the_certified_frame_and_both_hosts():
     skeleton, = result.skeletons
     assert skeleton.frame == "UNFOLDED"
     assert not any(axis.contradiction_by_run for axis in (skeleton.axis_a, skeleton.axis_b))
-    assert not result.node_frame_mismatches and not result.rail_frame_conflicts
+    assert not result.node_frame_mismatches and not result.line_frame_conflicts
     assert not result.seam_length_mismatches and not result.axis_parallel_violations
     pins = {(p.patch_id, p.source_vertex_id): p.uv for p in result.vertices if p.pinned}
     for fid, face in source.faces.items():

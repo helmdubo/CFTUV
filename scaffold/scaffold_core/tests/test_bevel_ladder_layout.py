@@ -135,8 +135,8 @@ def _check_ladder_island(context, solve, constraint) -> None:
     # No solve: no length equation, zero residual, and no rail/line check (invariant 6 does not apply).
     assert skeleton.axis_a.equation_count == skeleton.axis_b.equation_count == 0
     assert skeleton.axis_a.residual_max == skeleton.axis_b.residual_max == 0.0
-    assert skeleton.rail_frame_conflicts == ()
-    assert not [c for c in solve.rail_frame_conflicts if island_id in c]
+    assert skeleton.line_frame_conflicts == ()
+    assert not [c for c in solve.line_frame_conflicts if island_id in c]
     pins = {v.vertex_id: v.uv for v in solve.vertices if v.patch_id == patch_id and v.pinned}
     shift = min(uv[0] for uv in pins.values())
     flips = [flip for flip in (False, True) if all(
@@ -604,7 +604,7 @@ def test_a_ladder_island_never_runs_the_line_check(monkeypatch) -> None:
     }
     assert seen  # paired positive: the other islands run it
     assert all(not runs & ladder_runs for runs in seen)
-    assert _skeleton(solve, str(constraint.patch_id)).rail_frame_conflicts == ()
+    assert _skeleton(solve, str(constraint.patch_id)).line_frame_conflicts == ()
 
 
 def test_a_ladder_constraint_whose_vertex_is_missing_falls_back_with_a_diagnostic() -> None:

@@ -214,7 +214,7 @@ def _structure_metrics(solve, roles: Counter) -> dict:
         "node_frame_mismatches": len(solve.node_frame_mismatches),
         # island lines without ends, unsigned, and those that run against the frame
         "closed_island_lines": count("closed island line"),
-        "rail_frame_conflicts": len(solve.rail_frame_conflicts),
+        "line_frame_conflicts": len(solve.line_frame_conflicts),
     }
 
 

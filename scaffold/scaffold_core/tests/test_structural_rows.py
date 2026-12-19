@@ -60,7 +60,7 @@ def test_existing_run_aligns_both_stations_with_original_fractions_and_frame_gau
     assert after.uv_cut_source_edge_ids == before.uv_cut_source_edge_ids
     assert after.stitched_chain_ids == before.stitched_chain_ids
     assert not after.axis_parallel_violations and not after.node_frame_mismatches
-    assert not after.seam_length_mismatches and not after.rail_frame_conflicts
+    assert not after.seam_length_mismatches and not after.line_frame_conflicts
     a, b = before.skeletons[0], after.skeletons[0]
     assert a.node_by_run_end == b.node_by_run_end
     assert a.orientation_by_run == b.orientation_by_run

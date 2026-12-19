@@ -134,7 +134,7 @@ def _assert_single_cut(plan):
     assert result.stitched_chain_ids == plan.wall_chain_ids - {plan.chain_id}
     assert set(result.uv_cut_chain_ids) & plan.wall_chain_ids == {plan.chain_id}
     assert not result.axis_parallel_violations and not result.seam_length_mismatches
-    assert not result.rail_frame_conflicts and not result.node_frame_mismatches
+    assert not result.line_frame_conflicts and not result.node_frame_mismatches
     assert all(v.patch_id in plan.wall_patch_ids and v.pinned for v in result.vertices)
     for cid in plan.wall_chain_ids:
         for vid in plan.context.geometry_facts.chain_facts[cid].source_vertex_run:

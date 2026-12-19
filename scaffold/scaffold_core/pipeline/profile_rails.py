@@ -216,7 +216,7 @@ def apply_profile_rails(context: PipelineContext, result: SolveResult,
     standalone = {q.patch_ids[0]: q.id for q in result.assembly.islands if len(q.patch_ids) == 1}
     cuts = set(result.uv_cut_chain_ids)
     snapshots = {s.island_id: s for s in result.constraints}
-    conflicts = {s.island_id for s in result.skeletons if s.rail_frame_conflicts or s.node_frame_mismatches}
+    conflicts = {s.island_id for s in result.skeletons if s.line_frame_conflicts or s.node_frame_mismatches}
     pins = defaultdict(list)
     for pin in result.vertices:
         pins[pin.patch_id].append(pin)
