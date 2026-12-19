@@ -395,9 +395,8 @@ def _steps(relations: RelationSnapshot, topology: SurfaceModel) -> dict[str, tup
     the next run of its loop over a STRAIGHT corner, but not from a tangent into the bend of its own use: the two
     ends of a sampled bend are not one line. Where it does not, the next run of the loop may be a hinge run between
     two patches, straight or bent, whose other side covers the same source edges: the step leads into the run after
-    that side. It does not where the two runs are the two sides of one Chain (the tip of a cone), nor where the
-    patch behind them turns (_turns_behind). A run on a SEAM_SELF Chain goes on nowhere: a rim never continues
-    through its seam.
+    that side, unless the patch behind both runs turns (_turns_behind). Nothing goes on
+    into or out of a SEAM_SELF Chain with two sides: a rim never continues through its seam. A slit is no such Chain.
     """
     runs = {e.id: e for e in relations.patch_chain_directional_evidence}
     seams = {chain for chain, kind in self_seam_kinds(topology).items() if kind is SelfSeamKind.TWO_SIDES}
@@ -410,7 +409,6 @@ def _steps(relations: RelationSnapshot, topology: SurfaceModel) -> dict[str, tup
                 and PatchChainShapeKind.SURFACE_CURVE in (first.shape_kind, second.shape_kind))
         if c.kind is RunCornerKind.STRAIGHT and not bend and second.parent_chain_id not in seams:
             steps[a] = second.id, None
-    reached = {b for b, _ in steps.values()}
     other = _other_sides(relations, runs)
     for a, c in corner.items():
         hinge = c.second_directional_evidence_id
@@ -418,8 +416,7 @@ def _steps(relations: RelationSnapshot, topology: SurfaceModel) -> dict[str, tup
         if out is None or a in steps:
             continue
         b = out.second_directional_evidence_id
-        if (b not in reached and runs[b].parent_chain_id not in seams and other.get(a) != b
-                and not _turns_behind(a, b, other, corner, runs, topology)):
+        if runs[b].parent_chain_id not in seams and not _turns_behind(a, b, other, corner, runs, topology):
             steps[a] = b, runs[hinge].parent_chain_id
     return steps
 
@@ -442,17 +439,16 @@ def _other_sides(relations, runs) -> dict[str, str]:
     for e in runs.values():
         if e.parent_chain_id in hinges:
             sides[frozenset(e.source_edge_ids)].append(e)
-    return {e.id: f.id for pair in sides.values() if len(pair) == 2 and pair[0].orientation_sign != pair[1].orientation_sign
-            for e, f in (pair, pair[::-1])}
+    return {e.id: f.id for pair in sides.values() if len(pair) == 2 for e, f in (pair, pair[::-1])}
 
 
 def _turns_behind(a, b, other, corner, runs, topology) -> bool:
-    """Whether one patch behind two runs turns there: both are whole Chains, a surface line on either side, and their
-    other sides meet at a corner that is not STRAIGHT. The rim of a capped box is the border of its cap too."""
+    """Whether one patch behind two runs turns there: both are whole Chains, and their other sides meet at a corner
+    that is not STRAIGHT. The rim of a capped box is the border of its cap too. A polygonal cap does not count: it
+    is the border of one Chain that bends, not a patch that turns between two."""
     behind = corner.get(other.get(b))
     return (behind is not None and behind.second_directional_evidence_id == other.get(a)
             and behind.kind is not RunCornerKind.STRAIGHT
-            and all(runs[run].shape_kind is PatchChainShapeKind.SURFACE_LINE for run in (a, b, other[a], other[b]))
             and all(len(runs[run].source_edge_ids) == len(topology.chains[runs[run].parent_chain_id].source_edge_ids)
                     for run in (a, b)))
 

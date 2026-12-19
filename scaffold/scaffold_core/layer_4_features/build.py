@@ -140,8 +140,7 @@ def strip_candidates(
         a, b = adj.first_patch_chain_id, adj.second_patch_chain_id
         opposite[a], opposite[b] = topology.patch_chains[b], topology.patch_chains[a]
     use_of = {e.id: e.patch_chain_id for e in relations.patch_chain_directional_evidence}
-    continuations = {frozenset((use_of[a], use_of[b])) for a, (b, hinge) in relations.line_lattice.following.items()
-                     if hinge is None}
+    continuations = {frozenset((use_of[a], use_of[b])) for a, (b, _) in relations.line_lattice.following.items()}
     fans = {(f.patch_id, f.vertex_id): f for f in geometry.local_face_fan_facts.values()}
     # Both rays of a surface fan point outwards. A positive projection
     # means that the walk turns back, unlike successive facets of an arc.

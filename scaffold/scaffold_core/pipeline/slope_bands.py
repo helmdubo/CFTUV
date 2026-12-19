@@ -75,7 +75,7 @@ def _candidates(context, seams, rules):
         centre = left.patch_id
         up = filters.axis_for(centre)
         axes = direction(left), direction(right)
-        if None in axes or axes[0] == axes[1] or is_main(left) or is_main(right):
+        if None in axes or axes[0] == axes[1]:
             return
         members, rows, transverse = [], [], []
         while left.id in twin and right.id in twin:

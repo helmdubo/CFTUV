@@ -19,11 +19,12 @@ from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.user_filters.model import FilterOptions, SeamDirectiveKind
 
 
-def _pitch(*, reverse=False, missing=False, scale=1., double=False, kink=False):
+def _pitch(*, reverse=False, missing=False, scale=1., double=False, kink=False, ends=None):
     positions = {}
     for i, (x, z) in enumerate(((0., 0.), (.15, .6), (.35, 1.), (1.35, 1.))):
         for tag, y, dz in (("a", 0., 2.), ("b", -4., 0.), ("c", 4., 0.)):
             positions[f"{tag}{i}"] = (scale * x, scale * y, scale * (z + dz))
+    positions.update(ends or {})
     if kink:
         positions["b1"] = (.15 * scale, -3. * scale, .6 * scale)
     faces = [("a0", "b0", "c0")]
@@ -114,6 +115,18 @@ def test_user_decision_at_a_transverse_contact_protects_the_whole_band(kind):
                        second_patch_id=seam.second_patch_id, kind=kind, rule="artist")
     protected = replace(context, filter_snapshot=replace(filters, directives=(*filters.directives, explicit)))
     assert plan_slope_bands(protected) == (protected, ())
+
+
+@pytest.mark.parametrize("ends", [
+    # The far rail of the second panels spreads: it is their longest side, so the near one is not their direction.
+    dict(b2=(.35, -7., 1.), c2=(.35, 7., 1.)),
+    # Every rail after the first draws in: the near rail of the first panels is their longest side, the far one is
+    # steeper.
+    dict(b1=(.15, -2.5, .8), c1=(.15, 2.5, .8), b2=(.35, -2.5, 1.2), c2=(.35, 2.5, 1.2), b3=(1.35, -2.5, 1.2),
+         c3=(1.35, 2.5, 1.2)),
+])
+def test_the_rails_of_a_panel_are_parallel_and_run_along_its_main_direction(ends):
+    assert plan_slope_bands(_pitch())[1] and not plan_slope_bands(_pitch(ends=ends))[1]
 
 
 def test_topology_and_filter_agreement_cannot_replace_a_missing_rail_direction():
