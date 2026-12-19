@@ -588,8 +588,9 @@ def test_precision_must_not_turn_an_internal_uv_cut_into_a_stitch():
     lower = ((0, 0), (1, 0), (1, 16), (0, 16))
     with pytest.raises(ValueError, match="HEIGHT_UV_CUT_LOST"):
         layout({"f1": lower, "f2": ((0, 17), (1, 17), (1, 33), (0, 33))})
-    out, _ = layout({"f1": lower, "f2": ((0, 16), (1, 16), (1, 32), (0, 32))})
-    assert out["f1"][2] == out["f2"][1] and out["f1"][3] == out["f2"][0]
+    for gap in (0, 2 ** -20, 2 ** -60):  # banks no float32 coordinate of the edge tells apart were closed already
+        out, _ = layout({"f1": lower, "f2": ((0, 16 + gap), (1, 16), (1, 32), (0, 32))})
+        assert out["f1"][2] == out["f2"][1] and out["f1"][3] == out["f2"][0]
 
 
 

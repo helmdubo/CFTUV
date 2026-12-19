@@ -51,7 +51,7 @@ from typing import Any, Callable, Iterable, Iterator
 from scaffold_core.layer_5_runtime.axis_solve import component_roots
 from scaffold_core.layer_5_runtime.pins import SolveResult
 from scaffold_core.layer_5_runtime.self_seams import measure_self_seams
-from scaffold_core.layer_5_runtime.uv_quality import IslandQuality, measure_uv_quality, source_area, storage_step
+from scaffold_core.layer_5_runtime.uv_quality import IslandQuality, closed, measure_uv_quality, source_area, storage_step
 
 # The pinned layout's scale. Layer 5 lays the Layer 2 lengths as they are,
 # measured in the mesh's own coordinates (Layer 0 reads vertex.co), so one UV
@@ -377,12 +377,13 @@ def _check_slit(result, edge, first, second, anchors):
             continue
         if (edge.patch_id, left) not in anchors or (edge.patch_id, right) not in anchors:
             # Independent free fans may overlap, turn or meet at a station.
-            # Their physical edge still has to pass the partition check.
             continue
+        if closed(((x, y), (u, v), (s, t)), ((a, b), (u, v), (s, t))):
+            continue  # the surface gives the slit no width
         rounding = (abs(dx) * storage_step(max(abs(y), abs(b), abs(dx))) * (y != b) +
                     abs(dy) * storage_step(max(abs(x), abs(a), abs(dy))) * (x != a))
         if dx * (y - b) - dy * (x - a) <= rounding:
-            raise ValueError(f"SLIT_CLOSED {edge.source_edge_id} v{k}")
+            raise ValueError(f"SLIT_CROSSED {edge.source_edge_id} v{k}")
 
 
 def _check_quilt_edges(mesh, uv, islands, faces, result):
@@ -419,7 +420,8 @@ def _check_quilt_edges(mesh, uv, islands, faces, result):
             links.append((a, b))
         elif edge in slits:
             _check_slit(result, slits[edge], first, second, anchors)
-        if sewn and edge in cuts:
+        if sewn and edge in cuts and islands[a] != islands[b]:
+            # Inside one quilt a cut lets its banks part, it does not ask them to.
             raise ValueError(f"BEVEL_JOIN_UNEXPECTED_STITCH {edge} {a} {b}")
     if len(set(component_roots(links, faces).values())) != len({islands[f] for f in faces}):
         raise ValueError("BEVEL_JOIN_DISCONNECTED split chart")

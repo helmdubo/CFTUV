@@ -85,8 +85,10 @@ def test_readback_checks_signed_aperture_only_for_anchored_banks_and_preserves_t
     first = {5: (0., 0.), 6: (1., 0.)}
     second = {6: (1., 0.), 5: (0., -.001)}
     _check_slit(result, edge, first, second, anchors)
-    for point in ((0., 0.), (0., -2.78e-17), (.001, 0.), (0., .001)):
-        with pytest.raises(ValueError, match=f"SLIT_CLOSED {edge.source_edge_id} v5"):
+    for point in ((0., 0.), (0., -2.78e-17), (0., 2.78e-17)):  # a slit that has no width is closed, not lost
+        _check_slit(result, edge, first, {**second, 5: point}, anchors)
+    for point in ((.001, 0.), (0., .001)):
+        with pytest.raises(ValueError, match=f"SLIT_CROSSED {edge.source_edge_id} v5"):
             _check_slit(result, edge, first, {**second, 5: point}, anchors)
     with pytest.raises(ValueError, match="SLIT_SPLIT_TIP"):
         _check_slit(result, edge, first, {**second, 6: (.999, 0.)}, set())

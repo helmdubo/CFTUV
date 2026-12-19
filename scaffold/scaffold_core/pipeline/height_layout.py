@@ -20,7 +20,7 @@ from scaffold_core.layer_2_geometry.measures import dot, float32_radius, length,
 from scaffold_core.layer_3_relations.roundoff import roundoff_match
 from scaffold_core.layer_5_runtime.pins import AXIS_PARALLEL_TOLERANCE, SolveResult
 from scaffold_core.layer_5_runtime.strip_development import DEVELOPED_FRAME
-from scaffold_core.layer_5_runtime.uv_quality import stored_uv
+from scaffold_core.layer_5_runtime.uv_quality import closed, stored_uv
 
 
 _UP = (0., 0., 1.)
@@ -279,7 +279,7 @@ def _edge_keys(faces, before, after):
             key = vs[m], vs[n], row[m], row[n]
             # A quilt may loop back to a cut of its own. A deterministic
             # similarity cannot split equal inputs, but rounding can join two.
-            if keys.setdefault(key, (old[m], old[n])) != (old[m], old[n]):
+            if not closed(keys.setdefault(key, (old[m], old[n])), (old[m], old[n])):
                 raise ValueError(f"HEIGHT_UV_CUT_LOST {fid}")
     return keys.keys()
 
