@@ -74,14 +74,14 @@ def _maps(mesh):
             for layer in mesh.uv_layers]
 
 
-def _overlay_traits(overlay, obj, base, graph, names):
+def _overlay_traits(overlay, obj, base, graph, names, roles):
     patches = base.topology_snapshot.patches
     tags = [
         ("PLANAR", "RECTANGLE", "PLANAR_WITH_OPENINGS"), ("PLANAR", "RECTANGLE", "BEVEL_STRIP"),
         ("PLANAR", "BEVEL_JUNCTION"), ("CYLINDRICAL", "BAND"), ("VARIABLE_RADIUS", "STRIP"), (),
     ]
     traits = {pid: dict(tags=row) for pid, row in zip(patches, tags, strict=True)}
-    points, counts, _ = overlay._geometry(obj, base, graph, traits, names, {})
+    points, counts, _ = overlay._geometry(obj, base, graph, traits, names, roles)
     assert counts["Patches"] == 5 and counts["PatchTotal"] == 6
     assert counts["Planar"] == 3 and counts["Rect"] == 2
     assert counts["Band"] == counts["Strip"] == 1
@@ -100,16 +100,16 @@ def _overlay_traits(overlay, obj, base, graph, names):
     assert not any("Window" in text for text in legend)
     tags = [("TRAPEZOID",), ("CONICAL",), ("STRIP",), ("BAND",), ("RECTANGLE",), ("PLANAR",)]
     traits = {pid: dict(tags=row) for pid, row in zip(patches, tags, strict=True)}
-    points, counts, _ = overlay._geometry(obj, base, graph, traits, names, {})
+    points, counts, _ = overlay._geometry(obj, base, graph, traits, names, roles)
     assert counts["Patches"] == counts["PatchTotal"] == 6
     assert all(len(points[key]) == 6 for key in ("Trapezoid", "Cone", "Strip", "Band", "Rect", "Planar"))
     traits[next(iter(patches))] = dict(tags=("BRIDGED_CORNERS", "PLANAR"))
-    points, counts, _ = overlay._geometry(obj, base, graph, traits, names, {})
+    points, counts, _ = overlay._geometry(obj, base, graph, traits, names, roles)
     assert counts["Bridged corners"] == 1 and counts["Planar"] == 2
     assert len(points["Bridged corners"]) == 6 and not points["Trapezoid"]
 
 
-def _overlay_surface_lines(overlay, obj, base, graph, traits, names):
+def _overlay_surface_lines(overlay, obj, base, graph, traits, names, roles):
     """A side is drawn by its surface pieces (G0 DD-48, LAT-6a): a surface line Line, with its bends when its
     loop side turns measurably, a surface curve Turns, an unresolved piece Unknown. The loop side status no
     longer draws a curve: a side that is NOT_ONE_SURFACE_LINE but one line piece is a Line."""
@@ -125,7 +125,7 @@ def _overlay_surface_lines(overlay, obj, base, graph, traits, names):
     for use in second.uses:
         spans[use.id] = tuple(replace(span, kind=kinds.UNRESOLVED) for span in spans[use.id])
     pieces = replace(base, relation_snapshot=replace(rel, patch_chain_spans=spans))
-    points, _, labels = overlay._geometry(obj, pieces, graph, traits, names, {})
+    points, _, labels = overlay._geometry(obj, pieces, graph, traits, names, roles)
     lines = {text: segments for text, segments, _ in labels}
     assert points["Line · bends"] == lines[names[first.uses[1].id]]
     assert points["Turns"] == lines[names[curve]]
@@ -350,60 +350,51 @@ def _overlay(mesh):
     overlay._after_save()
     assert source.hide_get() and overlay._active is view
     assert view.counts == {"Patches": 6, "PatchTotal": 6, "Planar": 6, "Rect": 6, "pChains": 24,
-                           "Spines": 0, "Rib": 0, "Openings": 0,
+                           "Spines": 6, "Inexact": 0, "Openings": 0,
                            "Lattice": 6, "Seed": 1, "Group 0": 12, "Group 1": 12, "Node pairs": 120,
                            "Conflicts": 7, "Odd cycle": 1, "Ring": 6, "Nodes": 8, "Node": 8, "Defect +": 8,
                            "Uncertain": 0}
     assert len(view.points["Rect"]) == 36 and len(view.points["Line"]) == 48
-    assert not any(view.points[key] for key in ("Rim", "Spine", "Deviation", "Rib", "Cross"))
-    assert overlay._LAYERS["Spines"] == ("Spine", "Deviation", "Rib", "Cross")
+    assert not any(view.points[key] for key in ("Rim", "Deviation", "Rib", "Free", "Inexact"))
+    assert view.points["Spine"] == view.points["Line"]  # six rings around the cube, G0 DD-56
+    assert overlay._LAYERS["Spines"] == ("Spine", "Deviation", "Rib", "Free", "Inexact")
     obj, base, graph, traits, names, roles = geometry.call_args.args
-    assert not roles
-    _overlay_traits(overlay, obj, base, graph, names)
-    _overlay_surface_lines(overlay, obj, base, graph, traits, names)
-    chains = [(text, layers) for text, _, layers in view.labels if layers == {"pChains"}]
+    assert len(roles.pieces) == 24 and set(roles.pieces.values()) == {("Spine",)} and roles.compound == 6
+    _overlay_traits(overlay, obj, base, graph, names, roles)
+    _overlay_surface_lines(overlay, obj, base, graph, traits, names, roles)
+    chains = [(text, layers) for text, _, layers in view.labels if layers == {"pChains", "Spines"}]
     assert len(chains) == len(names) == 24 and {text for text, _ in chains} == set(names.values())
     _overlay_lattice(overlay, view, obj, base, graph)
     _overlay_nodes(overlay, view, obj, base, graph)
     _overlay_uncertain(overlay, view, obj, base, graph)
     uses = [u for loop in graph.loops for u in loop.uses]
-    a, b = uses[:2]
-    rib, = (u for u in uses if u.chain_id == a.chain_id and u.id != a.id)
-    cross, = (u for u in uses if u.chain_id == b.chain_id and u.id != b.id)
-    sections = (SimpleNamespace(start=a, end=b), SimpleNamespace(start=rib, end=cross))
-    path = replace(graph.spines[0], status="OPEN", uses=(a, b), deviations=(b,), ribs=(rib,))
-    other = replace(path, deviations=())
+    # One role per piece: a via-belt segment of the planner, a rib, a free side, and a tie marked at its corner.
+    a, b, c, d = uses[:4]
+    path = replace(graph.spines[0], deviations=(b,))
     opening = SimpleNamespace(status="THROUGH_OPENING", reveals=(), sides=((a, b),))
-    graph = replace(graph, spines=(path, other), openings=(opening,), spine_sections=sections)
-    api = bridge._scaffold(graph=True)
-    points, counts, labels = overlay._geometry(obj, base, graph, traits, names, api.patch_chain_roles(graph))
-    assert counts["Spines"] == 2 and counts["Rib"] == 1
+    graph = replace(graph, spines=(path,), openings=(opening,))
+    tied = replace(roles, pieces={**roles.pieces, c.id: ("Rib",), d.id: (None,)}, inexact=(((a.id, 0, True), (b.id, 0, False)),))
+    points, counts, labels = overlay._geometry(obj, base, graph, traits, names, tied)
+    assert counts["Spines"] == 6 and counts["Rib"] == counts["Free"] == counts["Inexact"] == 1
     memberships = {text: layers for text, _, layers in labels}
     assert len(memberships) == len(labels) == len(uses)
-    for use in (a, b):
-        assert memberships[names[use.id]] == {"pChains", "Spines", "Openings"}
-    for use in (rib, cross):
-        assert memberships[names[use.id]] == {"pChains", "Spines"}
+    assert all(layers == {"pChains", "Spines"} | ({"Openings"} if text in (names[a.id], names[b.id]) else set())
+               for text, layers in memberships.items())
     for start in range(0, len(points["Line"]), 8):
         corners = points["Line"][start:start + 8]
         assert all(corners[i - 1] is corners[i] for i in range(0, 8, 2))
     assert len(points["Rim"]) == 4 and all(p is points["Line"][i] for i, p in enumerate(points["Rim"]))
-    for key, use in (("Spine", a), ("Deviation", b), ("Rib", rib), ("Cross", cross)):
+    for key, use in (("Deviation", b), ("Rib", c), ("Free", d)):
         start = 2 * uses.index(use)
         assert len(points[key]) == 2
         assert all(p is points["Line"][start + i] for i, p in enumerate(points[key]))
-    assert points["Spine"] != points["Rib"][::-1]
-    # All three ribs also belong to compound paths, including a via-belt segment.
-    other = replace(path, uses=(rib, uses[2]), deviations=(), ribs=(a, b))
-    single = replace(path, status="SINGLE", uses=(cross,), deviations=(), ribs=(uses[3],))
-    graph = replace(graph, spines=(path, other, single))
-    points, counts, labels = overlay._geometry(obj, base, graph, traits, names, api.patch_chain_roles(graph))
-    assert counts["Spines"] == 2 and counts["Rib"] == 3
-    assert len(labels) == len(names)
-    assert len(points["Rib"]) == len(points["Spine"]) == 6
-    assert all(x is y for x, y in zip(points["Rib"], points["Line"][:4] + points["Spine"][-2:], strict=True))
-    assert points["Deviation"] == points["Rib"][2:4]
-    assert overlay._STYLE["Spine"][2] == overlay._STYLE["Deviation"][2] > overlay._STYLE["Rib"][2]
+    assert len(points["Spine"]) == 2 * (len(uses) - 3)
+    # The mark starts at the common corner and runs a short way along each side.
+    near, first, near_too, second = points["Inexact"]
+    assert near is points["Line"][1] and near_too is points["Line"][2] and near == near_too
+    for end, far in ((first, points["Line"][0]), (second, points["Line"][3])):
+        assert 0 < (end - near).length < .46 * (far - near).length and (end - near).angle(far - near) < 1e-3
+    assert overlay._STYLE["Spine"][2] == overlay._STYLE["Deviation"][2] > overlay._STYLE["Rib"][2] > overlay._STYLE["Free"][2]
     assert overlay._STYLE["Rib"][2] > overlay._STYLE["Rim"][2]
     with patch.object(overlay.scaffold_graph, "quilt_faces", side_effect=ValueError("NO_QUILTS")):
         try:
