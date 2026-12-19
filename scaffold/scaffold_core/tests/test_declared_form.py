@@ -11,6 +11,7 @@ Rules:
 from dataclasses import replace
 from math import cos, hypot, pi, sin, sqrt, tan
 from pathlib import Path
+from random import Random
 
 import pytest
 
@@ -18,12 +19,14 @@ from dev.tools.scaffold_graph_debug.snapshot_io import load_source_snapshot
 from scaffold_core.layer_0_source.marks import SourceFaceStrength
 from scaffold_core.layer_3_relations.model import RunCornerKind
 from scaffold_core.layer_3_relations.run_corners import turns
-from scaffold_core.layer_4_features.form import sheet_relations
-from scaffold_core.layer_4_features.model import FeatureOptions
+from scaffold_core.layer_4_features.form import declared_forms, sheet_relations
+from scaffold_core.layer_4_features.model import BevelEvidenceSource, FeatureOptions
+from scaffold_core.layer_5_runtime import skeleton
 from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.pipeline.bevel_binding import bind_bevels
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.quilt_plan import solve_quilts
+from scaffold_core.tests.fixtures.bevel_patches import make_marked_cut_ring_source
 from scaffold_core.tests.fixtures.planning import plan_quilts
 from scaffold_core.tests.fixtures.strip_patches import (
     _mesh, make_cut_annulus_source, make_flat_strip_with_flaps_source, make_ring_sector_between_quads_source,
@@ -189,6 +192,15 @@ def test_a_closed_bevel_and_one_without_a_reading_have_no_form():
     assert [b.reading_index for b in lone.bevels] == [None] and lone.forms == ()
 
 
+def test_a_bevel_by_structure_alone_is_a_candidate_and_has_no_form():
+    """Asked of the function: every bent bevel by structure of the corpus is also a strip by its own shape."""
+    ctx = _features(load_source_snapshot(CASES / "u_rounded_wall_noise_top.capture.json"))
+    bevels = ctx.feature_snapshot.bevels
+    guessed = tuple(replace(b, source=BevelEvidenceSource.STRUCTURE) for b in bevels)
+    found = [declared_forms(ctx.topology_snapshot, ctx.source_snapshot, {}, some, frozenset()) for some in (bevels, guessed)]
+    assert found[0] and found[1] == ()
+
+
 # =========================================================================== what the solver shares
 
 
@@ -200,6 +212,7 @@ def test_a_sharp_corner_of_a_rail_never_turns_the_rail_back(inner):
     corner = [(i, 0., 0.), (0., i, 0.)] if inner else [(1e-6, 0., 0.), (0., 1e-6, 0.)]
     ctx, result = _solve(_strip([outer, [*((x, 0., 0.) for x in at), *corner, *((0., y, 0.) for y in at[::-1])]]))
     form, = _assert_laid(ctx, result)
+    assert len(result.uv_cut_chain_ids) == 2  # neither end is square: the rails are parallel, so both are left alike
     steps, _ = _steps(ctx, result, form)
     short = min((sorted(map(abs, side))[0] / abs(sum(side)) for side in steps))
     assert short == pytest.approx(sqrt(2) * corner[0][0] / (4. + sqrt(2) * corner[0][0]), rel=.01) or inner >= .04
@@ -242,6 +255,38 @@ def test_measured_lengths_stay_and_the_form_takes_what_they_leave():
     steps, _ = _steps(ctx, result, form)
     assert len(measured) == 1 and abs(sum(steps[0])) == pytest.approx(measured.pop(), rel=1e-9)
     assert result.residual_max < 1e-9
+
+
+def _shape(ctx, result):
+    """Quilts, cuts, outcomes and, for every form, the distances between the pins of its patch."""
+    found = {}
+    for form in ctx.feature_snapshot.forms:
+        place = {v.source_vertex_id: v.uv for v in result.vertices if v.pinned and v.patch_id == form.patch_id}
+        names = sorted(place)
+        found[form.patch_id] = [hypot(place[a][0] - place[b][0], place[a][1] - place[b][1]) for a in names for b in names]
+    return (sorted(sorted(i.patch_ids) for i in result.assembly.islands), sorted(result.uv_cut_source_edge_ids),
+            sorted((o.patch_id, o.status, o.reason) for o in result.form_outcomes)), found
+
+
+@pytest.mark.parametrize("name", ("arch", "ring", "two quads", "band", "refused", "arc of bevels"))
+def test_the_order_of_the_rows_of_the_mesh_decides_nothing(name):
+    source = {"arch": lambda: load_source_snapshot(CASES / "u_rounded_wall_noise_top.capture.json"),
+              "ring": make_cut_annulus_source, "two quads": make_ring_sector_between_quads_source,
+              "band": make_ring_sector_between_quads_with_band_source, "refused": make_marked_cut_ring_source,
+              "arc of bevels": lambda: _arc()[0]}[name]()
+    said, lengths = _shape(*_solve(source))
+    assert lengths
+    for seed in range(4):
+        def mixed(rows):
+            keys = list(rows)
+            Random(seed).shuffle(keys)
+            return {key: rows[key] for key in keys}
+
+        other = replace(source, **{kind: mixed(getattr(source, kind)) for kind in ("vertices", "edges", "faces")})
+        again, moved = _shape(*_solve(other))
+        assert again == said
+        for patch, found in lengths.items():
+            assert moved[patch] == pytest.approx(found, abs=1e-9)
 
 
 # =========================================================================== refusals by name
@@ -289,6 +334,15 @@ def test_a_rail_the_lattice_does_not_tie_is_refused_by_name():
     (outcome,) = run_skeleton_solve(untied).form_outcomes
     assert (outcome.status, outcome.reason) == ("REFUSED", "NOT_TIED_TO_THE_LATTICE")
     assert [o.status for o in run_skeleton_solve(ctx).form_outcomes] == ["APPLIED"]
+
+
+def test_a_form_whose_rails_would_run_back_is_refused_by_name(monkeypatch):
+    """A guard: no mesh of the corpus reaches it, so the lengths are asked backwards here."""
+    ctx, asked = _features(make_cut_annulus_source()), skeleton._asked_lengths
+    monkeypatch.setattr(skeleton, "_asked_lengths", lambda *a: {
+        axis: [(start, end, -offset, weight) for start, end, offset, weight in rows] for axis, rows in asked(*a).items()})
+    (outcome,) = run_skeleton_solve(ctx).form_outcomes
+    assert (outcome.status, outcome.reason) == ("REFUSED", "RAIL_COLLAPSES")
 
 
 def test_a_form_whose_pins_the_relief_took_says_so():
