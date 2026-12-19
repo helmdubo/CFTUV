@@ -13,13 +13,14 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
-from math import dist, fsum, hypot, log
+from math import dist, fsum, hypot, log, sqrt
 
 from scaffold_core.layer_2_geometry.measures import (
     cross, dot, float32_half_widths, length, subtract,
 )
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE, RESIDUAL_TOLERANCE_PER_SPAN
 from scaffold_core.layer_5_runtime.conformal import DEFAULT_PROXIMITY, edge_components, solve_conformal
+from scaffold_core.layer_5_runtime.islands import _triangles_overlap
 from scaffold_core.layer_5_runtime.relief_fill import (
     contour_checks, contour_fold, guard_contours, seed_levels, support_contours,
 )
@@ -612,7 +613,25 @@ def _keeps_station(role, stored, fixed, resolution=0.):
     return fixed[1] == stored[1]
 
 
-def _best_orientation(points, tris, stored, before):
+def _width(ring):
+    """The least transverse reach of a source face over its own edges."""
+    return min((max(length(cross(subtract(b, a), subtract(p, a))) for p in ring) / dist(a, b)
+                for a, b in zip(ring, ring[1:] + ring[:1]) if dist(a, b)), default=0.)
+
+
+def _within_budget(points, tris, uv, widths, before, after):
+    """A repair may touch a neighbour as far as the assembly may: its budget on the narrower of two source faces."""
+    density = sqrt(sum(abs(signed_double_area(uv, t)) for t in tris)
+                   / sum(source_area([points[i] for i in t]) for t in tris))
+    new = after.overlap_pairs - before.overlap_pairs
+    if any(_triangles_overlap(*([uv[i] for i in tris[k]] for k in pair),
+                              RESIDUAL_TOLERANCE_PER_SPAN * density * min(widths[k] for k in pair)) for pair in new):
+        return after
+    return replace(after, overlaps=after.overlaps - len(new), overlap_pairs=after.overlap_pairs - new,
+                   invalid_faces=after.invalid_faces & before.invalid_faces)
+
+
+def _best_orientation(points, tris, stored, before, widths):
     """Use a common frame and protect every previously unaffected triangle."""
     candidate = best = accepted = None
     for keep, retry in ((True, False), (False, False), (False, True)):
@@ -625,7 +644,8 @@ def _best_orientation(points, tris, stored, before):
         if fixed and fixed != candidate:
             quality = _score(points, tris, fixed)
             key = quality.overlaps, quality.stretch_max, quality.stretch_p95
-            if (best is None or key < best) and _improved(before, quality):
+            if (best is None or key < best) and _improved(
+                    before, _within_budget(points, tris, fixed, widths, before, quality)):
                 candidate, best, accepted = fixed, key, quality
     if candidate and before.collapsed and best[1] > before.stretch_max:
         # A full tip displacement can transfer a collapse to the opposite
@@ -633,7 +653,8 @@ def _best_orientation(points, tris, stored, before):
         middle = tuple(_stored(((a + c) / 2, (b + d) / 2))
                        for (a, b), (c, d) in zip(stored, candidate))
         quality = _score(points, tris, middle)
-        if (_improved(before, quality) and quality.overlaps <= best[0]
+        judged = _within_budget(points, tris, middle, widths, before, quality)
+        if (_improved(before, judged) and quality.overlaps <= best[0]
                 and quality.stretch_max < best[1] and quality.stretch_p95 <= best[2]):
             return middle, quality
     return candidate, accepted
@@ -797,7 +818,8 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
                     if target or orient:
                         # Wait for the final layout. Blender's temporary island
                         # offsets and rotation are not the final float32 grid.
-                        repairs[island] = snapshot, sites, rings, orient, target, contacts
+                        widths = [w for f in fs for w in [_width([xyz[v] for v in faces[f]])] * len(triangles[f])]
+                        repairs[island] = snapshot, sites, rings, orient, target, contacts, widths
                         checks[island] = points, tris, coords
         except OverflowError:
             candidate, reason = None, "FLOAT32_OVERFLOW"
@@ -847,10 +869,10 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
             before = _score(points, tris, seed_map)
             stored = [output[f][i] for f, i in coords]
             if island in repairs:
-                snapshot, sites, rings, orient, target, contacts = repairs[island]
+                snapshot, sites, rings, orient, target, contacts, widths = repairs[island]
                 fixed, quality = None, before
                 if orient:
-                    fixed, quality = _best_orientation(points, tris, stored, before)
+                    fixed, quality = _best_orientation(points, tris, stored, before, widths)
                     if fixed:
                         reoriented.add(island)
                 if target and quality and not (quality.flipped or quality.collapsed):

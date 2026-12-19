@@ -485,7 +485,7 @@ def test_tip_development_does_not_transfer_collapse_to_an_adjacent_triangle():
     start = tuple(map(fill._stored, ((0., 0.), (1., 0.), (2., 0.), (0., 1.), (.5, -.10000001))))
     before = fill._score(xyz, triangles, start)
     assert before.collapsed == 1
-    fixed, measured = fill._best_orientation(xyz, triangles, start, before)
+    fixed, measured = fill._best_orientation(xyz, triangles, start, before, [1.] * 3)
     final = fill._score(xyz, triangles, fixed)
     assert measured == final
     assert final.valid and final.stretch_max < 4
@@ -697,3 +697,48 @@ def test_full_strip_corrects_an_interior_fold_only_with_a_complete_grid():
     assert reason == "SLIDING_GRID 3 rows, 4 guides"
     assert fill._score(xyz, tris, after).valid
     assert all(after[i][0] == after[i + 4][0] for i in range(8))
+
+
+def _touching_slivers(width, scale=1.):
+    """A quad with a flat ear, and charts that touch it wherever one stored step could restore the ear."""
+    rise = 4.e-6
+    faces = {"f0": (0, 1, 2, 3), "f1": (4, 5, 6), "f2": (7, 8, 9), "f3": (10, 11, 12)}
+    flat = ((0., 0.), (1., -width), (2., 0.), (1., 0.), (0., 0.), (2., 0.), (1., 1.),
+            (0., 0.), (-1., -width), (1., -width), (2., 0.), (1., -width), (3., -width))
+    xyz = [(x, y + rise * (i == 3), float(i > 3)) for i, (x, y) in enumerate(flat)]
+    tri = {"f0": ((0, 1, 2), (0, 2, 3)), **{f: ((0, 1, 2),) for f in ("f1", "f2", "f3")}}
+    seed = {f: tuple(fill._stored((scale * flat[v][0], 36. + scale * flat[v][1])) for v in ring) for f, ring in faces.items()}
+    corners = {(f, f"v{v}"): str(v) for f, ring in faces.items() for v in ring}
+    snap = Record(island_id="i", frame="UNFOLDED", runs=(), rows_a=(), rows_b=(), ladder_ties=())
+    pin = Record(pinned=True, island_id="i", patch_id="p", vertex_id="6", source="RUN_END")
+    result = Record(assembly=Record(island_by_patch_id={"p": "i"}), patch_by_source_face=dict.fromkeys(faces, "p"),
+                    vertices=(pin,), constraints=(snap,), vertex_by_face_corner=corners)
+    return result, faces, xyz, tri, seed
+
+
+def _chart(faces, xyz, tri, uv):
+    rows = [("i", f, tuple(xyz[faces[f][k]] for k in t), tuple(uv[f][k] for k in t)) for f in faces for t in tri[f]]
+    return measure_uv_quality(rows, track_pairs=True)["i"]
+
+
+def test_a_repair_may_touch_a_neighbour_within_the_assembly_budget():
+    """The last stored step cannot leave a contact unbroken. The assembly sews such a contact, so the fill keeps it."""
+    result, faces, xyz, tri, seed = _touching_slivers(1.)
+    before = _chart(faces, xyz, tri, seed)
+    assert (before.collapsed, before.overlaps) == (1, 0)
+    after, _, reasons = fill.refine_quilts(result, faces, xyz, tri, seed, None)
+    quality = _chart(faces, xyz, tri, after)
+    assert reasons["i"].startswith("LOCAL_ORIENTATION")
+    assert not (quality.collapsed or quality.flipped) and quality.overlaps
+
+
+@pytest.mark.parametrize("width, scale", [(1.e-3, 1.), (1., 1.e-3)])
+def test_a_repair_may_not_touch_a_neighbour_beyond_the_budget(width, scale):
+    """On a face of a millimetre, or on a chart laid a thousand times smaller, one stored step is too much."""
+    result, faces, xyz, tri, seed = _touching_slivers(width, scale)
+    after, _, reasons = fill.refine_quilts(result, faces, xyz, tri, seed, None)
+    assert after == seed and reasons["i"] == "STORED_QUALITY"
+
+
+def test_the_budget_of_a_long_strip_is_taken_across_it():
+    assert fill._width(((0., 0., 0.), (9., 0., 0.), (9., .01, 0.), (0., .01, 0.))) == pytest.approx(.01)
