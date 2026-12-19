@@ -13,7 +13,7 @@ import pytest
 
 from scaffold_core.pipeline.bevel_binding import bind_bevels
 from scaffold_core.pipeline.height_layout import make_height_layout
-from scaffold_core.pipeline.inspection import inspect_semantics
+from scaffold_core.pipeline.display.inspection import inspect_semantics
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.quilt_plan import solve_quilts
 from scaffold_core.tests.fixtures.planning import plan_quilts

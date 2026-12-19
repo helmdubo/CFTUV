@@ -12,9 +12,8 @@ import pytest
 
 from scaffold_core.layer_1_topology.model import BoundaryLoopKind
 from scaffold_core.layer_3_relations.belts import Panels
-from scaffold_core.pipeline.belt_openings import belt_openings
+from scaffold_core.pipeline.display.openings import belt_openings, enclosures, through_openings
 from scaffold_core.pipeline.bevel_binding import bind_bevels
-from scaffold_core.pipeline.chain_relations import enclosures
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.strip_patches import _mesh
@@ -47,7 +46,7 @@ def _window(omit=None, offset=0., with_binding=False):
         rails=tuple(("OPEN", edges(s.rail_a), edges(s.rail_b), edges(s.start), edges(s.end))
                     for s in marks.strips),
         contacts=tuple((c.strip_index, c.junction_index, edges(c.sides)) for c in marks.contacts))
-    return context, binding if with_binding else inspect_chain_structure(context, binding).openings
+    return context, binding if with_binding else through_openings(context, inspect_chain_structure(context, binding))
 
 
 def test_partial_outer_geometry_cannot_be_closed_by_an_implicit_chord():
@@ -58,7 +57,7 @@ def test_partial_outer_geometry_cannot_be_closed_by_an_implicit_chord():
         chains = dict(facts.chain_facts)
         chains[outer.chain_id] = replace(outer, segments=segments)
         broken = replace(context, geometry_facts=replace(facts, chain_facts=chains))
-        openings = inspect_chain_structure(broken, binding).openings
+        openings = through_openings(broken, inspect_chain_structure(broken, binding))
         assert [o.status for o in openings] == ["NOT_INNER_CONTOUR"] * 3
 
 

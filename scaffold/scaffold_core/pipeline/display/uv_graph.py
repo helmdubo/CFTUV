@@ -1,5 +1,5 @@
 """
-Layer: pipeline
+Layer: pipeline display
 
 Rules:
 - Project the supplied final snapshots and solve only. Never rerun a trial.
@@ -22,12 +22,14 @@ from scaffold_core.layer_4_features.model import WindowProfile
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE, component_roots
 from scaffold_core.layer_5_runtime.constraints import ladder_transfer_status, run_transfer_status
 from scaffold_core.layer_5_runtime.pins import SolveResult
-from scaffold_core.pipeline.bevel_binding import BevelBinding
-from scaffold_core.layer_3_relations.chain_plane import oriented_segments, start_offset
-from scaffold_core.pipeline.chain_relations import patch_chain_roles
+from scaffold_core.pipeline.bevel_binding import BevelBinding, bevel_chain_roles
+from scaffold_core.layer_3_relations.chain_plane import start_offset
 from scaffold_core.pipeline.context import PipelineContext
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
-from scaffold_core.pipeline.inspection import inspect_semantics
+from scaffold_core.pipeline.display.chain_relations import patch_chain_roles
+from scaffold_core.pipeline.display.inspection import inspect_semantics
+from scaffold_core.pipeline.display.openings import through_openings
+from scaffold_core.pipeline.display.spines import surface_spines
 
 
 def _plain(value):
@@ -39,6 +41,23 @@ def _plain(value):
     if isinstance(value, dict):
         return {k: _plain(v) for k, v in value.items()}
     return None if isinstance(value, float) and not isfinite(value) else value
+
+
+def _oriented_segments(top, geometry, use):
+    sign = use.orientation_sign
+    facts = geometry.chain_facts.get(use.chain_id)
+    side = geometry.patch_chain_facts.get(use.id)
+    edges = top.chains[use.chain_id].source_edge_ids[::sign]
+    vertices = facts.source_vertex_run[::sign] if facts else ()
+    faces = side.segment_side_face_ids[::sign] if side else ()
+    normals = side.segment_side_normals[::sign] if side else ()
+    i = start_offset(top, use, vertices, len(edges))
+    if i:
+        vertices = vertices[i:] + vertices[1:i + 1]
+        edges = edges[i:] + edges[:i]
+        faces = faces[i:] + faces[:i]
+        normals = normals[i:] + normals[:i]
+    return edges, vertices, faces, normals
 
 
 def _edge_label(edges):
@@ -117,7 +136,7 @@ def _occurrences(context, structure, semantics, ids, labels, islands, add):
     for piece in context.relation_snapshot.patch_chain_shape_relations:
         shapes[piece.patch_chain_id].append(piece.kind.value)
     roles = defaultdict(list)
-    for r in structure.bevel_roles:
+    for r in bevel_chain_roles(context, structure.bevel_binding) if structure.bevel_binding else ():
         roles[r.use.id].append(dict(role=r.role.value, slot=r.slot, strip=r.strip_index,
                                     junction=r.junction_index, edges=r.edge_ids))
     classes = {c.patch_id: c for c in context.filter_snapshot.patch_classes} if context.filter_snapshot else {}
@@ -125,7 +144,7 @@ def _occurrences(context, structure, semantics, ids, labels, islands, add):
         surface_lines = loop.surface_lines
         for i, use in enumerate(loop.uses):
             uid, chain, patch, sign = use.id, use.chain_id, use.patch_id, use.orientation_sign
-            edges, vertices, faces, normals = oriented_segments(top, geometry, use)
+            edges, vertices, faces, normals = _oriented_segments(top, geometry, use)
             attrs = dict(patch_chain_id=uid, chain_id=chain, patch_id=patch, loop_id=use.loop_id,
                          loop_kind=loop.loop.kind.value, position_in_loop=use.position_in_loop,
                          orientation_sign=sign, start_vertex_id=use.start_vertex_id, end_vertex_id=use.end_vertex_id,
@@ -177,7 +196,7 @@ def _occurrences(context, structure, semantics, ids, labels, islands, add):
             dict(kind=group.kind, members=members, levels=group.levels), [(k, "Member") for k in members])
 
 
-def _structure(structure, ids, labels, incidence, nodes, add):
+def _structure(context, structure, ids, labels, incidence, nodes, add):
     for i, link in enumerate(structure.links, 1):
         a, b = ids[link.before.id], ids[link.after.id]
         status = link.status
@@ -205,7 +224,7 @@ def _structure(structure, ids, labels, incidence, nodes, add):
 
     spines = {}
     count = 0
-    for spine in structure.spines:
+    for spine in surface_spines(context, structure):
         plane = spine.plane
         members = [ids[u.id] for u in spine.uses]
         if len(members) == 1:
@@ -241,10 +260,10 @@ def _structure(structure, ids, labels, incidence, nodes, add):
             rail_sections[rail.chain_id].append(node)
 
     confirmed = 0
-    for i, opening in enumerate(structure.openings, 1):
+    for i, opening in enumerate(through_openings(context, structure), 1):
         if opening.status == "NOT_INNER_CONTOUR":
             continue
-        loops, reveals = structure.topology.loops, {p.id for p in opening.reveals}
+        loops, reveals = context.topology_snapshot.loops, {p.id for p in opening.reveals}
         inputs = [(ids[u], "Center") for loop in opening.centers for u in loops[loop].patch_chain_ids]
         for row in opening.belt.rows if reveals else ():
             role = "Reveal" if row.first.patch_id in reveals else "Profile"
@@ -523,7 +542,7 @@ def _constraints(context, result, ids, nodes, add, quality):
     return transfers
 
 
-def _run_support(context, ids, nodes, transfers, structure, station_support):
+def _run_support(context, ids, nodes, transfers, station_support):
     """Local G3 contacts coexist with G5 transfers. Neither implies a compound path."""
     g3, top = context.relation_snapshot, context.topology_snapshot
     roles = patch_chain_roles(g3).pieces
@@ -572,7 +591,8 @@ def _run_support(context, ids, nodes, transfers, structure, station_support):
         if len(parts) > 1 and any(roles[uid]):
             attrs["structure_intervals"] = [dict(segments=[slots[i] for i in part.segment_indices], role=role)
                                             for part, role in zip(parts, roles[uid], strict=True) if role]
-        if uid in structure.boundary_spans or uid in measured_uses:
+        # A composite border has local sides even when it cannot be one whole side of a spine.
+        if len(parts) > 1 and parts[0].one_sided or uid in measured_uses:
             attrs["boundary_spans"] = [
                 dict(segments=[slots[k] for k in s.segment_indices], kind=s.kind.value,
                      turn_after=s.turn_after.value if s.turn_after else None,
@@ -616,7 +636,7 @@ def build_uv_graph(context: PipelineContext, binding: BevelBinding | None, resul
     semantics = inspect_semantics(context, structure)
     lattice, labels = _lattice(top, ids, incidence, result, semantics[0])
     _occurrences(context, structure, semantics, ids, labels, islands, add)
-    rail_sections, spines = _structure(structure, ids, labels, incidence, nodes, add)
+    rail_sections, spines = _structure(context, structure, ids, labels, incidence, nodes, add)
     belts = quilt_plan.belt_cuts if quilt_plan else (belt,) if belt else ()
     focus = _seams(context, result, ids, incidence, rail_sections, spines, belts, add)
     if self_seams:
@@ -647,7 +667,7 @@ def build_uv_graph(context: PipelineContext, binding: BevelBinding | None, resul
                     levels=[heights[step.start], heights[step.end]],
                     own=step.own, inherited=step.inherited, ratio=step.ratio,
                     residual=step.residual, over_budget=step.over_budget))
-    _run_support(context, ids, nodes, transfers, structure, station_support)
+    _run_support(context, ids, nodes, transfers, station_support)
     if focus is None:
         focus = next((n["id"] for n in nodes.values() if n["state"] == "APPLIED"), next(iter(nodes), None))
     graph = dict(nodes=list(nodes.values()), edges=edges, quilts=quilts, focus=focus, lattice=lattice)

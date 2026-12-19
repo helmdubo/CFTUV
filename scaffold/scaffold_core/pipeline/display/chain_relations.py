@@ -1,22 +1,20 @@
 """
-Layer: pipeline
+Layer: pipeline display
 
 Rules:
 - Index existing evidence by final PatchChain occurrence, before cuts or solve.
 - A shared plane does not prove continuation. Opposite sides need not be parallel.
-- Projected containment is independent of G1 loop order and does not prove a through opening.
 - The role of a pChain in the display is a query to the stored lattice (G0 DD-56), not to the planner's spines.
   No decision reads it.
 """
 
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import defaultdict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from scaffold_core.ids import BoundaryLoopId, PatchChainId
-from scaffold_core.layer_1_topology.model import BoundaryLoopKind
 from scaffold_core.layer_2_geometry.measures import add, length, subtract
 from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind
 from scaffold_core.layer_3_relations.model import PatchChainEndpointRole, PatchChainShapeKind, RunCornerKind
@@ -24,7 +22,8 @@ from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_pa
 from scaffold_core.layer_3_relations.roundoff import straight_chord_error, structural_match
 from scaffold_core.layer_5_runtime.axis_solve import component_roots
 from scaffold_core.pipeline.context import PipelineContext
-from scaffold_core.pipeline.loop_outline import loop_points, projected_winding, projection_contains
+from scaffold_core.pipeline.display.openings import enclosures, through_openings
+from scaffold_core.pipeline.display.spines import surface_spines
 
 if TYPE_CHECKING:
     from scaffold_core.pipeline.chain_structure import ChainStructure
@@ -142,76 +141,6 @@ def _bevel_links(transitions):
     return across, contacts
 
 
-def _returning_slits(context, patch, edge_counts):
-    """An entire use must walk two banks of one unbranched slit, from the same mouth."""
-    top, geometry = context.topology_snapshot, context.geometry_facts
-    visits, candidates = Counter(), {}
-    faces = set(patch.source_face_ids)
-    for lid in patch.loop_ids:
-        for uid in top.loops[lid].patch_chain_ids:
-            use = top.patch_chains[uid]
-            chain = geometry.chain_facts.get(use.chain_id)
-            if not chain or use.orientation_sign not in (-1, 1):
-                return set()
-            vertices = chain.source_vertex_run[::use.orientation_sign]
-            visits.update(vertices[:-1])
-            edges = top.chains[use.chain_id].source_edge_ids
-            mid = len(edges) // 2
-            if (not mid or len(edges) % 2 or edges != edges[::-1] or vertices != vertices[::-1]
-                    or use.start_vertex_id == use.end_vertex_id or len(set(vertices[:mid + 1])) != mid + 1
-                    or any(edge_counts[e] != 2 for e in edges)):
-                continue
-            side = geometry.patch_chain_facts.get(uid)
-            banks = side.segment_side_face_ids if side else ()
-            if (len(banks) == len(edges) and faces.issuperset(banks)
-                    and all(a != b for a, b in zip(banks, reversed(banks)))):
-                candidates[uid] = vertices[:mid + 1]
-    return {uid for uid, path in candidates.items()
-            if visits[path[-1]] == 1 and all(visits[v] == 2 for v in path[:-1])}
-
-
-def contour_points(context, loop, slits):
-    """Keep the complete validated walk for topology. Measure the area boundary only."""
-    points = loop_points(context, loop)
-    if not slits:
-        return points
-    top = context.topology_snapshot
-    keep, start = [], 0
-    for uid in loop.patch_chain_ids:
-        end = start + len(top.chains[top.patch_chains[uid].chain_id].source_edge_ids)
-        if uid not in slits:
-            keep.extend(points[start:end])
-        start = end
-    return tuple(keep)
-
-
-def enclosures(context):
-    """Require a unique exterior and a disjoint, enclosed contour in its patch projection."""
-    top = context.topology_snapshot
-    if top is None or context.geometry_facts is None:
-        raise ValueError("ENCLOSED_LOOPS_REQUIRES_TOPOLOGY_AND_GEOMETRY")
-    openings, slits = {}, set()
-    edge_counts = Counter(e for use in top.patch_chains.values() for e in top.chains[use.chain_id].source_edge_ids)
-    for patch in top.patches.values():
-        if len(patch.loop_ids) < 2:
-            continue
-        winding = {lid: projected_winding(context, top.loops[lid]) for lid in patch.loop_ids
-                   if top.loops[lid].kind is not BoundaryLoopKind.DEGRADED}
-        positive = [lid for lid, sign in winding.items() if sign == "POSITIVE"]
-        if len(positive) != 1:
-            continue
-        outer, = positive
-        candidates = _returning_slits(context, patch, edge_counts)
-        normal = context.geometry_facts.patch_facts[patch.id].normal
-        rim = loop_points(context, top.loops[outer])
-        inner = tuple(lid for lid, sign in winding.items() if sign == "NEGATIVE"
-                      and projection_contains(normal, rim, contour_points(context, top.loops[lid], candidates)))
-        if inner:
-            openings[outer] = inner
-            slits.update(uid for lid in inner for uid in top.loops[lid].patch_chain_ids if uid in candidates)
-    return openings, slits
-
-
 def chain_relations(
     context: PipelineContext, structure: ChainStructure,
 ) -> dict[PatchChainId, ChainRelations]:
@@ -254,7 +183,7 @@ def chain_relations(
                 orthogonal[x].add(y)
 
     members, rib_of = {}, defaultdict(list)
-    for i, spine in enumerate(structure.spines):
+    for i, spine in enumerate(surface_spines(context, structure)):
         for use, part in spine.portions():
             if part is None:
                 members[use.id] = i
@@ -265,7 +194,7 @@ def chain_relations(
     openings, slits = enclosures(context)
     outer = {lid: (rim,) for rim, ids in openings.items() for lid in ids}
     through = defaultdict(set)
-    for item in structure.openings:
+    for item in through_openings(context, structure):
         if item.status == "THROUGH_OPENING":
             for a, b in item.sides:
                 through[a.id].add(b.id)

@@ -16,7 +16,7 @@ from scaffold_core.layer_1_topology.model import BoundaryLoopKind
 from scaffold_core.layer_1_topology.queries import patch_chains_in_loop
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind
 from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
-from scaffold_core.pipeline.uv_graph import build_uv_graph
+from scaffold_core.pipeline.display.uv_graph import build_uv_graph
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.chain_shape_surfaces import make_cone_frustum_band_source
 from scaffold_core.tests.test_layer_5_runtime import _grid_wall_source

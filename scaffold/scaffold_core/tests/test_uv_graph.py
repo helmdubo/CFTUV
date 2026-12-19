@@ -15,9 +15,9 @@ from math import pi
 import pytest
 
 from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
-from scaffold_core.pipeline.chain_relations import patch_chain_roles
+from scaffold_core.pipeline.display.chain_relations import patch_chain_roles
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
-from scaffold_core.pipeline.uv_graph import build_uv_graph, patch_chain_labels
+from scaffold_core.pipeline.display.uv_graph import build_uv_graph, patch_chain_labels
 from scaffold_core.tests import test_layer_5_quilt_ladders as ladders
 from scaffold_core.tests.fixtures.closed_shared_loop import make_closed_shared_boundary_loop_source
 from scaffold_core.tests.fixtures.cylinder_tube import make_segmented_cylinder_tube_without_caps_with_one_seam_source
@@ -443,7 +443,7 @@ def test_submitted_bridge_needs_placed_coordinates(turns, state):
 
 
 def test_accepted_graph_reads_pins_after_profile_transfer_without_rediscovering_structure(monkeypatch):
-    from scaffold_core.pipeline import uv_graph
+    from scaffold_core.pipeline.display import uv_graph
     from scaffold_core.pipeline.quilt_plan import solve_quilts
     from scaffold_core.tests.fixtures.planning import plan_quilts
     from scaffold_core.tests.test_profile_rails import _ring

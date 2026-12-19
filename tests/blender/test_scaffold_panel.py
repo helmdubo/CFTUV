@@ -81,7 +81,7 @@ def _overlay_traits(overlay, obj, base, graph, names, roles):
         ("PLANAR", "BEVEL_JUNCTION"), ("CYLINDRICAL", "BAND"), ("VARIABLE_RADIUS", "STRIP"), (),
     ]
     traits = {pid: dict(tags=row) for pid, row in zip(patches, tags, strict=True)}
-    points, counts, _ = overlay._geometry(obj, base, graph, traits, names, roles)
+    points, counts, _ = overlay._geometry(obj, base, graph, traits, names, roles, ())
     assert counts["Patches"] == 5 and counts["PatchTotal"] == 6
     assert counts["Planar"] == 3 and counts["Rect"] == 2
     assert counts["Band"] == counts["Strip"] == 1
@@ -100,11 +100,11 @@ def _overlay_traits(overlay, obj, base, graph, names, roles):
     assert not any("Window" in text for text in legend)
     tags = [("TRAPEZOID",), ("CONICAL",), ("STRIP",), ("BAND",), ("RECTANGLE",), ("PLANAR",)]
     traits = {pid: dict(tags=row) for pid, row in zip(patches, tags, strict=True)}
-    points, counts, _ = overlay._geometry(obj, base, graph, traits, names, roles)
+    points, counts, _ = overlay._geometry(obj, base, graph, traits, names, roles, ())
     assert counts["Patches"] == counts["PatchTotal"] == 6
     assert all(len(points[key]) == 6 for key in ("Trapezoid", "Cone", "Strip", "Band", "Rect", "Planar"))
     traits[next(iter(patches))] = dict(tags=("BRIDGED_CORNERS", "PLANAR"))
-    points, counts, _ = overlay._geometry(obj, base, graph, traits, names, roles)
+    points, counts, _ = overlay._geometry(obj, base, graph, traits, names, roles, ())
     assert counts["Bridged corners"] == 1 and counts["Planar"] == 2
     assert len(points["Bridged corners"]) == 6 and not points["Trapezoid"]
 
@@ -125,7 +125,7 @@ def _overlay_surface_lines(overlay, obj, base, graph, traits, names, roles):
     for use in second.uses:
         spans[use.id] = tuple(replace(span, kind=kinds.UNRESOLVED) for span in spans[use.id])
     pieces = replace(base, relation_snapshot=replace(rel, patch_chain_spans=spans))
-    points, _, labels = overlay._geometry(obj, pieces, graph, traits, names, roles)
+    points, _, labels = overlay._geometry(obj, pieces, graph, traits, names, roles, ())
     lines = {text: segments for text, segments, _ in labels}
     assert points["Line · bends"] == lines[names[first.uses[1].id]]
     assert points["Turns"] == lines[names[curve]]
@@ -358,7 +358,7 @@ def _overlay(mesh):
     assert not any(view.points[key] for key in ("Rim", "Rib", "Free", "Inexact"))
     assert view.points["Spine"] == view.points["Line"]  # six rings around the cube, G0 DD-56
     assert overlay._LAYERS["Spines"] == ("Spine", "Rib", "Free", "Inexact")
-    obj, base, graph, traits, names, roles = geometry.call_args.args
+    obj, base, graph, traits, names, roles, _ = geometry.call_args.args
     assert len(roles.pieces) == 24 and set(roles.pieces.values()) == {("Spine",)} and roles.compound == 6
     _overlay_traits(overlay, obj, base, graph, names, roles)
     _overlay_surface_lines(overlay, obj, base, graph, traits, names, roles)
@@ -371,9 +371,8 @@ def _overlay(mesh):
     # One role per piece: a rib, a free side, and a tie marked at its corner.
     a, b, c, d = uses[:4]
     opening = SimpleNamespace(status="THROUGH_OPENING", reveals=(), sides=((a, b),))
-    graph = replace(graph, openings=(opening,))
     tied = replace(roles, pieces={**roles.pieces, c.id: ("Rib",), d.id: (None,)}, inexact=(((a.id, 0, True), (b.id, 0, False)),))
-    points, counts, labels = overlay._geometry(obj, base, graph, traits, names, tied)
+    points, counts, labels = overlay._geometry(obj, base, graph, traits, names, tied, (opening,))
     assert counts["Spines"] == 6 and counts["Rib"] == counts["Free"] == counts["Inexact"] == 1
     memberships = {text: layers for text, _, layers in labels}
     assert len(memberships) == len(labels) == len(uses)
@@ -747,7 +746,7 @@ def _automatic_bevels():
         plans.assert_called_once()
         solve.assert_not_called()
         stage.assert_not_called()
-        _, base, graph, _, labels, _ = geometry.call_args.args
+        _, base, graph, _, labels, *_ = geometry.call_args.args
         inspect_traits.assert_called_once_with(base, graph)
         assert base.topology_snapshot.patches == accepted.patches
         assert labels == api.chain_labels(accepted)

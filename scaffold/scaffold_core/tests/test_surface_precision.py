@@ -12,7 +12,7 @@ from struct import pack, unpack
 
 import pytest
 
-from scaffold_core.pipeline.chain_relations import chain_relations
+from scaffold_core.pipeline.display.chain_relations import chain_relations
 from scaffold_core.layer_5_runtime.islands import build_islands, seam_rigidity
 from scaffold_core.layer_3_relations.model import DihedralKind
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure

@@ -6,13 +6,13 @@ Rules:
 - Prove that local evidence cannot turn a whole border into an axis.
 """
 
-from dataclasses import replace
 from math import cos, radians, sin
 
 import pytest
 
 from scaffold_core.layer_3_relations import roundoff
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
+from scaffold_core.pipeline.display.spines import surface_spines
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.strip_patches import _mesh
 from scaffold_core.tests.test_lattice_invariance import without_step
@@ -49,7 +49,7 @@ def test_compound_spines_and_local_ribs_keep_physical_witnesses(monkeypatch, sea
         ctx = run_pass_1_relations(run_pass_0(src))
         graph = inspect_chain_structure(ctx)
         topo = ctx.topology_snapshot
-        paths = [s for s in graph.spines if len(s.uses) > 1]
+        paths = [s for s in surface_spines(ctx, graph) if len(s.uses) > 1]
         assert len(paths) == 2
         assert all(s.straighten_candidate and s.plane.status == "COLLINEAR" for s in paths)
         by_edges = {tuple(_edges(topo, s)): _edges(topo, s, True) for s in paths}
@@ -75,7 +75,8 @@ def test_a_line_that_stops_cannot_certify_a_local_continuation():
     following = ctx.relation_snapshot.line_lattice.following
     pair = link.relation.first_run_id, link.relation.second_run_id
     arriving = next(a for a in pair if following.get(a, (None,))[0] in pair)
-    paths = inspect_chain_structure(without_step(ctx, arriving)).spines
+    stopped = without_step(ctx, arriving)
+    paths = surface_spines(stopped, inspect_chain_structure(stopped))
     assert [_edges(ctx.topology_snapshot, s) for s in paths if len(s.uses) > 1] == [["e_c_d", "e_c_i"]]
 
 
@@ -85,18 +86,18 @@ def test_features_and_solver_do_not_classify_from_a_parent_chain_hint():
 
     core = Path(__file__).resolve().parents[1]
     readers = set()
-    for layer in ("layer_4_features", "layer_5_runtime", "pipeline"):
+    for layer in ("layer_4_features", "user_filters", "pipeline", "layer_5_runtime"):
         for path in (core / layer).rglob("*.py"):
             tree = ast.parse(path.read_text(encoding="utf-8"))
             if any(isinstance(node, ast.Attribute) and node.attr == "shape_hint" for node in ast.walk(tree)):
                 readers.add(path.relative_to(core).as_posix())
-    assert readers <= {"pipeline/inspection.py"}  # Raw evidence shown in the inspector.
+    assert not readers
 
 
 def test_graph_keeps_local_contacts_separate_from_end_to_end_springs():
     from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
     from scaffold_core.pipeline.passes import run_pass_2_features
-    from scaffold_core.pipeline.uv_graph import build_uv_graph
+    from scaffold_core.pipeline.display.uv_graph import build_uv_graph
 
     ctx = run_pass_2_features(run_pass_1_relations(run_pass_0(_panels("be"))))
     graph = build_uv_graph(ctx, None, run_skeleton_solve(ctx))

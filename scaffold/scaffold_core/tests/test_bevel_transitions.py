@@ -10,17 +10,18 @@ from dataclasses import replace
 
 import pytest
 
+from scaffold_core.pipeline import bevel_binding
 from scaffold_core.pipeline.bevel_binding import bevel_chain_roles, bevel_transitions, bind_bevels
-from scaffold_core.pipeline.chain_relations import chain_relations, patch_chain_roles
+from scaffold_core.pipeline.display.chain_relations import chain_relations, patch_chain_roles
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
-from scaffold_core.pipeline.inspection import inspect_semantics
+from scaffold_core.pipeline.display.inspection import inspect_semantics
 from scaffold_core.tests.test_bevel_belt_loops import _cube
 from scaffold_core.tests.test_bevel_binding import REQUEST, _grid
 from scaffold_core.tests.test_bevel_joins import _corner, _cross, _curved_belt
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-def test_staggered_t_splits_only_relate_facing_uses_in_station_order(reverse):
+def test_staggered_t_splits_only_relate_facing_uses_in_station_order(monkeypatch, reverse):
     ctx, binding = _corner(cuts=("e1", "e16"))
     if reverse:
         binding = bind_bevels(ctx, strips=(frozenset(("f1", "f4", "f7")),), junctions=(), contacts=(),
@@ -29,7 +30,10 @@ def test_staggered_t_splits_only_relate_facing_uses_in_station_order(reverse):
     t, = graph.bevel_transitions
     assert t.strip is binding.strips[0] and t.supported
     assert t.whole_slots == {"RAIL_A", "RAIL_B", "START", "END"}
-    assert bevel_transitions(ctx, binding, roles=reversed(graph.bevel_roles)) == (t,)
+    backwards = bevel_chain_roles(ctx, binding)[::-1]
+    with monkeypatch.context() as patched:
+        patched.setattr(bevel_binding, "bevel_chain_roles", lambda *_: backwards)
+        assert bevel_transitions(ctx, binding) == (t,)
     assert len(t.stations) == 3
     assert all(a is t.strip.rail_a[i] and b is t.strip.rail_b[i] for i, (a, b) in enumerate(t.stations))
     rows = chain_relations(ctx, graph)
@@ -100,12 +104,13 @@ def test_partial_contact_stays_visible_without_granting_whole_use_membership():
     assert rows[strip.end[0].use.id].bevel_contacts == (strip.end[0].opposite.id,)
 
 
-def test_contact_must_reference_the_original_junction_occurrence():
+def test_contact_must_reference_the_original_junction_occurrence(monkeypatch):
     ctx, binding = _cross()
     roles = bevel_chain_roles(ctx, binding)
     first = binding.contacts[0].sides[0]
     changed = tuple(replace(r, use=replace(r.use)) if r.use is first.opposite else r for r in roles)
-    t = bevel_transitions(ctx, binding, roles=changed)[0]
+    monkeypatch.setattr(bevel_binding, "bevel_chain_roles", lambda *_: changed)
+    t = bevel_transitions(ctx, binding)[0]
     assert not t.whole(binding.contacts[0].end)
     assert t.supported
 

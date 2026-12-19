@@ -208,9 +208,9 @@ class BoundaryLines:
         span = spans[end]
         if len(spans) == 1 and span.kind is PatchChainShapeKind.SURFACE_LINE:
             return None
-        return self._line(use, span, end, goes_on)
+        return self.line(use, span, end, goes_on)
 
-    def _line(self, use, span, end, supported):
+    def line(self, use, span, end, supported):
         if span.kind == PatchChainShapeKind.UNRESOLVED or not span.directional_evidence_ids:
             return None
         run = self.runs.get(span.directional_evidence_ids[end])
@@ -242,24 +242,6 @@ class BoundaryLines:
                               PatchChainShapeKind.SURFACE_LINE, span.turn_after if end == -1 else boundary,
                               True, (run.start_source_vertex_id, run.end_source_vertex_id), (edges[0], edges[-1]), turns)
         return line, turns
-
-    def perpendicular(self, use, span):
-        """Only adjacent measured intervals can form a rib inside one border."""
-        spans = self.spans[use.id]
-        for a, b in zip(spans, spans[1:]):
-            if not a.directional_evidence_ids or not b.directional_evidence_ids:
-                continue
-            corner = self.corners.get((a.directional_evidence_ids[-1], b.directional_evidence_ids[0]))
-            if not corner or corner.kind is not RunCornerKind.RIGHT:
-                continue
-            if a.directional_evidence_ids[-1] == span.directional_evidence_ids[-1]:
-                other = self._line(use, b, 0, True)
-            elif b.directional_evidence_ids[0] == span.directional_evidence_ids[0]:
-                other = self._line(use, a, -1, True)
-            else:
-                continue
-            if other:
-                yield other[0]
 
 
 def _runs_for_chain(

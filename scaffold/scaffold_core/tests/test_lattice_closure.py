@@ -21,7 +21,7 @@ from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind as 
 from scaffold_core.layer_3_relations.model import PatchChainEndpointRole as Role, RunCornerKind
 from scaffold_core.layer_3_relations.run_corners import build_run_corner_relations
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
-from scaffold_core.pipeline.inspection import (
+from scaffold_core.pipeline.display.inspection import (
     inspect_lattice, inspect_nodes, ring_holonomy,
 )
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations

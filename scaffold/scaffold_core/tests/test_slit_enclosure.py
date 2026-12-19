@@ -10,10 +10,10 @@ from dataclasses import replace
 
 import pytest
 
-from scaffold_core.pipeline.chain_relations import enclosures
+from scaffold_core.pipeline.display.openings import enclosures, projection_contains
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
-from scaffold_core.pipeline.inspection import inspect_semantics
-from scaffold_core.pipeline.loop_outline import loop_points, projected_winding, projection_contains
+from scaffold_core.pipeline.display.inspection import inspect_semantics
+from scaffold_core.pipeline.loop_outline import loop_points, projected_winding
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_3_filters
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.user_filters.model import FilterOptions

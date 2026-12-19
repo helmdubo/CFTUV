@@ -58,23 +58,6 @@ def start_offset(top, use, vertices, count):
     return 0
 
 
-def oriented_segments(top, geometry, use):
-    sign = use.orientation_sign
-    facts = geometry.chain_facts.get(use.chain_id)
-    side = geometry.patch_chain_facts.get(use.id)
-    edges = top.chains[use.chain_id].source_edge_ids[::sign]
-    vertices = facts.source_vertex_run[::sign] if facts else ()
-    faces = side.segment_side_face_ids[::sign] if side else ()
-    normals = side.segment_side_normals[::sign] if side else ()
-    i = start_offset(top, use, vertices, len(edges))
-    if i:
-        vertices = vertices[i:] + vertices[1:i + 1]
-        edges = edges[i:] + edges[:i]
-        faces = faces[i:] + faces[:i]
-        normals = normals[i:] + normals[:i]
-    return edges, vertices, faces, normals
-
-
 def measure_chain_plane(context, uses: Iterable[PatchChain], spans=()) -> ChainPlane:
     """Keep both sides of shared chains in the evidence, counting each point once."""
     uses = tuple(uses)

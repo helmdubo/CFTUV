@@ -15,6 +15,7 @@ from scaffold_core.layer_3_relations import build
 from scaffold_core.layer_3_relations.run_corners import turns
 from scaffold_core.layer_3_relations.chain_refinement import span_terminal
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
+from scaffold_core.pipeline.display.spines import surface_spines
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.test_boundary_spines import _panels
 from scaffold_core.tests.test_lattice_invariance import lattice_of
@@ -30,7 +31,7 @@ def test_a_cut_opens_only_the_line_at_its_hinge(reverse):
     use = {e.id: e.patch_chain_id for e in rel.patch_chain_directional_evidence}
     steps = [s for s in structure.links if s.status == "CONTINUES"]
     assert len(steps) == 4
-    paths = {tuple(sorted(u.id for u in p.uses)) for p in structure.spines if p.status == "OPEN"}
+    paths = {tuple(sorted(u.id for u in p.uses)) for p in surface_spines(ctx, structure) if p.status == "OPEN"}
     full = [ids for ids, _ in mesh_lines(rel) if len(ids) > 1]
     assert len(paths) == 2 and {tuple(sorted(use[run] for run in ids)) for ids in full} == paths
     for step in steps:
@@ -60,14 +61,15 @@ def test_exact_right_angle_without_its_occurrence_cannot_produce_a_rib():
     ctx = _wall()
     rel = ctx.relation_snapshot
     structure = inspect_chain_structure(ctx)
-    spine = next(s for s in structure.spines if s.status == "OPEN")
+    spine = next(s for s in surface_spines(ctx, structure) if s.status == "OPEN")
     before = spine.uses[0]
     after, = [u for u in spine.ribs if u.loop_id == before.loop_id and u.start_vertex_id == before.end_vertex_id]
     corner = _corner(rel, before, after)
     changed = replace(rel, run_corner_relations=tuple(c for c in rel.run_corner_relations if c is not corner))
     assert _statuses(inspect_chain_structure(replace(ctx, relation_snapshot=changed))) == _statuses(structure)
     changed = replace(changed, line_lattice=lattice_of(ctx, changed))
-    graph = inspect_chain_structure(replace(ctx, relation_snapshot=changed))
+    changed = replace(ctx, relation_snapshot=changed)
+    graph = inspect_chain_structure(changed)
     old, new = _statuses(structure), _statuses(graph)
     differ = {key: (old[key], new.get(key)) for key in old if old[key] != new.get(key)}
     assert differ.pop((before.id, after.id, None)) == ("ORTHOGONAL", "UNRESOLVED")
@@ -75,10 +77,10 @@ def test_exact_right_angle_without_its_occurrence_cannot_produce_a_rib():
     assert key[0] == before.id and key[2] is not None and change == ("CONTINUES", "UNRESOLVED")
     lost = {(node, r.first_run_id, r.second_run_id) for node, found in rel.line_lattice.node_relations.items()
             for r in found if r.carries} - {(node, r.first_run_id, r.second_run_id)
-                                            for node, found in changed.line_lattice.node_relations.items()
+                                            for node, found in changed.relation_snapshot.line_lattice.node_relations.items()
                                             for r in found if r.carries}
     assert lost and all(corner.first_directional_evidence_id in pair[1:] for pair in lost)
-    path, = [s for s in graph.spines if before in s.uses]
+    path, = [s for s in surface_spines(changed, graph) if before in s.uses]
     assert after not in path.ribs and set(path.uses) < set(spine.uses)
 
 

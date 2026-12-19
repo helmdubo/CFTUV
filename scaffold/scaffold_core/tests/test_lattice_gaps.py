@@ -36,7 +36,7 @@ from scaffold_core.layer_3_relations.loop_sides import loop_sides
 from scaffold_core.layer_3_relations.model import RunCornerKind
 from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE, structural_match
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
-from scaffold_core.pipeline.inspection import inspect_lattice
+from scaffold_core.pipeline.display.inspection import inspect_lattice
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.chain_shape_surfaces import make_folded_strip_with_cap_source
 from scaffold_core.tests.fixtures.lattice_meshes import make_box_corner_source, make_saddle_source
@@ -384,7 +384,7 @@ def test_chain_structure_builds_no_line_graph_of_its_own(monkeypatch):
             monkeypatch.setattr(paths, name, (lambda name, f: lambda *a, **k: (calls.update((name,)), f(*a, **k))[1])(
                 f"surface_paths.{name}", paths.__dict__[name]))
     structure = inspect_chain_structure(context)
-    premise(structure.links and structure.spines, "the saddle has links and spines")
+    premise(structure.links, "the saddle has links")
     assert calls == Counter()
 
 

@@ -38,7 +38,9 @@ from scaffold_core.layer_3_relations.chain_refinement import side_status_index
 from scaffold_core.layer_3_relations import line_lattice
 from scaffold_core.layer_3_relations.loop_sides import loop_sides
 from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE
-from scaffold_core.layer_3_relations.surface_paths import surface_paths
+from scaffold_core.layer_3_relations.surface_paths import surface_links
+from scaffold_core.pipeline.chain_structure import inspect_chain_structure
+from scaffold_core.pipeline.display.spines import surface_spines
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.quilt_plan import solve_quilts
 from scaffold_core.tests.fixtures.planning import plan_quilts
@@ -185,7 +187,7 @@ def marks(context):
     """
     relations, top = context.relation_snapshot, context.topology_snapshot
     loops = loop_sides(context)
-    links, _ = surface_paths(context, loops)
+    links = surface_links(context, loops)
     mesh = lattice_of(context, relations)
     paired = (*(r for p in mesh.patches for r in p.relations), *(r for rs in mesh.node_relations.values() for r in rs))
     lattices = {p.patch_id: p for p in mesh.patches}
@@ -372,7 +374,7 @@ def relation_signature(context):
     differs from a record once.
     """
     relations = context.relation_snapshot
-    links, spines = surface_paths(context, loop_sides(context))
+    structure = inspect_chain_structure(context)
     patches = sorted({e.patch_id for e in relations.patch_chain_directional_evidence})
     mesh = lattice_of(context, relations)
     every = patch_lattices(context, mesh)
@@ -386,8 +388,8 @@ def relation_signature(context):
                                 for c in relations.run_corner_relations)),
         "bridged": tuple(sorted((b.arriving_directional_evidence_id, b.leaving_directional_evidence_id)
                                 for b in relations.run_bridged_corner_relations)),
-        "links": tuple(sorted((link.before.id, link.after.id, link.status) for link in links)),
-        "spines": tuple(sorted((spine.status, tuple(u.id for u in spine.uses)) for spine in spines)),
+        "links": tuple(sorted((link.before.id, link.after.id, link.status) for link in structure.links)),
+        "spines": tuple(sorted((spine.status, tuple(u.id for u in spine.uses)) for spine in surface_spines(context, structure))),
         "lines": tuple(sorted(tuple(sorted(line)) for patch in patches for line in lattice[patch])),
         "lattice": lattice,
         "features": tuple(sorted(

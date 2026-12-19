@@ -13,7 +13,7 @@ import pytest
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind, RunCornerKind
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
-from scaffold_core.pipeline.patch_traits import patch_traits
+from scaffold_core.pipeline.display.patch_traits import patch_traits
 from scaffold_core.tests.fixtures.strip_patches import make_flat_strip_with_flaps_source
 
 

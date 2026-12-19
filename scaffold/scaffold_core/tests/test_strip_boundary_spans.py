@@ -17,7 +17,7 @@ from scaffold_core.layer_3_relations.model import RunCornerKind
 from scaffold_core.layer_4_features.model import FeatureInstanceStatus, FeatureKind, FeatureOptions, FeatureSuppressionReason
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features
-from scaffold_core.pipeline.patch_traits import patch_traits
+from scaffold_core.pipeline.display.patch_traits import patch_traits
 from scaffold_core.tests.fixtures.strip_patches import _mesh, _ring
 
 

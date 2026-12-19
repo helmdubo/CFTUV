@@ -1,5 +1,5 @@
 """
-Layer: pipeline
+Layer: pipeline display
 
 Rules:
 - Observe compatible traits on the original Patch, loops and PatchChain uses.
@@ -24,7 +24,7 @@ from scaffold_core.layer_4_features.build import (
 )
 from scaffold_core.layer_4_features.model import FeatureInstanceStatus
 from scaffold_core.layer_3_relations.chain_plane import measure_chain_plane
-from scaffold_core.pipeline.chain_relations import ChainRelations, chain_relations
+from scaffold_core.pipeline.display.chain_relations import ChainRelations, chain_relations
 from scaffold_core.pipeline.context import PipelineContext
 from scaffold_core.pipeline.loop_outline import loop_points
 

@@ -3,7 +3,7 @@ Layer: tests
 
 Rules:
 - A stored field of a Layer 0-4 record needs a reader on the path of the U / S button, bevel roles included.
-- Tests and the display (pipeline.inspection, pipeline.uv_graph) are no readers. Comparing, hashing, printing,
+- Tests and the display (pipeline.display) are no readers. Comparing, hashing, printing,
   copying and building a record do not read it either.
 - UNREAD names every field without a reader under the slice that removes it or gives it one. The list only
   shrinks: a new field nobody reads fails, and so does a line whose field has a reader or is gone.
@@ -34,21 +34,25 @@ from scaffold_core.tests.test_relief_turn import _returns
 from scaffold_core.user_filters.model import FilterOptions
 
 LAYERS = ("layer_0_source", "layer_1_topology", "layer_2_geometry", "layer_3_relations", "layer_4_features")
-DISPLAY = ("scaffold_core.pipeline.inspection", "scaffold_core.pipeline.uv_graph")
+DISPLAY = "scaffold_core.pipeline.display"
 GENERATED = {"__eq__", "__hash__", "__repr__", "__init__", "__post_init__"}
 
 UNREAD = {
-    # Read by the display alone, or kept for a dump.
-    "CUT-6": {
+    # The display alone reads them and they stay (CUT-6). ChainPlane, LoopSides, SurfaceLink: the measurement also
+    # gives the status the plan reads, a second one in the display could differ from it. PatchGeometryFacts and
+    # RunBridgedCornerRelation: patch traits. PatchChainShapeRelation: the debug add-on draws the piece and its tilt.
+    # PatchChainSpan: the key of a spine step.
+    # PatchChainDirectionalEvidence: the run a piece comes from, read by tests.
+    "DISPLAY": {
         "ChainPlane": "deviation extent normal reason",
         "LoopSides": "angle_errors angles length_errors lengths loop opposites reason rectangular",
         "PatchChainDirectionalEvidence": "directional_run_id",
         "PatchChainShapeRelation": "end_source_vertex_id start_source_vertex_id surface_turn_max tilt_max "
                                    "tilt_min",
+        "PatchChainSpan": "endpoints terminal_edges",
         "PatchGeometryFacts": "centroid",
         "RunBridgedCornerRelation": "id patch_id",
         "SurfaceLink": "goes_on plane relation",
-        "SurfaceSpine": "member_spans plane rib_spans ribs status uses",
     },
     # The lattice names them (G0 DD-56); the core of CUT-7 keeps no field without a reader.
     "CUT-7": {
@@ -114,7 +118,7 @@ UNREAD = {
         "VertexGeometryFacts": "vertex_id",
     },
 }
-UNREAD_COUNT = 124  # 146 of CUT-5; CUT-6 removed 22 with the dump: nothing but a report read them
+UNREAD_COUNT = 120  # 146 of CUT-5; CUT-6: -22 with the dump, -6 a spine is the display's, +2 its key alone reads
 
 
 def _records():
@@ -137,7 +141,7 @@ def _watch(monkeypatch, records):
             if name in names:
                 frame = sys._getframe(1)
                 reader = frame.f_globals.get("__name__", "")
-                if (reader.startswith("scaffold_core.") and not reader.startswith(("scaffold_core.tests", *DISPLAY))
+                if (reader.startswith("scaffold_core.") and not reader.startswith(("scaffold_core.tests", DISPLAY))
                         and frame.f_code.co_name not in GENERATED):
                     reads.add((record, name))
             return object.__getattribute__(self, name)
@@ -173,6 +177,7 @@ def _press_the_button():
             result, _ = solve_quilts(plan, structural_rows=True)
             if plan.binding and straighten:
                 joined_strip_guides(plan.context, plan.binding, result)
+    plan_quilts(*_curved_input())  # by its own filters: the inclined belt asks for the links
 
 
 def test_every_field_of_layers_0_to_4_has_a_reader_or_a_slice_that_removes_it(monkeypatch):

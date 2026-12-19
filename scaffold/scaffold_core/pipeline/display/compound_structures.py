@@ -1,5 +1,5 @@
 """
-Layer: pipeline
+Layer: pipeline display
 
 Rules:
 - Aggregate complete PatchChain occurrences using pre-solve evidence only.
@@ -14,7 +14,7 @@ from math import ulp
 from scaffold_core.ids import PatchChainId
 from scaffold_core.layer_1_topology.model import BoundaryLoopKind
 from scaffold_core.layer_2_geometry.measures import cross, dot, normalize
-from scaffold_core.pipeline.chain_relations import contour_points
+from scaffold_core.pipeline.display.openings import contour_points
 from scaffold_core.pipeline.loop_outline import projected_winding
 from scaffold_core.user_filters.model import PatchClass
 

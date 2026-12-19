@@ -1,5 +1,5 @@
 """
-Layer: pipeline
+Layer: pipeline display
 
 Rules:
 - What the Structure Overlay shows of the stored lattice, and the pre-cut sections of the UV graph. Display only.
@@ -14,9 +14,9 @@ from math import fsum, pi, sin
 
 from scaffold_core.layer_3_relations.line_lattice import MeshLattice, NodeDefect, edge_sides, walks
 from scaffold_core.layer_3_relations.model import PatchChainEndpointRole
-from scaffold_core.pipeline.chain_relations import chain_relations
-from scaffold_core.pipeline.compound_structures import compound_structures
-from scaffold_core.pipeline.patch_traits import patch_traits
+from scaffold_core.pipeline.display.chain_relations import chain_relations
+from scaffold_core.pipeline.display.compound_structures import compound_structures
+from scaffold_core.pipeline.display.patch_traits import patch_traits
 
 
 def inspect_semantics(context, graph):

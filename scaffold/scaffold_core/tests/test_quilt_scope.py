@@ -112,7 +112,7 @@ def test_a_stale_profile_family_does_not_cancel_another_shell(stale):
 
 
 def test_standalone_junction_survives_inspection_without_requesting_an_attachment():
-    from scaffold_core.pipeline.uv_graph import build_uv_graph
+    from scaffold_core.pipeline.display.uv_graph import build_uv_graph
 
     context, binding = _corner()
     observed = replace(binding, strips=(), junctions=(binding.strips[0].patch,), feature_roles=())
@@ -126,9 +126,9 @@ def test_standalone_junction_survives_inspection_without_requesting_an_attachmen
 def test_bevel_intent_and_inspection_share_one_pre_cut_graph():
     context, binding = _curved_input()
     from scaffold_core.pipeline import chain_structure
-    from scaffold_core.pipeline.uv_graph import build_uv_graph
+    from scaffold_core.pipeline.display.uv_graph import build_uv_graph
 
-    with (patch.object(chain_structure, "bevel_chain_roles", wraps=chain_structure.bevel_chain_roles) as roles,
+    with (patch.object(chain_structure, "bevel_transitions", wraps=chain_structure.bevel_transitions) as transitions,
           patch.object(quilt_plan, "bevel_proposals", wraps=quilt_plan.bevel_proposals) as join,
           patch.object(quilt_plan, "build_islands", wraps=quilt_plan.build_islands) as build):
         prepared = quilt_plan.prepare_quilts(context, binding)
@@ -138,7 +138,7 @@ def test_bevel_intent_and_inspection_share_one_pre_cut_graph():
         assert plan.structure is prepared.structure and plan.belt
         result, _ = solve_quilts(plan, structural_rows=True)
         build_uv_graph(plan.context, binding, result, quilt_plan=plan)
-        assert roles.call_count == join.call_count == build.call_count == 1
+        assert transitions.call_count == join.call_count == build.call_count == 1
         with pytest.raises(ValueError, match="UV_GRAPH_PLAN_MISMATCH"):
             build_uv_graph(plan.context, replace(binding), result, quilt_plan=plan)
 

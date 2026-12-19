@@ -11,7 +11,7 @@ from dataclasses import replace
 from math import cos, sin
 
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
-from scaffold_core.pipeline.inspection import inspect_semantics
+from scaffold_core.pipeline.display.inspection import inspect_semantics
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_3_filters
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.test_bevel_belt_loops import _cube
