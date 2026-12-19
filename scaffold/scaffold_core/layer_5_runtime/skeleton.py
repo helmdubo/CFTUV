@@ -274,7 +274,7 @@ def _island_skeleton(island, assembly, relations, geometry, lookups, strip=None,
                      *, row_solver=None, development=None):
     diagnostics: list[str] = list(strip_notes)
     patch_ids = set(island.patch_ids)
-    alignment_by_run = {m: a.id for a in relations.alignment_classes for m in a.member_directional_evidence_ids}
+    direction_by_run = relations.line_lattice.direction_by_run
     runs = tuple(e for e in lookups.evidence_by_id.values() if str(e.patch_id) in patch_ids)
     node_by_run_end, vertex_by_run_end = _node_map(island, runs, relations, lookups, geometry)
     for run_id, role in sorted(set(node_by_run_end) - set(vertex_by_run_end)):
@@ -349,7 +349,7 @@ def _island_skeleton(island, assembly, relations, geometry, lookups, strip=None,
         def partition(line_map, lengths, notes):
             return frame_free.bipartition_families(
                 available, line_map, corners, notes, bridged, lengths,
-                anchor=anchor, chords=chords, drift=tolerance, alignment_by_run=alignment_by_run,
+                anchor=anchor, chords=chords, drift=tolerance, direction_by_run=direction_by_run,
                 flat=flat, patch_facts=geometry.patch_facts,
             )
 

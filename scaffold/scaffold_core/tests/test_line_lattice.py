@@ -21,14 +21,21 @@ from scaffold_core.tests.fixtures.t_vertex_wall import make_t_vertex_wall_source
 from scaffold_core.tests.test_layer_5_runtime import _window_wall_source
 
 
+def _without_supports(relations):
+    """The relations whose lattice knows no support: every line is a direction of its own."""
+    lattice = relations.line_lattice
+    patches = tuple(replace(p, supports=(), lines=tuple(replace(line, group=None, support=None) for line in p.lines))
+                    for p in lattice.patches)
+    return replace(relations, line_lattice=replace(lattice, patches=patches))
+
+
 @pytest.mark.parametrize("source", (make_t_vertex_wall_source, make_capped_square_prism_all_seams_source))
 @pytest.mark.parametrize("connected", (False, True))
 def test_line_groups_are_fixed_before_rigid_placement(monkeypatch, source, connected):
     ctx = run_pass_1_relations(run_pass_0(source()))
     if not connected:
         # The identical source still projects perfectly onto a rectangle.
-        rel = replace(ctx.relation_snapshot, run_corner_relations=(), run_bridged_corner_relations=(),
-                      alignment_classes=())
+        rel = replace(_without_supports(ctx.relation_snapshot), run_corner_relations=(), run_bridged_corner_relations=())
         ctx = replace(ctx, relation_snapshot=rel)
     rigid, = run_skeleton_solve(ctx).skeletons
     monkeypatch.setattr(skeleton, "_unfolded_frame", lambda *args: None)
@@ -60,10 +67,10 @@ def test_two_axes_share_the_original_fits_when_no_metric_is_rejected(monkeypatch
     assert all(calls)
 
 
-def test_the_window_requires_a_shared_alignment_before_the_frame_can_anchor_it():
+def test_the_window_requires_a_shared_direction_before_the_frame_can_anchor_it():
     ctx = run_pass_1_relations(run_pass_0(_window_wall_source()))
     full = run_skeleton_solve(ctx)
-    isolated = run_skeleton_solve(replace(ctx, relation_snapshot=replace(ctx.relation_snapshot, alignment_classes=())))
+    isolated = run_skeleton_solve(replace(ctx, relation_snapshot=_without_supports(ctx.relation_snapshot)))
     assert full.skeletons[0].frame == isolated.skeletons[0].frame == "UNFOLDED"
     window = {"v5", "v6", "v9", "v10"}
     assert window <= {p.source_vertex_id for p in full.vertices if p.pinned}
@@ -74,7 +81,7 @@ def test_the_window_requires_a_shared_alignment_before_the_frame_can_anchor_it()
 
 def test_metric_places_each_run_end_once_and_checks_only_supported_directions(monkeypatch):
     ctx = run_pass_1_relations(run_pass_0(_window_wall_source()))
-    ctx = replace(ctx, relation_snapshot=replace(ctx.relation_snapshot, alignment_classes=()))
+    ctx = replace(ctx, relation_snapshot=_without_supports(ctx.relation_snapshot))
     points, directions = [], []
     point = skeleton._IslandFrame.point
     direction = skeleton._IslandFrame.direction

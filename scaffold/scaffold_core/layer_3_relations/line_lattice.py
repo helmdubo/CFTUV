@@ -269,6 +269,14 @@ class MeshLattice:
         return inside + tuple(r.odd_cycle for r in self.regions if r.odd_cycle)
 
     @property
+    def direction_by_run(self) -> dict[str, tuple]:
+        """The direction of every run inside its patch: the patch, the support of its line and its group there. A
+        line without a group stands for itself. The main direction of a patch is the seed of its first, strongest
+        support: (patch, 0, 0)."""
+        return {run: (p.patch_id, line.id, None) if line.group is None else (p.patch_id, line.support, line.group)
+                for p in self.patches for line in p.lines for run in line.run_ids}
+
+    @property
     def group_by_run(self) -> dict[str, int | None]:
         """The skeleton colouring of every run."""
         return {run: self.group_by_line.get(line.id) for p in self.patches for line in p.lines for run in line.run_ids}
@@ -1302,7 +1310,7 @@ def _components(lengths, edges, parallels):
 
 
 def _parallel_sets(group, directions, drift):
-    """A coarse alignment can contain multiple directions. Measure each
+    """Runs of one group can still part by more than the drift. Measure each
     against its longest members, never by chaining near-parallel pairs.
     Tied supports must agree on the entire set of tied witnesses.
     """
@@ -1334,7 +1342,7 @@ def _parallel_targets(memberships, group, sent):
 
 
 def partition_lines(runs, line_of, lengths, corners, bridged=(), *, anchor=None, chords=(), drift=0.,
-                    alignment_by_run=None, flat=(), patch_facts=None, rank=None, components=None, peers=None):
+                    direction_by_run=None, flat=(), patch_facts=None, rank=None, components=None, peers=None):
     """Return the two groups relative to the strongest support, or None on conflict.
 
     Every Layer 3 RIGHT corner and bridged corner between two lines ties
@@ -1342,8 +1350,8 @@ def partition_lines(runs, line_of, lengths, corners, bridged=(), *, anchor=None,
     never dropped. A caller that disproves a corner by its own measure (the
     Layer 5 chord veto, frame_free.veto_right_corners) leaves it out of
     corners and names it (LAT-4, K6). Chords and drift serve the parallels:
-    on a flat outline parallel members of the same alignment can tie
-    otherwise disconnected stretches. Across a fold, compare only distinct
+    on a flat outline parallel runs of one lattice direction
+    (MeshLattice.direction_by_run) can tie otherwise disconnected stretches. Across a fold, compare only distinct
     loops along a common tangent to all faces of the patch. This direction
     is invariant under transport about each hinge.
 
@@ -1377,17 +1385,16 @@ def partition_lines(runs, line_of, lengths, corners, bridged=(), *, anchor=None,
         key = frozenset((line, None) for line in lines)
         for line in lines:
             parallels[line].append((key, None))
-    if alignment_by_run:
-        by_alignment = defaultdict(list)
+    if direction_by_run:
+        by_direction = defaultdict(list)
         for key in directions:
-            if key in alignment_by_run:
-                by_alignment[members[key].patch_id, alignment_by_run[key]].append(members[key])
-        for (patch, _), group in by_alignment.items():
+            by_direction[direction_by_run[key]].append(members[key])
+        for (patch, *_), group in by_direction.items():
             if patch not in flat:
                 if len({e.loop_id for e in group}) < 2:
                     continue
-                # A long oblique return can share a coarse alignment with
-                # true generators. Rank only directions supported by the surface.
+                # A long oblique return can share a direction with true
+                # generators. Rank only directions supported by the surface.
                 normals = patch_facts[patch].face_normals
                 group = [e for e in group if normals and all(
                     structural_match(abs(dot(directions[e.id], n)), error)

@@ -94,7 +94,7 @@ UNREAD = {
         "LatticeRelation": "angle dihedral_kind node_id",
         "LatticeRing": "line_ids",
         "LatticeSupport": "line_ids odd_cycle",
-        "MeshLattice": "defects group_by_line patches regions",
+        "MeshLattice": "defects group_by_line regions",
         "NodeDefect": "defect error node_id source_vertex_id",
         "PatchLattice": "relations",
         "SkeletonRegion": "odd_cycle seed_line_id supports",
@@ -144,7 +144,7 @@ UNREAD = {
         "VertexGeometryFacts": "vertex_id",
     },
 }
-UNREAD_COUNT = 192  # 189 of CUT-2; CUT-3 took the last reader off the families, CUT-4 removes their records
+UNREAD_COUNT = 191  # 189 of CUT-2; CUT-3 took the last reader off the families, CUT-4 removes their records
 
 
 def _records():
