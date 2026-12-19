@@ -144,6 +144,20 @@ def test_symmetric_intrinsic_ring_reports_source_tie_without_sorting_world_axes(
     assert cuts[0] == cuts[1]
 
 
+@pytest.mark.parametrize("filters", [FilterOptions(intrinsic=True), FilterOptions((0., 0., 1.))], ids=["auto", "up_z"])
+def test_equal_corners_open_away_from_a_wall_with_a_window(filters):
+    """The wall with the window comes first in the source, so the order of the source alone would open beside it."""
+    plan = [(0., 0.), (6., 0.), (6., 4.), (0., 4.)]
+    points = {f"{n}{i}": (x, y, z) for i, (x, y) in enumerate(plan) for n, z in (("b", 0.), ("t", 3.))}
+    points.update(h0=(2., 0., 1.), h1=(4., 0., 1.), h2=(4., 0., 2.), h3=(2., 0., 2.))
+    rim, hole = ("b0", "b1", "t1", "t0"), ("h0", "h1", "h2", "h3")
+    faces = [(rim[k], rim[(k+1) % 4], hole[(k+1) % 4], hole[k]) for k in range(4)]
+    faces += [(f"b{i}", f"b{(i+1) % 4}", f"t{(i+1) % 4}", f"t{i}") for i in range(1, 4)]
+    context, quilts, _ = solve(_mesh("room", points, faces, [(f"b{i}", f"t{i}") for i in range(4)]), filters)
+    opening, = cycle_openings(quilts)
+    assert set(context.geometry_facts.chain_facts[opening.cut].source_vertex_run) == {"b2", "t2"}
+
+
 def _court(rise, first, reverse):
     """Four walls around a court with one sharp corner, seam 0; only the bottom rim returns, seam 2 is higher. Each
     wall is four triangles around a vertex 1.5 m up its middle, which stands out by rise. first: the wall that comes
