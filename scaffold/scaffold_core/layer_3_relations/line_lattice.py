@@ -49,7 +49,7 @@ from scaffold_core.layer_3_relations.model import (
 from scaffold_core.layer_3_relations.roundoff import (
     angle_kind, angle_match, angle_uncertain, classify_dihedral, corner_residual, development_residual,
     keeps_projected_length, nearest_right, order_uncertain, projection_measure, relative_match, relative_uncertain,
-    structural_match, uncertain_near, uncertain_within, vector_angle,
+    straight_chord_error, structural_match, uncertain_near, uncertain_within, vector_angle,
 )
 
 
@@ -422,6 +422,17 @@ def _steps(relations: RelationSnapshot, topology: SurfaceModel) -> dict[str, tup
                 and not _turns_behind(a, b, other, corner, runs, topology)):
             steps[a] = b, runs[hinge].parent_chain_id
     return steps
+
+
+def is_straight_hinge(geometry: GeometryFactSnapshot, chain_id, sides) -> bool:
+    """Whether a Chain is one straight 3D line on every side: rigid transport turns about nothing else. sides: the
+    runs of each of its uses."""
+    facts = geometry.chain_facts.get(chain_id)
+    if facts is None or straight_chord_error(facts) is None:
+        return False
+    whole, sides = tuple(s.segment_index for s in facts.segments), tuple(sides)
+    return bool(sides) and all(len(runs) == 1 and runs[0].shape_kind is PatchChainShapeKind.SURFACE_LINE
+                               and runs[0].segment_indices == whole for runs in sides)
 
 
 def _other_sides(relations, runs) -> dict[str, str]:

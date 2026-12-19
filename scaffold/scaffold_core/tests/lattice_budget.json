@@ -74,7 +74,7 @@
     "lattice": {
       "tolerance_calls": 98,
       "float_thresholds": 21,
-      "named_threshold_compares": 110,
+      "named_threshold_compares": 109,
       "raw_value_keys": 13,
       "round_calls": 1,
       "position_reads": 12
@@ -114,8 +114,8 @@
         "layer_3_relations/alignment.py": 4,
         "layer_3_relations/build.py": 2,
         "layer_3_relations/chain_refinement.py": 9,
-        "layer_3_relations/direction_families.py": 4,
-        "layer_3_relations/line_lattice.py": 15,
+        "layer_3_relations/direction_families.py": 3,
+        "layer_3_relations/line_lattice.py": 16,
         "layer_3_relations/loop_sides.py": 1,
         "layer_3_relations/patch_chain_endpoint_relations.py": 1,
         "layer_3_relations/patch_chain_shape.py": 12,
@@ -144,7 +144,7 @@
         "layer_3_relations/alignment.py": 5,
         "layer_3_relations/chain_plane.py": 1,
         "layer_3_relations/chain_refinement.py": 3,
-        "layer_3_relations/direction_families.py": 13,
+        "layer_3_relations/direction_families.py": 12,
         "layer_3_relations/line_lattice.py": 1,
         "layer_3_relations/patch_chain_endpoint_relations.py": 2,
         "layer_3_relations/patch_chain_endpoint_samples.py": 2,

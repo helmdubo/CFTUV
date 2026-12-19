@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from itertools import groupby
 from math import atan2, cos, sin
-from typing import Iterable, Mapping, Sequence
+from typing import Mapping, Sequence
 
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
 from scaffold_core.core.evidence import Evidence
@@ -28,6 +28,7 @@ from scaffold_core.layer_1_topology.model import SelfSeamKind, SurfaceModel
 from scaffold_core.layer_1_topology.queries import self_seam_kinds
 from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot, Vector3
 from scaffold_core.layer_2_geometry.measures import COLLINEAR_SINE, EPSILON, add, cross, dot, length, normalize, scale, vertex_vector
+from scaffold_core.layer_3_relations.line_lattice import is_straight_hinge
 from scaffold_core.layer_3_relations.model import (
     ConnectedDirectionFamily,
     CrossingRecord,
@@ -46,7 +47,7 @@ from scaffold_core.layer_3_relations.model import (
     SharedChainPatchChainRelation,
 )
 from scaffold_core.layer_3_relations.roundoff import (
-    is_parallel, is_same_direction, straight_chord_error, structural_match, uncertain_near,
+    is_parallel, is_same_direction, structural_match, uncertain_near,
 )
 from scaffold_core.layer_3_relations.scaffold_graph_relations import COMPATIBLE_NORMAL_MIN_DOT
 
@@ -391,26 +392,6 @@ def _opposite_side_pair(
             if length(perpendicular) > OPPOSITE_SIDE_MIN_OFFSET:
                 return first, second
     return None
-
-
-def is_straight_hinge(
-    geometry: GeometryFactSnapshot,
-    chain_id: ChainId,
-    runs_by_use: Iterable[Sequence[PatchChainDirectionalEvidence]],
-) -> bool:
-    """Rigid transport needs the same complete 3D line on every side."""
-
-    facts = geometry.chain_facts.get(chain_id)
-    if facts is None or straight_chord_error(facts) is None:
-        return False
-    indices = tuple(segment.segment_index for segment in facts.segments)
-    sides = tuple(runs_by_use)
-    return bool(sides) and all(
-        len(runs) == SHARED_CHAIN_HINGE_MAX_RUNS
-        and runs[0].shape_kind is PatchChainShapeKind.SURFACE_LINE
-        and runs[0].segment_indices == indices
-        for runs in sides
-    )
 
 
 def _node_crossings(
