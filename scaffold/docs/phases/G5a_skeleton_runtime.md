@@ -72,10 +72,10 @@ islands.py   - island assembly: spanning tree of stitch decisions.
   seam is stitched without the angle gate when its patches are in
   different parts; it keeps the overlap gate only between two rigid parts
   over a rigid seam, otherwise it joins and the larger part's frame is
-  kept. Tree order: rigid seams, then the other seams (more edges first),
-  then the JOIN seams (longer 3D length, PatchAdjacency.shared_length to
-  9 significant digits, first), then by place, then in source order (G0
-  DD-56; a name decides nothing). A strip with a declared form leaves the end
+  kept. Tree order: rigid seams, then the other seams, then the JOIN seams;
+  in a group the longer 3D length (PatchAdjacency.shared_length) first,
+  equal lengths by the loops on their two sides, then in source order, the
+  first in the source last (G0 DD-55; no name and no place decides). A strip with a declared form leaves the end
   seams its straight rails cannot carry (_leaving_ends, G0 DD-50).
   UV cut set (islands.uv_cut_chain_ids; SolveResult.uv_cut_chain_ids and
   uv_cut_source_edge_ids): every Chain with a source edge walked on two

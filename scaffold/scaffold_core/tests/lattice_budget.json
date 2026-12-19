@@ -90,10 +90,10 @@
     "solver": {
       "tolerance_calls": 20,
       "float_thresholds": 33,
-      "named_threshold_compares": 74,
+      "named_threshold_compares": 73,
       "raw_value_keys": 32,
       "round_calls": 7,
-      "position_reads": 22
+      "position_reads": 18
     },
     "shared": {
       "tolerance_calls": 0,
@@ -243,7 +243,7 @@
         "layer_5_runtime/conformal.py": 1,
         "layer_5_runtime/constraints.py": 2,
         "layer_5_runtime/frame_free.py": 1,
-        "layer_5_runtime/islands.py": 21,
+        "layer_5_runtime/islands.py": 20,
         "layer_5_runtime/pins.py": 2,
         "layer_5_runtime/quilt_fill.py": 1,
         "layer_5_runtime/relief_fill.py": 3,
@@ -272,7 +272,7 @@
         "layer_5_runtime/slit_fill.py": 1
       },
       "position_reads": {
-        "layer_5_runtime/islands.py": 15,
+        "layer_5_runtime/islands.py": 11,
         "layer_5_runtime/skeleton.py": 2,
         "layer_5_runtime/slit_fill.py": 1,
         "layer_5_runtime/strip_development.py": 2,

@@ -321,8 +321,7 @@ def test_path_roles_and_run_transfers_are_independent_on_each_oriented_side(offs
                and c["scope"] == "RUN" for s in sides.values() for c in s["constraint_status"])
     statuses = {c["status"] for k in members & ribs for c in sides[k]["constraint_status"] if c["scope"] == "RUN"}
     assert "APPLIED" in statuses
-    if offset:
-        assert "SKIPPED" in statuses
+    assert "SKIPPED" in {c["status"] for s in sides.values() for c in s["constraint_status"] if c["scope"] == "RUN"}
 
 
 @pytest.mark.parametrize("recess", [True, False])
@@ -401,7 +400,7 @@ def test_inclined_belt_traces_only_the_final_directive_and_cut_on_both_quilts():
 
 def test_requested_join_can_be_blocked_by_the_frame_inside_one_quilt():
     # A warped corner leaves the loop without a common rigid frame.
-    ctx, binding = _cross(profile=((1, 1, .4),))
+    ctx, binding = _cross(profile=((2, 2, .4),))
     plan = plan_bevel_joins(ctx, binding)
     result = run_skeleton_solve(plan)
     graph = build_uv_graph(plan, binding, result)

@@ -35,6 +35,15 @@ def test_automatic_path_never_reinterprets_a_filter_request_as_measured_support(
             assert not (isinstance(node, ast.Attribute) and node.attr == "world_up"), path.name
 
 
+def test_layer_5_reads_no_option_of_the_filters():
+    options = {"FilterOptions", "world_up", "horizontal_angle_degrees", "intrinsic"}
+    for path in (ROOT / "layer_5_runtime").glob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            names = {getattr(node, "attr", None), getattr(node, "id", None), getattr(node, "name", None)}
+            names |= {node.value} if isinstance(node, ast.Constant) and isinstance(node.value, str) else set()
+            assert not names & options, f"{path.name}:{node.lineno}"
+
+
 def test_supported_ring_keeps_the_same_relations_cut_roles_and_pins():
     def signature(noise, offset=0):
         ctx = passes.run_pass_3_filters(_ring(2, noise, 11, offset), FilterOptions(intrinsic=True))

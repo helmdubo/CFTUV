@@ -145,6 +145,19 @@ def test_explicit_up_keeps_one_cut_decided_by_source_order():
     assert all(by_source for _, by_source in cuts.values()), cuts
 
 
+@pytest.mark.parametrize("make", (make_saddle_source, make_seamed_flat_wall_source))
+def test_equal_seams_are_sewn_in_source_order_under_an_explicit_up(make):
+    """The order of the seams once took the place of a seam in space under an explicit up, and recorded no tie."""
+    found = []
+    for degrees, offset in ((0., 0.), (0., 64.), (13., 0.), (40., 0.), (77., 64.), (190., 0.)):
+        context, plan, result = solve(moved(make(), degrees, offset),
+                                      FilterOptions(world_up=turned((0., 0., 1.), degrees)))
+        signature = plan_signature(context, plan, result)
+        found.append((signature["quilts"], signature["cuts"], signature["seams"],
+                      {d.chain_id for d in result.assembly.decisions if d.priority_tie}))
+    assert found[0][3] and all(place == found[0] for place in found)
+
+
 # =========================================================================== LAT-8: up only from an explicit source
 
 

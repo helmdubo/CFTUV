@@ -544,16 +544,17 @@ def test_a_run_that_leaves_its_axis_by_more_than_drift_is_a_jog_of_its_line() ->
 def test_niche_reveals_that_would_overlap_the_wall_stay_cut() -> None:
     # buildings walls.006: a wall with a niche. Unfolded about the opening,
     # the reveals f1 and f2 fall into the same opening and f3 onto the wall
-    # (plan Slice U). The gate keeps f2 on the wall and cuts f1 off with f3;
-    # every seam that would join the two parts stays cut.
+    # (plan Slice U). Of the two equally long seams that of f1 comes first in
+    # the source and is sewn last: the gate keeps f3 on the wall and cuts f1
+    # off with f2; every seam that would join the two parts stays cut.
     result = _solve(_load_capture("artist_walls_006.json"))
 
     assert sorted(island.patch_ids for island in result.assembly.islands) == [
-        ("patch:seed:f0", "patch:seed:f2"),
-        ("patch:seed:f1", "patch:seed:f3"),
+        ("patch:seed:f0", "patch:seed:f3"),
+        ("patch:seed:f1", "patch:seed:f2"),
     ]
     refused = [d for d in result.assembly.decisions if d.reason == "would overlap the island"]
-    assert sorted(d.chain_id for d in refused) == ["chain:e15", "chain:e16", "chain:e4"]
+    assert sorted(d.chain_id for d in refused) == ["chain:e0", "chain:e13", "chain:e15"]
     assert all(skeleton.frame == "UNFOLDED" for skeleton in result.skeletons)
     assert result.diagnostics == ()
 
@@ -702,7 +703,7 @@ def test_rigid_seam_is_a_straight_hinge_or_coplanar_join_of_planar_unwarped_patc
     assert not is_rigid_seam(rigidity, "hinge", "curved", "a")  # not planar
 
 
-def test_tree_edge_priority_takes_rigid_seams_first_then_length_and_spatial_position() -> None:
+def test_tree_edge_priority_takes_rigid_seams_first_then_length() -> None:
     from scaffold_core.layer_5_runtime.islands import SeamRigidity, _tree_edge_priority
 
     rigidity = SeamRigidity(
@@ -711,13 +712,6 @@ def test_tree_edge_priority_takes_rigid_seams_first_then_length_and_spatial_posi
         straight_chain_ids=frozenset({"short", "short_b", "long", "to_lid"}),
         normal_by_patch={"wall": (0.0, -1.0, 0.0), "floor": (0.0, 0.0, 1.0), "lid": (0.0, 0.0, 1.0)},
     )
-    def chain(x, size, count):
-        return SimpleNamespace(segments=tuple(
-            SimpleNamespace(start_position=(x, i * size / count, 0.), end_position=(x, (i + 1) * size / count, 0.),
-                            length=size / count) for i in range(count)))
-
-    geometry = SimpleNamespace(chain_facts={"short": chain(2., 1., 8), "short_b": chain(1., 1., 1),
-                                           "long": chain(3., 4., 1), "to_lid": chain(0., 7., 1)})
     seams = [
         SimpleNamespace(id="a0", chain_id="to_lid", first_patch_id="wall", second_patch_id="lid", shared_length=7.),
         SimpleNamespace(id="a3", chain_id="short_b", first_patch_id="floor", second_patch_id="wall", shared_length=1.),
@@ -725,8 +719,8 @@ def test_tree_edge_priority_takes_rigid_seams_first_then_length_and_spatial_posi
         SimpleNamespace(id="a2", chain_id="long", first_patch_id="floor", second_patch_id="wall", shared_length=4.),
     ]
 
-    ordered = sorted(seams, key=lambda seam: _tree_edge_priority(seam, rigidity, geometry))
-    assert [seam.id for seam in ordered] == ["a2", "a3", "a1", "a0"]
+    ordered = sorted(seams, key=lambda seam: _tree_edge_priority(seam, rigidity))
+    assert [seam.id for seam in ordered] == ["a2", "a3", "a1", "a0"]  # a3 and a1 tie and stay as they came
 
 
 def test_curved_islands_keep_the_frame_free_derivation() -> None:
@@ -1531,7 +1525,7 @@ def test_the_two_sides_of_an_arc_seam_are_joined_run_by_run_without_a_stand_in(m
 def test_joining_stitched_sides_does_not_turn_the_frame_free_islands_of_the_cube(monkeypatch) -> None:
     # Review of plan Slice AK: on a_cube_s3 (filter off) four island lines are equally long. A joined
     # line that took the smallest part id, or counted both sides of its stitched Chain, seeded another
-    # line and turned five frame-free islands by 90 or 180 degrees. It keeps the id, orientation and
+    # line and turned the frame-free islands by 90 or 180 degrees. It keeps the id, orientation and
     # length of its longest part, so every pin lies where it lies without the join.
     from dev.tools.scaffold_graph_debug.snapshot_io import load_source_snapshot
     from scaffold_core.pipeline.passes import run_pass_3_filters
@@ -1551,7 +1545,7 @@ def test_joining_stitched_sides_does_not_turn_the_frame_free_islands_of_the_cube
     apart_lines = sum(len(set(s.line_by_run.values())) for s in apart.skeletons if s.frame == "FRAME_FREE")
     assert joined_lines < apart_lines  # the join acts here
     pins, pins_apart = frame_free_pins(joined), frame_free_pins(apart)
-    assert len({key[0] for key in pins}) == 5 and set(pins) == set(pins_apart)
+    assert len({key[0] for key in pins}) == 4 and set(pins) == set(pins_apart)
     for key, uv in pins.items():
         assert uv == pytest.approx(pins_apart[key], abs=1e-9), key
 
