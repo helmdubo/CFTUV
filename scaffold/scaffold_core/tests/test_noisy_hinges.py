@@ -73,6 +73,32 @@ def test_structurally_straight_hinge_still_needs_station_proof_on_the_narrow_sid
         assert d.outcome is StitchOutcome.FRAME_BARRIER and d.reason == 'hinge: STATION_GAP'
 
 
+def _corner_joint(outside, lift, faces):
+    """A wall of eight triangles on a floor: the middle station m of the hinge lies outside the floor's side by one
+    offset and above it by the other. Unfolded, the wall carries m to the height -lift over that side."""
+    points = {'a': (0., 0., 0.), 'm': (1., -outside, lift), 'b': (2., 0., 0.), 'c': (2., 1., 0.), 'd': (0., 1., 0.),
+              'p': (.5, -.00005, 0.), 'q': (1.5, -.00005, 0.)}
+    points.update({f'{x}{z}': (x, 0., -z) for x in (0, 1, 2) for z in (1, 2)})
+    wall = [('m', 'a', '01', '11'), ('b', 'm', '11', '21'), ('11', '01', '02', '12'), ('21', '11', '12', '22')]
+    used = {v for face in wall + faces for v in face}
+    mesh = _mesh('joint', {k: p for k, p in points.items() if k in used}, wall + faces, (('a', 'm'), ('m', 'b')))
+    return _intrinsic_contacts(_context(mesh))
+
+
+@pytest.mark.parametrize('lift', (-2.e-5, -1.e-9, 0., 1.e-9, 2.e-5))
+def test_a_station_on_a_straight_side_gives_its_sliver_no_winding(lift):
+    # The floor is one n-gon 1 m wide. Its triangle a-m-b is 10 micrometres high and turns over with the sign of lift.
+    d, = _corner_joint(1.e-5, lift, [('m', 'b', 'c', 'd', 'a')])
+    assert d.accepted and d.overlap_checked
+
+
+@pytest.mark.parametrize('lift,reason', ((0., 'station projection reverses winding'), (-.0001, None)))
+def test_a_station_may_not_turn_over_a_face_narrower_than_its_step(lift, reason):
+    # The face m-q-p is 0.1 mm high, m beyond p-q. The wall carries m over p-q or leaves it beyond.
+    d, = _corner_joint(.00015, lift, [('a', 'm', 'p', 'd'), ('m', 'b', 'c', 'q'), ('m', 'q', 'p'), ('p', 'q', 'c', 'd')])
+    assert (d.accepted, d.reason) == (False, reason) if reason else d.accepted
+
+
 def test_a_shallow_extrusion_inside_the_plane_budget_uses_the_ordinary_frame():
     path = [(0., 1.), (0., 0.), (2., 1.e-5), (4., 0.), (4., 1.)]
     points = {f'{j}.{i}': (x, y, j*3.) for i, (x, y) in enumerate(path) for j in (0, 1)}
