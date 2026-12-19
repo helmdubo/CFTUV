@@ -701,7 +701,7 @@ def test_full_strip_corrects_an_interior_fold_only_with_a_complete_grid():
     assert all(after[i][0] == after[i + 4][0] for i in range(8))
 
 
-def _touching_slivers(width):
+def _touching_slivers(width, scale=1.):
     """A quad with a flat ear, and charts that touch it wherever one stored step could restore the ear."""
     rise = 4.e-6
     faces = {"f0": (0, 1, 2, 3), "f1": (4, 5, 6), "f2": (7, 8, 9), "f3": (10, 11, 12)}
@@ -709,7 +709,7 @@ def _touching_slivers(width):
             (0., 0.), (-1., -width), (1., -width), (2., 0.), (1., -width), (3., -width))
     xyz = [(x, y + rise * (i == 3), float(i > 3)) for i, (x, y) in enumerate(flat)]
     tri = {"f0": ((0, 1, 2), (0, 2, 3)), **{f: ((0, 1, 2),) for f in ("f1", "f2", "f3")}}
-    seed = {f: tuple(fill._stored((flat[v][0], 36. + flat[v][1])) for v in ring) for f, ring in faces.items()}
+    seed = {f: tuple(fill._stored((scale * flat[v][0], 36. + scale * flat[v][1])) for v in ring) for f, ring in faces.items()}
     corners = {(f, f"v{v}"): str(v) for f, ring in faces.items() for v in ring}
     snap = Record(island_id="i", frame="UNFOLDED", runs=(), rows_a=(), rows_b=(), ladder_ties=())
     pin = Record(pinned=True, island_id="i", patch_id="p", vertex_id="6", source="RUN_END")
@@ -734,8 +734,13 @@ def test_a_repair_may_touch_a_neighbour_within_the_assembly_budget():
     assert not (quality.collapsed or quality.flipped) and quality.overlaps
 
 
-def test_a_repair_may_not_touch_a_neighbour_beyond_the_budget_of_a_narrow_face():
-    """The budget is taken across the narrower face: on a face of a millimetre one stored step is too much."""
-    result, faces, xyz, tri, seed = _touching_slivers(1.e-3)
+@pytest.mark.parametrize("width, scale", [(1.e-3, 1.), (1., 1.e-3)])
+def test_a_repair_may_not_touch_a_neighbour_beyond_the_budget(width, scale):
+    """On a face of a millimetre, or on a chart laid a thousand times smaller, one stored step is too much."""
+    result, faces, xyz, tri, seed = _touching_slivers(width, scale)
     after, _, reasons = fill.refine_quilts(result, faces, xyz, tri, seed, None)
     assert after == seed and reasons["i"] == "STORED_QUALITY"
+
+
+def test_the_budget_of_a_long_strip_is_taken_across_it():
+    assert fill._width(((0., 0., 0.), (9., 0., 0.), (9., .01, 0.), (0., .01, 0.))) == pytest.approx(.01)
