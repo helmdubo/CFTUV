@@ -866,11 +866,12 @@ stages:
 
 ## RunCornerRelation v0
 
-Implemented (G0 DD-49, plan Slice X). One record per pair of run ends that
-meet at one junction in one patch-use view at the same vertex occurrence,
-with the patch's interior angle there: STRAIGHT (the IN_PATCH_GEODESIC
-case), RIGHT (90 or 270 degrees) or OTHER. It shares its pairing and its
-angle source with DD-45. Evidence only; Layer 5 reads the RIGHT corners to
+Implemented (G0 DD-49, plan Slice X). One record for the END of a run and the
+START of the next run in the walk of their loop, with the patch's interior
+angle there: STRAIGHT (the IN_PATCH_GEODESIC case), RIGHT (90 or 270 degrees)
+or OTHER. The angle is the Layer 2 face fan that holds the faces beside the two
+runs, so each pass of the boundary through one vertex reads its own sector. A
+pair without one such fan is named RUN_CORNER_UNMEASURED. Evidence only; Layer 5 reads the RIGHT corners to
 split the lines of a frame-free island into two axes.
 
 ## RunBridgedCornerRelation v0
