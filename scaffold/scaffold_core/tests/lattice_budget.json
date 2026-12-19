@@ -90,7 +90,7 @@
     "solver": {
       "tolerance_calls": 20,
       "float_thresholds": 33,
-      "named_threshold_compares": 75,
+      "named_threshold_compares": 74,
       "raw_value_keys": 32,
       "round_calls": 7,
       "position_reads": 22
@@ -249,7 +249,7 @@
         "layer_5_runtime/pins.py": 2,
         "layer_5_runtime/quilt_fill.py": 1,
         "layer_5_runtime/relief_fill.py": 3,
-        "layer_5_runtime/skeleton.py": 3,
+        "layer_5_runtime/skeleton.py": 2,
         "layer_5_runtime/slit_fill.py": 5,
         "layer_5_runtime/strip_development.py": 3,
         "layer_5_runtime/structural_rows.py": 3,

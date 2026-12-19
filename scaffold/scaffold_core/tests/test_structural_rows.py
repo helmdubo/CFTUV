@@ -114,6 +114,18 @@ def _axis(edges, frame):
     return axis_solve.solve_axis(fit, [], 0.001, frame), frame, 0.001
 
 
+def test_a_group_left_without_a_place_does_not_stop_a_row_of_the_placed_one():
+    """Without a frame only one group of an axis is placed (axis_solve._place_groups); its rows align all the same."""
+    solve, _, drift = _axis([
+        ("base", "a", .9998, "AXIS_A"), ("base", "b", 1.0002, "AXIS_A"), ("far", "end", 1., "AXIS_A"),
+    ], None)
+    assert len(solve.equations) == 3 and solve.coordinate_by_node.keys() == {"base", "a", "b"}
+    after, reason = axis_solve.align_axis_rows(
+        solve, solve.coordinate_by_node, drift, [({"a": 1.}, {"b": 1.})], set())
+    assert not reason and after.coordinate_by_node["a"] == pytest.approx(after.coordinate_by_node["b"])
+    assert after.coordinate_by_node.keys() == solve.coordinate_by_node.keys()
+
+
 def test_frame_drift_checked_on_indirectly_moved_component_members():
     frame = {"base": -1., "a": 0., "b": 0., "p": -0.0009, "q": -0.0016}
     args = _axis([

@@ -164,6 +164,17 @@ def test_stale_or_conflicting_support_declines_entire_family(stale):
     assert notes[0].startswith("RELIEF_REFUSED")
 
 
+def test_a_row_of_the_solve_gives_way_to_the_stations():
+    """The stations replace every pin of their quilts, the aligned ones too. One row once left the whole relief out."""
+    plan = plan_quilts(wall())
+    before = solve_quilt_topology(plan.context, plan.topology)
+    expected, _ = apply_stations(plan.context, before, plan.station_plans)
+    first, *rest = before.constraints
+    rowed = replace(before, constraints=(replace(first, rows_a=("row",), rows_b=("row",)), *rest))
+    result, notes = apply_stations(plan.context, rowed, plan.station_plans)
+    assert result == expected and result is not rowed and notes[0].startswith("RELIEF_STATIONS")
+
+
 def test_no_automatic_claim_over_explicit_guide_or_flat_wall():
     assert not plan_quilts(wall(amplitude=0.)).station_plans
     plan = plan_quilts(wall())

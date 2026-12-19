@@ -88,9 +88,7 @@ def _slit_wall(bump):
     return solve_quilts(plan_quilts(context), structural_rows=True)[0]
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-II LAT-7: a 1 um interior move across the planarity threshold keeps the slit open, with the same "
-    "constraints, roles and pins [M1; slit_fill opens a slit only in an UNFOLDED frame]"))
+# Closed by CUT-8e (M1): a slit is opened where its two banks were laid on one place, with or without a frame.
 def test_slit_wall_keeps_its_slit_open_across_the_planarity_threshold():
     _assert_the_mode_keeps(_slit_wall, .1, .3, "slits", ("SLIT_OPEN chain:e1:e4:e4:e1",))
 
@@ -111,10 +109,14 @@ def _lintel_wall(bump, skew=.0015):
 
 
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-II LAT-7: a 1 um interior move across the planarity threshold keeps the bridge row aligned, with the "
-    "same constraints, roles and pins [M2; skeleton aligns structural rows only in an UNFOLDED frame]"))
+    "PHASE-II LAT-7: the goal M2 is closed by CUT-8e (the next test), but this one names AXIS_B: since c81c1427 "
+    "counts the seam i-j once, the side of 6 m is the longest line and the bridge row lies on AXIS_A"))
 def test_row_wall_keeps_its_bridge_row_across_the_planarity_threshold():
     _assert_the_mode_keeps(_lintel_wall, .1, .3, "rows", ("ROW_ALIGNED island:0 bridge AXIS_B edge:e_f_g",))
+
+
+def test_row_wall_keeps_its_bridge_row_on_the_axis_across_its_longest_line():
+    _assert_the_mode_keeps(_lintel_wall, .1, .3, "rows", ("ROW_ALIGNED island:0 bridge AXIS_A edge:e_f_g",))
 
 
 # ================================================================ LAT-7 / LAT-6: ties of the solver and the plan

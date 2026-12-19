@@ -352,8 +352,10 @@ def _island_skeleton(island, assembly, relations, geometry, lookups, forms=(), *
         laid_forms=forms,
         refused_forms=refused,
     )
-    if row_solver is not None and layout == UNFOLDED_FRAME and frame_coordinates["AXIS_A"] is not None:
-        return row_solver(skeleton, runs, lookups, frame_coordinates, drift)
+    if row_solver is not None and development is None and not forms:
+        # A row moves within the drift of the common frame, or of the solve itself where the island has no frame.
+        placed = {solve.axis: frame_coordinates[solve.axis] or solve.coordinate_by_node for solve in (axis_a, axis_b)}
+        return row_solver(skeleton, runs, lookups, placed, drift)
     return skeleton
 
 
