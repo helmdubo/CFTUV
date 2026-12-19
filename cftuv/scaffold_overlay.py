@@ -28,7 +28,7 @@ _LAYERS = {
     "Quilts": (),
     "Patches": tuple(_PATCH_STYLES.values()),
     "pChains": ("Line", "Line · bends", "Turns", "Unknown"),
-    "Spines": ("Spine", "Deviation", "Rib", "Free", "Inexact"),
+    "Spines": ("Spine", "Rib", "Free", "Inexact"),
     # Drawn first, so the wider seed stays visible under the group of each run.
     "Lattice": ("Seed", "Group 0", "Group 1", "No group", "Node pairs"),
     "Conflicts": ("Odd cycle", "Ring"),
@@ -58,7 +58,6 @@ _STYLE = {
     # The roles of the lattice: a line of two or more sides, a line of one side that stands square to another, a
     # piece nothing ties. Inexact marks, on both sides of a joint, a tie whose closure is not exact.
     "Spine": ("COLLECTION_COLOR_03", (1., .88, .14, 1.), 7),
-    "Deviation": ("COLLECTION_COLOR_05", (.04, .22, 1., 1.), 7),
     "Rib": ("COLLECTION_COLOR_02", (1., .45, .09, 1.), 4),
     "Free": ("DOT", (.72, .72, .72, 1.), 2),
     "Inexact": ("COLLECTION_COLOR_05", (.1, .95, 1., 1.), 4),
@@ -144,7 +143,6 @@ def _geometry(obj, base, graph, traits, names, roles):
             points["Reveal"].extend((coords[a], coords[b], coords[c]))
 
     pad = (Vector(obj.bound_box[6]) - Vector(obj.bound_box[0])).length * .003
-    deviations = {u.id for s in graph.spines for u in s.deviations}
     rims = {u.id for o in holes for pair in o.sides for u in pair}
     labels, slots = [], {}
     spans_of = base.relation_snapshot.patch_chain_spans
@@ -165,7 +163,7 @@ def _geometry(obj, base, graph, traits, names, roles):
                 if style == "Line" and len(pieces) == 1 and status == "SIDE_TURNS":
                     style = "Line · bends"
                 points[style].extend(part)
-                points["Deviation" if use.id in deviations else role].extend(part)
+                points[role].extend(part)
                 if role != "Spine":  # the layer counts the compound lines, not their pieces
                     counts[role] += 1
                 labels.append((names[use.id] + (f".{number}" if len(pieces) > 1 else ""), part, layers))
@@ -632,7 +630,4 @@ def draw_panel(layout, context):
         for key in styles:
             total = _active.counts.get(key)
             if (_active.points[key] or total) and (not filled or _STYLE[key][2] or name == "Nodes"):
-                text = "Via belt" if key == "Deviation" else key
-                if total:
-                    text += f" · {total}"
-                legend.label(text=text, icon=_STYLE[key][0] if _active.points[key] else "NONE")
+                legend.label(text=f"{key} · {total}" if total else key, icon=_STYLE[key][0] if _active.points[key] else "NONE")

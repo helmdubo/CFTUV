@@ -20,7 +20,7 @@ from scaffold_core.pipeline.bevel_joins import check_bevel_joins
 from scaffold_core.pipeline.passes import run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.quilt_plan import solve_quilts
 from scaffold_core.tests.fixtures.bevel_patches import make_corner_bevel_source, make_open_slab_source
-from scaffold_core.tests.fixtures.planning import bevel_profiles, plan_quilts
+from scaffold_core.tests.fixtures.planning import plan_quilts
 from scaffold_core.tests.fixtures.quad_ladders import make_quad_grid_source, make_quad_ring_source
 from scaffold_core.tests.test_bevel_belt_loops import _cube
 from scaffold_core.tests.test_bevel_binding import REQUEST, _context
@@ -65,8 +65,6 @@ def test_closed_components_preserve_actual_owners_and_rails(mode):
     assert len(binding.strips) == 12 and len(binding.junctions) == 8 and len(binding.contacts) == 24
     assert {r.source for r in binding.feature_roles} == {BevelEvidenceSource.SEAM_NETWORK}
     assert all(t.supported and len(t.whole_slots) == 4 for t in bevel_transitions(context, binding))
-    profiles = bevel_profiles(context, binding)
-    assert len(profiles) == 24 and all(p.status == "MEASURED" for p in profiles)
     features, result = _plan(context, binding)
     _, before = _plan(original, explicit)
     assert result.stitched_chain_ids == before.stitched_chain_ids
@@ -138,7 +136,6 @@ def test_ring_needs_both_whole_loops_and_an_unambiguous_phase():
         binding = bind_bevels(ctx, **kwargs, rails=(("RING", left, right, (), ()),))
         strip, = binding.strips
         assert strip.reading.is_closed and not strip.start and not strip.end
-        assert all(p.status == "RING" for p in bevel_profiles(ctx, binding))
     with pytest.raises(ValueError, match="BEVEL_BIND_BOUNDARY_MISMATCH"):
         bind_bevels(ctx, **kwargs, rails=(("RING", a, b[1:] + b[:1], (), ()),))
     assert not _infer(ctx).strips

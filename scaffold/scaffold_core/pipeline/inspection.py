@@ -240,29 +240,23 @@ def _structure_report(context, graph):
                           traits=traits[p.id])
                for p in top.patches.values()}
     spines = []
-    index = {}
     for i, spine in enumerate(graph.spines):
-        for use, span in spine.portions():
-            if span is None:
-                index[use.id] = i
         for patch in dict.fromkeys(u.patch_id for u in spine.uses):
             patches[patch]["spines"].append(i)
         plane = spine.plane
         spines.append(dict(status=spine.status, uses=plane.use_ids, ribs=[u.id for u in spine.ribs],
                            member_intervals=[s.key if s else None for s in spine.member_spans],
                            rib_intervals=[s.key if s else None for s in spine.rib_spans],
-                           deviations=[u.id for u in spine.deviations],
                            plane=plane.status, deviation=plane.deviation, roundoff=plane.roundoff,
                            plane_reason=plane.reason, straighten_candidate=spine.straighten_candidate))
     observations = []
     for i, item in enumerate(graph.openings):
-        centers = [b.center for b in item.pair.belts if b.center is not None]
         if item.status == "THROUGH_OPENING":
-            for center in centers:
-                patches[center.patch_id]["openings"].append(i)
+            for center in item.centers:
+                patches[top.loops[center].patch_id]["openings"].append(i)
             for reveal in item.reveals:
                 patches[reveal.id]["reveals"].append(i)
-        observations.append(dict(status=item.status, centers=[loop.id for loop in centers],
+        observations.append(dict(status=item.status, centers=list(item.centers),
                                  reveals=[p.id for p in item.reveals], sides=[(a.id, b.id) for a, b in item.sides]))
     return {
         "patches": patches,
@@ -285,9 +279,8 @@ def _structure_report(context, graph):
                        plane=l.plane.status, goes_on=l.goes_on)
                   for l in graph.links],
         "spines": spines,
-        "opposite_spines": [(index[a.uses[0].id], index[b.uses[0].id]) for a, b in graph.opposite_spines],
-        "spine_sections": [dict(first=s.first.id, second=s.second.id, start=s.start.id, end=s.end.id)
-                           for s in graph.spine_sections],
+        "belts": [dict(closed=belt.closed, rows=[{k: u.id for k, u in row._asdict().items()} for row in belt.rows])
+                  for belt in graph.belts],
         "opening_observations": observations,
     }
 

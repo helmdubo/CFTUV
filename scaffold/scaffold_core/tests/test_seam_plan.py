@@ -182,19 +182,21 @@ def test_a_ring_of_walls_that_are_not_planar_opens_at_the_corner_of_the_flat_rin
         assert result.uv_cut_chain_ids == (opening.cut,)
 
 
-def _same_rings_named_otherwise(context):
-    """The rings of the lattice under other names, in another order, from another line, and either way around."""
-    mesh = context.relation_snapshot.line_lattice
+def _same_lines_stored_otherwise(context):
+    """The steps of the lines and the runs themselves in another order, from another run, and backwards."""
+    relations = context.relation_snapshot
+    mesh, steps = relations.line_lattice, tuple(relations.line_lattice.following.items())
+    runs = relations.patch_chain_directional_evidence
+    assert steps
     for start in range(4):
         for step in (1, -1):
-            yield replace(context, relation_snapshot=replace(context.relation_snapshot, line_lattice=replace(
-                mesh, rings=tuple(replace(ring, line_ids=tuple(f"{i}:{k}" for k in range(len(ring.line_ids))),
-                                          relations=(*ring.relations[start:], *ring.relations[:start])[::step])
-                                  for i, ring in enumerate(mesh.rings[::step])))))
+            yield replace(context, relation_snapshot=replace(
+                relations, patch_chain_directional_evidence=(*runs[start:], *runs[:start])[::step],
+                line_lattice=replace(mesh, following=dict((*steps[start:], *steps[:start])[::step]))))
 
 
 @pytest.mark.parametrize("radius", [0., .3])
-def test_the_opening_does_not_depend_on_how_the_lattice_names_its_rings(radius):
+def test_the_opening_does_not_depend_on_the_order_the_lattice_stores_its_lines_in(radius):
     plan_of_walls = [(0., 0.), (6., 0.), (6., 4.), (0., 4.)]
     panels = []
     for i, (x, y) in enumerate(plan_of_walls):
@@ -208,7 +210,7 @@ def test_the_opening_does_not_depend_on_how_the_lattice_names_its_rings(radius):
     context, binding, _ = _belt(panels, False)
     base = plan_quilts(context, binding)
     opening, = cycle_openings(base)
-    for other in _same_rings_named_otherwise(context):
+    for other in _same_lines_stored_otherwise(context):
         plan = plan_quilts(other, binding)
         assert cycle_openings(plan) == (opening,) and plan.topology.uv_cut_chain_ids == base.topology.uv_cut_chain_ids
 
@@ -224,13 +226,13 @@ def test_wall_rings_open_in_source_order_not_in_the_order_of_ids():
         _mesh("rings", points, faces, seams)))), FilterOptions((0., 0., 1.)))
     openings = cycle_openings(plan_quilts(context))
     assert [o.position[0] // 9. for o in openings] == [0., 1.]
-    for other in _same_rings_named_otherwise(context):
+    for other in _same_lines_stored_otherwise(context):
         assert cycle_openings(plan_quilts(other)) == openings
 
 
 def test_a_ring_of_the_lattice_that_is_no_line_of_one_family_is_left_to_the_joins():
-    # The walls of a closed box are rings of the lattice three ways, but the family of a rim breaks at the caps:
-    # it would pass each cap twice (DD-43).
+    # The walls of a closed box are rings of the lattice three ways, but the line of a rim stops at every corner,
+    # where the cap behind it turns (DD-56).
     context, plan, result = solve(make_capped_square_prism_all_seams_source())
     assert len(context.relation_snapshot.line_lattice.rings) == 6
     assert cycle_openings(plan) == ()

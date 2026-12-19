@@ -25,7 +25,6 @@ from scaffold_core.pipeline.bevel_binding import (
 )
 from scaffold_core.pipeline.context import PipelineContext
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
-from scaffold_core.layer_3_relations.surface_paths import paired_sections
 from scaffold_core.pipeline.seam_plan import INCLINED_RULE, SeamProposal, proposal_scope
 from scaffold_core.user_filters.build import rail_preferences, rib_preference
 from scaffold_core.user_filters.model import (
@@ -307,7 +306,6 @@ class BeltCut:
     anchors: tuple[tuple[str, str, str], ...]
     previous_cut: str
     anchor_use_ids: tuple[str, ...]
-    spine_heads: tuple[str, str]
     outer_cuts: frozenset[str]
     rails: frozenset[str]
     wall_use_ids: tuple[tuple[str, str], ...]
@@ -335,7 +333,7 @@ class BeltCut:
         return next(iter(rest)), end
 
 
-def _wall_profile_conflict(facts, a, b, rows, i):
+def _wall_profile_conflict(facts, square, rows, i):
     """Test the straight-row layout hypothesis, before any UV is written.
 
     From the same transverse rib on both rows, the two wall lengths locate
@@ -348,7 +346,7 @@ def _wall_profile_conflict(facts, a, b, rows, i):
     end = max(facts[u.chain_id].length for u in (rows[i].first, rows[i].second))
     for step, rib in ((-1, rows[i-3].end), (1, rows[(i+3) % n].start)):
         wall, profile = rows[(i + 2 * step) % n], rows[(i + step) % n]
-        if not all(any(u is rib and part is None for u, part in spine.portions(True)) for spine in (a, b)):
+        if square[rib.id] != 2:
             return None
         x, y = (facts[u.chain_id] for u in (wall.first, wall.second))
         # Opposite uses walk the two matching bends in reverse directions.
@@ -373,7 +371,6 @@ def provisional_belt_cuts(plan: PipelineContext):
 def belt_proposal(plan: PipelineContext, binding: BevelBinding, *, opening=None, graph=None) -> SeamProposal | None:
     """Propose detaching one end together with both bevels before the solve.
 
-    Only a reciprocally completed belt can have deviations on both closed spines.
     Only the planner's own provisional cycle opening may move.
     """
     filters = plan.filter_snapshot
@@ -393,8 +390,11 @@ def belt_proposal(plan: PipelineContext, binding: BevelBinding, *, opening=None,
         graph = inspect_chain_structure(plan, binding)
     graph.require_topology(plan)
     candidates = []
-    for a, b, rows in paired_sections(graph):
-        if not (a.status == b.status == "CLOSED" and a.deviations and b.deviations and len(rows) >= 6):
+    # The ends of each side that meet their panel's rims at an exact right angle.
+    square = Counter(u.id for link in graph.links if link.status == "ORTHOGONAL" and link.hinge is None and not link.local
+                     for u in (link.before, link.after))
+    for rows, closed in graph.belts:
+        if not closed or len(rows) < 6:
             continue
         ids = [r.first.patch_id for r in rows]
         rails = tuple(r.start.chain_id for r in rows)
@@ -416,16 +416,16 @@ def belt_proposal(plan: PipelineContext, binding: BevelBinding, *, opening=None,
                    for k in range(-2, 4)):
                 continue
             outer = frozenset((uses[0].chain_id, uses[-1].chain_id))
-            evidence = _wall_profile_conflict(plan.geometry_facts.chain_facts, a, b, rows, i)
+            evidence = _wall_profile_conflict(facts, square, rows, i)
             if evidence is None:
                 continue
             members = {u.patch_id for u in uses}
             members.update(binding.junctions[c.junction_index].id for c in binding.contacts
                            if binding.strips[c.strip_index].patch.id in members and c.sides[0].use.chain_id in joins)
-            candidates.append((outer, members, uses, (a.uses[0].id, b.uses[0].id), frozenset(rails), evidence))
+            candidates.append((outer, members, uses, frozenset(rails), evidence))
     if len(candidates) != 1:
         raise ValueError("BELT_CUT_AMBIGUOUS" if candidates else "BELT_CUT_UNSUPPORTED")
-    outer, members, uses, heads, rails, evidence = candidates[0]
+    outer, members, uses, rails, evidence = candidates[0]
     anchors = []
     for u in uses:
         run = plan.geometry_facts.chain_facts[u.chain_id].source_vertex_run
@@ -438,8 +438,8 @@ def belt_proposal(plan: PipelineContext, binding: BevelBinding, *, opening=None,
         elif d.chain_id == previous and previous not in outer:
             updated.append(replace(d, kind=SeamDirectiveKind.JOIN, rule=RULE_BEVEL_WITH_ITS_SURFACES))
     cut = next(u.chain_id for u in uses if u.chain_id in added)
-    belt = BeltCut(plan, cut, frozenset(members), tuple(anchors), previous, tuple(u.id for u in uses), heads,
-                   outer, rails, *evidence)
+    belt = BeltCut(plan, cut, frozenset(members), tuple(anchors), previous, tuple(u.id for u in uses), outer,
+                   rails, *evidence)
     patches = {p for d in filters.directives if d.chain_id in rails for p in (d.first_patch_id, d.second_patch_id)}
     scope = proposal_scope(plan.topology_snapshot, "BELT_CUT", patches | members, rails)
     return SeamProposal(scope, tuple(updated), belt)
