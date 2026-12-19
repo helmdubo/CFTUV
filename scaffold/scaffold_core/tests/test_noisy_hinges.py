@@ -7,11 +7,13 @@ Rules:
 """
 
 from dataclasses import replace
+from pathlib import Path
 from random import Random
 from struct import pack, unpack
 
 import pytest
 
+from dev.tools.scaffold_graph_debug.snapshot_io import load_source_snapshot
 from scaffold_core.layer_5_runtime.islands import StitchOutcome, build_islands, seam_rigidity
 from scaffold_core.pipeline.passes import run_pass_3_filters
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
@@ -134,3 +136,15 @@ def test_intrinsic_length_ties_are_anchored_to_the_longest_member():
     contacts = _intrinsic_contacts(ctx)
     assert all(d.priority_tie for d in contacts)
     assert min(d.shared_length for d in contacts[:2]) > max(d.shared_length for d in contacts[2:])
+
+
+def test_building_walls_keep_their_seams_in_every_place():
+    # Four slivers at stations of its hinges and f1415, one face folded square, once followed the rounding of the place.
+    source = load_source_snapshot(Path(__file__).parents[2] / 'dev/tools/cftuv_parity/reference/building_walls.capture.json')
+    seams = []
+    for shift in ((0., 0., 0.), (100., 100., 0.), (7.3, -4.1, 2.9), (0., 0., 64.), (-20., 0., -20.)):
+        place = lambda p: unpack('fff', pack('fff', *(a + b for a, b in zip(p, shift))))
+        contacts = _intrinsic_contacts(_context(replace(source, vertices={
+            k: replace(v, position=place(v.position)) for k, v in source.vertices.items()})))
+        seams.append({d.chain_id: d.outcome for d in contacts})
+    assert len(seams[0]) > 1000 and all(s == seams[0] for s in seams)

@@ -410,13 +410,13 @@ REFERENCES = Path(__file__).resolve().parents[2] / "dev" / "tools" / "cftuv_pari
 
 BEVEL_CASES = DATA / "bevel_cases"
 # Verdicts of the strip rule (option on): A accepted, S suppressed as long sides straight
-# on the surface (plan Slice AF), N suppressed as no rail pair (plan Slice AJ).
+# on the surface (plan Slice AF), N suppressed as no rail pair (plan Slice AJ), R as a rectangle already.
 STRIP_VERDICTS = [
     (DATA / "artist_arch_bevel.json", "f16", "A"),
     (REFERENCES / "Arc.capture.json", "f16", "A"),
     (REFERENCES / "collumn.capture.json", "f1", "A"),
     (REFERENCES / "collumn.capture.json", "f355", "N"),  # the flat back wall: mirrored profiles
-    (REFERENCES / "building_walls.capture.json", "f1415", "A"),  # a folded one-face strip
+    (REFERENCES / "building_walls.capture.json", "f1415", "R"),  # one face folded square: it unfolds to a rectangle
     (BEVEL_CASES / "u_rounded_wall_noise_top.capture.json", "f110", "S"),  # a wall that develops
     (BEVEL_CASES / "u_rounded_wall_noise_top.capture.json", "f211", "S"),
     *[(BEVEL_CASES / "u_rounded_wall_noise_top.capture.json", f"f{i}", "A") for i in (35, 36, 71, 73, 96)],
@@ -442,6 +442,8 @@ def test_strip_acceptance_reads_long_sides_curved_on_the_surface(path, face, ver
         assert instance.suppression_reason is FeatureSuppressionReason.LONG_SIDES_STRAIGHT
     if verdict == "N":
         assert instance.suppression_reason is FeatureSuppressionReason.NO_RAIL_PAIR
+    if verdict == "R":
+        assert instance.suppression_reason is FeatureSuppressionReason.ALREADY_RECTANGLE
 
 
 # --------------------------------------------- the column (plan Slice AJ)

@@ -585,11 +585,14 @@ def _face_corner_angles(source: SourceMeshSnapshot, source_face_id: SourceFaceId
     """Interior angles of a face at its corners, in corner order.
 
     The angle between the two edges alone reads a reflex corner of an n-gon
-    as its complement to a full turn. A corner is read as reflex when the
-    boundary turns there against the face's own winding. The corners of a
-    simple polygon sum to (n - 2) * pi: when the plain reading is closer to
-    that sum (a self-crossing or strongly folded face, where the winding
-    says nothing), the face keeps the plain reading.
+    as its complement to a full turn. The winding of the face gives one of
+    three readings, the nearest one: the plain angle where the corner turns
+    with the face, its complement (reflex) where it turns against it, and pi
+    where the plane of the corner is square to the face. There a fold of the
+    face meets its boundary, and the boundary goes straight on over it. The
+    corners of a simple polygon sum to (n - 2) * pi: when the plain reading
+    is closer to that sum (a self-crossing or strongly folded face, where
+    the winding says nothing), the face keeps the plain reading.
     """
 
     vertex_ids = source.faces[source_face_id].vertex_ids
@@ -602,11 +605,12 @@ def _face_corner_angles(source: SourceMeshSnapshot, source_face_id: SourceFaceId
     if count <= 3:
         return plain
     face_normal = _face_fan_normal(source, (source_face_id,))
+    corner_normals = [cross(subtract(points[i], points[i - 1]), subtract(points[(i + 1) % count], points[i]))
+                      for i in range(count)]
+    windings = [dot(normal, face_normal) for normal in corner_normals]  # of the length of the normal: 1, 0 or -1
     wound = tuple(
-        2.0 * pi - angle
-        if dot(cross(subtract(points[index], points[index - 1]), subtract(points[(index + 1) % count], points[index])), face_normal) < 0.0
-        else angle
-        for index, angle in enumerate(plain)
+        pi if abs(winding) < length(normal) - abs(winding) else 2.0 * pi - angle if winding < 0.0 else angle
+        for winding, normal, angle in zip(windings, corner_normals, plain)
     )
     simple_sum = (count - 2) * pi
     return wound if abs(sum(wound) - simple_sum) <= abs(sum(plain) - simple_sum) else plain

@@ -714,8 +714,11 @@ def test_a_kink_out_of_the_face_plane_turns_no_chord():
     straight = [r for r in noisy if r.closure is not None and r.angle_kind is STRAIGHT]
     bent = [r for r in straight if abs(r.angle - pi) > 1e-3]
     assert bent and all(r.closure.exact for r in noisy if r.closure is not None)
-    # Negative control: their internal development turns by more than tau, the fans alone are not exact.
-    assert all(internal(r) > 1e-3 and not line_lattice.structural_match(abs(r.angle - pi), 0.) for r in bent)
+    # Negative control: the fans alone are not exact, and the six sides kinked within their own face turn by more than
+    # tau inside. The kink of the cross panel is square to its faces: their sides stay straight.
+    assert all(not line_lattice.structural_match(abs(r.angle - pi), 0.) for r in bent)
+    turned = [r for r in bent if internal(r) > 1e-3]
+    assert len(turned) == 6 and len(bent) == 10 and all(internal(r) < 1e-4 for r in bent if r not in turned)
     assert len(clean) == len(noisy) and all(r.closure.exact for r in clean if r.closure is not None)
 
 
