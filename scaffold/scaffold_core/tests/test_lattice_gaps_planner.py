@@ -93,8 +93,9 @@ def test_slit_wall_keeps_its_slit_open_across_the_planarity_threshold():
     _assert_the_mode_keeps(_slit_wall, .1, .3, "slits", ("SLIT_OPEN chain:e1:e4:e4:e1",))
 
 
-def _lintel_wall(bump, skew=.0015):
-    """test_structural_rows._notch with a 2 x 2 quad grid above; only its centre m moves out of plane."""
+def _lintel_wall(bump, skew=.00009):
+    """test_structural_rows._notch with a 2 x 2 quad grid above; only its centre m moves out of plane. The lower side
+    leans by less than tau: a sheet with a frame keeps a larger lean (AX-3), one without drops it."""
     points = {
         "a": (0., 0., 0.), "b": (1., -skew, 0.), "c": (3., 0., 0.), "d": (4., 0., 0.),
         "e": (0., 2., 0.), "f": (1., 2., 0.), "g": (3., 2., 0.), "h": (4., 2., 0.), "i": (0., 3., 0.),

@@ -11,8 +11,9 @@ Rules:
 - Every connected group of equations stands on its own first component, so
   none is singular. It is eliminated by degree: the order of the names or of
   the source never decides how long it takes.
-- An OBLIQUE bridge run of a bridged right corner may add one equation
-  per axis with its given offset (frame-free islands; skeleton.py).
+- A run with a vector adds one equation per axis with its given offset and
+  joins no nodes: an OBLIQUE bridge run of a bridged right corner, or an
+  axis run of a line that leaves its axis (skeleton.py, _leaning_vectors).
 - The lengths of a declared form are asked, not measured: they share what the measured equations leave free.
 - An island with a rigid unfolded frame anchors every group to the frame:
   the mean of its nodes' solved coordinate equals the mean of their frame
@@ -77,13 +78,13 @@ class AxisSolve:
     component_by_node: Mapping[str, str] = field(default_factory=dict, repr=False, compare=False)
 
 
-def axis_components(runs, roles, role_name, node_by_run_end):
+def axis_components(runs, roles, role_name, node_by_run_end, vectors=()):
     nodes, links = [], []
     for e in runs:
         start = node_by_run_end[(e.id, "START")]
         end = node_by_run_end[(e.id, "END")]
         nodes.extend((start, end))
-        if roles.get(e.id) == role_name:
+        if roles.get(e.id) == role_name and e.id not in vectors:
             links.append((start, end))
     return component_roots(links, nodes)
 
@@ -153,15 +154,17 @@ def _span(coords, groups) -> float:
 
 def fit_axis(axis_name, runs, roles, signs, node_by_run_end, bridge_offset_by_run=None, soft=frozenset(), asked=()):
     """Signed lengths act between components welded by cross-axis runs.
-    Oblique bridges supply signed offsets without welding their endpoints.
+    A run with a vector (an oblique bridge, or an axis run that leaves its axis) supplies signed offsets on both axes
+    and welds nothing.
     A soft run measures nothing: its declared form asks for its length.
     """
     own_role = axis_name
     cross_role = "AXIS_B" if axis_name == "AXIS_A" else "AXIS_A"
-    component_of = axis_components(runs, roles, cross_role, node_by_run_end)
+    offsets = bridge_offset_by_run or {}
+    component_of = axis_components(runs, roles, cross_role, node_by_run_end, offsets)
     equations = []
     for e in runs:
-        if roles.get(e.id) != own_role or e.id not in signs or e.id in soft:
+        if roles.get(e.id) != own_role or e.id not in signs or e.id in soft or e.id in offsets:
             continue  # an unsigned run (a closed island line) adds no equation
         start = component_of.get(node_by_run_end[(e.id, "START")])
         end = component_of.get(node_by_run_end[(e.id, "END")])
@@ -169,8 +172,8 @@ def fit_axis(axis_name, runs, roles, signs, node_by_run_end, bridge_offset_by_ru
             continue
         equations.append((start, end, signs[e.id] * e.length, e.id))
     for e in runs:
-        offset = (bridge_offset_by_run or {}).get(e.id)
-        if offset is None or roles.get(e.id) in (own_role, cross_role):
+        offset = offsets.get(e.id)
+        if offset is None:
             continue
         start = component_of.get(node_by_run_end[(e.id, "START")])
         end = component_of.get(node_by_run_end[(e.id, "END")])

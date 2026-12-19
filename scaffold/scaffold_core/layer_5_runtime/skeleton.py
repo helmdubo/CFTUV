@@ -55,7 +55,7 @@ from scaffold_core.layer_2_geometry.measures import (
 )
 from scaffold_core.layer_3_relations.line_lattice import boundary_normals, walks
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind
-from scaffold_core.layer_3_relations.roundoff import is_parallel
+from scaffold_core.layer_3_relations.roundoff import is_parallel, relative_match
 from scaffold_core.layer_3_relations.run_corners import turns
 from scaffold_core.layer_4_features.form import declared_relations, sheet_relations
 from scaffold_core.layer_4_features.model import DeclaredForm
@@ -100,7 +100,8 @@ class IslandSkeleton:
     node_frame_mismatches: tuple[str, ...] = ()
     vertex_by_run_end: Mapping[tuple[str, str], str] = field(default_factory=dict)
     line_frame_conflicts: tuple[str, ...] = ()
-    # Vector of a bridge from a bridged right corner or a certified strip.
+    # The vector of a run that welds nothing: a bridge of a bridged right corner, a run of a certified strip, or an
+    # axis run of a line that leaves its axis (_leaning_vectors). Its role says which way it goes.
     bridge_vector_by_run: Mapping[str, tuple[float, float]] = field(default_factory=dict)
     # Runs no straight chord stands for, left to the fill: no stations.
     fill_run_ids: frozenset[str] = frozenset()
@@ -314,6 +315,8 @@ def _island_skeleton(island, assembly, relations, geometry, lookups, forms=(), *
             mismatches = () if frame is None else _node_frame_mismatches(points, bounds, extent)
             if axes is not None:
                 frame_coordinates = _frame_coordinates(points, axes)
+                bridge_vectors = _leaning_vectors([e for e in ordered if e.id in signs], roles, line_of,
+                                                  node_by_run_end, frame_coordinates)
     line_conflicts = () if frame is None else _line_conflicts(walked, roles, signs)
     asked = _asked_lengths(shapes, runs, roles, signs, node_by_run_end, lookups.measured_corners)
     fits = _fit_axes(runs, roles, signs, node_by_run_end, bridge_vectors, soft, asked)
@@ -547,6 +550,24 @@ def _measure_supports(runs, roles, line_of, direction_of, normal, diagnostics, d
             signs.update(accepted)
             diagnostics.extend(f"island line jogs in the unfolded frame: {key} -> OBLIQUE" for key in jogs)
     return signs, (axis_a, axis_b)
+
+
+def _leaning_vectors(runs, roles, line_of, node_by_run_end, coordinates):
+    """The measured vector of every run of a line with a run that leaves its axis by more than tau of its length.
+
+    Role and sign say which way a run goes; they do not say that it goes nowhere else. Welded, its two ends would drop
+    what it leaves the axis by, and two sides of one wall can each drop more than the wall is wide between them. A
+    line is welded or measured whole: one weld inside a measured line would drop what the runs beside it keep.
+    A quilt without a rigid frame keeps its welds: past a bend or a seam there is no common axis to lean from.
+    """
+    vectors, leaning = {}, set()
+    for e in runs:
+        start, end = node_by_run_end[e.id, "START"], node_by_run_end[e.id, "END"]
+        vectors[e.id] = tuple(at[end] - at[start] for at in (coordinates["AXIS_A"], coordinates["AXIS_B"]))
+        lean = abs(vectors[e.id][roles[e.id] == "AXIS_A"])
+        if not relative_match(lean - RESIDUAL_TOLERANCE, e.length):
+            leaning.add(line_of[e.id])
+    return {e.id: vectors[e.id] for e in runs if line_of[e.id] in leaning}
 
 
 def _frame_points_by_node(frame, runs, node_by_run_end, position_of_source):

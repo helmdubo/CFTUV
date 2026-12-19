@@ -290,7 +290,7 @@ def _island_vertices(
             f"{skeleton.island_id}: {skipped} station vertices without one occurrence on their side -> unpinned"
         )
     for evidence_id, role_name in skeleton.axis_role_by_run.items():
-        if role_name not in ("AXIS_A", "AXIS_B"):
+        if role_name not in ("AXIS_A", "AXIS_B") or evidence_id in skeleton.bridge_vector_by_run:
             continue
         start = uv_by_node.get(skeleton.node_by_run_end[(evidence_id, "START")])
         end = uv_by_node.get(skeleton.node_by_run_end[(evidence_id, "END")])

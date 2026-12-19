@@ -20,12 +20,13 @@ from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.run_corner_sheets import _sheet, make_folded_sheet_source
 
 
-def _notch(*, stitched=False, reverse=False, seams=(), bend=0.0, warp=0.0, skew=0.0015):
+def _notch(*, stitched=False, reverse=False, seams=(), bend=0.0, warp=0.0, skew=0.00009, lean=0.0):
     # e-f-g-h is the straight side of a lintel. f-g is the axis run, e and
-    # h are stations, e-f and g-h are internal edges over the two legs.
+    # h are stations, e-f and g-h are internal edges over the two legs. The lower sides lean by skew, less than tau of
+    # their length: they lie on the axis and drop it, and the stations above them feel it.
     points = {
         "a": (0., 0., 0.), "b": (1., -skew, 0.), "c": (3., 0., 0.), "d": (4., 0., 0.),
-        "e": (0., 2. - bend, 0.), "f": (1., 2., 0.), "g": (3., 2., 0.), "h": (4., 2. - bend, 0.),
+        "e": (0., 2. - bend, 0.), "f": (1., 2. + lean, 0.), "g": (3., 2. + 3 * lean, 0.), "h": (4., 2. + 4 * lean - bend, 0.),
         "i": (0., 3., warp), "j": (4., 3., 0.),
     }
     faces = {"bridge": tuple("efghji"), "left": tuple("abfe"), "right": tuple("cdhg")}
@@ -50,7 +51,7 @@ def test_existing_run_aligns_both_stations_with_original_fractions_and_frame_gau
     assert after.row_diagnostics == (f"ROW_ALIGNED island:0 bridge {name} edge:e_f_g",)
     old = {p.source_vertex_id: p.uv[index] for p in before.vertices}
     new = {p.source_vertex_id: p.uv[index] for p in after.vertices}
-    assert abs(old["e"] - old["f"]) > 0.0005
+    assert abs(old["e"] - old["f"]) > 2.e-5
     assert [new[v] for v in "efgh"] == pytest.approx([new["f"]] * 4, abs=1e-10)
     assert new["e"] == pytest.approx((new["a"] + 2 * new["i"]) / 3)
     assert new["h"] == pytest.approx((new["d"] + 2 * new["j"]) / 3)
@@ -78,11 +79,11 @@ def test_the_drift_of_a_row_is_measured_from_the_frame_where_there_is_one():
     (skeleton, reference), = seen
     assert skeleton.frame == "UNFOLDED"
     solved = {a.axis: a.coordinate_by_node for a in (skeleton.axis_a, skeleton.axis_b)}
-    assert max(abs(reference[axis][n] - x) for axis, nodes in solved.items() for n, x in nodes.items()) > 1.e-4
+    assert max(abs(reference[axis][n] - x) for axis, nodes in solved.items() for n, x in nodes.items()) > 2.e-5
 
 
-@pytest.mark.parametrize("options", [{"bend": 0.002}, {"seams": (("e", "f"), ("g", "h"))}, None])
-def test_no_row_for_a_bend_patch_boundary_or_unframed_sheet(options):
+@pytest.mark.parametrize("options", [{"bend": 0.002}, {"lean": 0.0005}, {"seams": (("e", "f"), ("g", "h"))}, None])
+def test_no_row_for_a_bend_a_leaning_run_patch_boundary_or_unframed_sheet(options):
     context = _notch(**options) if options else run_pass_1_relations(run_pass_0(make_folded_sheet_source()))
     assert run_skeleton_solve(context) == run_skeleton_solve(context, structural_rows=True)
 

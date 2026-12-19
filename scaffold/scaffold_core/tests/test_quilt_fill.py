@@ -123,6 +123,27 @@ def test_stretched_fill_protects_pins_guides_and_ambiguous_sites():
     assert fill.refine_quilts(result, faces, xyz, tris, seed, None) == (seed, {}, {})
 
 
+@pytest.mark.parametrize("role", ["AXIS_A", "OBLIQUE"])
+def test_a_run_that_leaves_its_axis_releases_its_flat_station_too(role):
+    """The solve divides the straight way between the ends of the run; its middle vertex stands .02 beside it. The seed
+    is sound, so only the released station asks for the fill. A bridge of no axis is measured, not divided."""
+    result, faces, _, tri, _ = _case()
+    points = ((0., 0., 0.), (1., -.02, 0.), (2., .001, 0.), (0., 1., 0.))
+    seed = {"f0": ((0., 0.), (1., .0005 - 1.e-5), (2., .001), (0., 1.))}
+    run, = result.constraints[0].runs
+    run.kind, run.axis_role = "BRIDGE", role
+    side = Record(run_id="s", kind="SHARED_A", start=run.start, end=Record(patch_id="p", vertex_id="3"), stations=())
+    result.constraints[0].runs += (side,)
+    before = fill._score(points, tri["f0"], seed["f0"])
+    assert before.valid and before.stretch_max > 100.
+    out, _, report = fill.refine_quilts(result, faces, points, tri, seed, None)
+    if role == "OBLIQUE":
+        assert out == seed and not report
+    else:
+        assert report == {"i": "SLIDING_RELEASED 1"}
+        assert fill._score(points, tri["f0"], out["f0"]).stretch_max < 1.1
+
+
 def test_local_stretch_win_must_survive_layout():
     *args, seed = _stretched()
     assert fill.refine_quilts(*args, seed, lambda data: (seed, {})) == (

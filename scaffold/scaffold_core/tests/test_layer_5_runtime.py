@@ -2421,3 +2421,64 @@ def test_a_long_axis_is_solved_exactly_and_fast_in_any_order_of_its_equations():
     assert process_time() - started < 1.5  # 0.02 s; filled up, over 10 s
     assert len(group) == 2000 and max(map(abs, residuals)) < 1e-9
     assert all(abs(coords[n] - coords[group[0]] - place[n] + place[group[0]]) < 1e-9 for n in place)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("place", [(0., 0.), (100., 100.)])
+@pytest.mark.parametrize("step", [0., .0086])
+@pytest.mark.parametrize("foot", [True, False])
+def test_an_axis_does_not_take_the_height_of_a_bridge_that_is_lower_than_the_drift(foot, step, place, reverse):
+    """A wall with a slot 0.3 m wide up to its upper edge, but for step. The upper edge rises by step to the door, 13 m
+    along one way and 0.85 m along the other. Each alone is within the drift, 15 mm or more. A level foot of 26 m gives
+    the axes; without it the rising edge itself does. Every run keeps its axis: it only keeps its lean too."""
+    from scaffold_core.tests.fixtures.quad_ladders import _mesh
+
+    slot = 3.4 if step else 2.9
+    outline = [(-14., 0.), (-14., 2.), (0., 2.), (0., 3.4), (12.95, 3.4 + step), (12.95, .9), (14.35, .9),
+               (14.35, 3.4 + step), (15.2, 3.4), (15.2, 0.), (12.35, 0.), (12.35, slot), (12.05, slot), (12.05, 0.)]
+    if not foot:
+        outline[:3] = [(0., 0.)]
+    points = {f"p{i}": (x + place[0], 0., y + place[1]) for i, (x, y) in enumerate(outline, 0 if foot else 2)}
+    source = _mesh("bridge", points, [tuple(points)[::-1 if reverse else 1]])
+    result = run_skeleton_solve(run_pass_2_features(run_pass_1_relations(run_pass_0(source))))
+    skeleton, = result.skeletons
+    uv = {p.source_vertex_id: p.uv for p in result.vertices if p.pinned}
+    assert uv.keys() == points.keys()
+    assert set(skeleton.axis_role_by_run.values()) == {"AXIS_A", "AXIS_B"}
+    assert bool(skeleton.bridge_vector_by_run) == bool(step)
+    across, = (i for i in (0, 1) if abs(uv["p3"][i] - uv["p2"][i]) > 1.)
+    way = 1. if uv["p3"][across] > uv["p2"][across] else -1.
+    for p, part in (("p12", 12.05 / 12.95), ("p11", 12.35 / 12.95)):
+        edge = uv["p3"][across] + part * (uv["p4"][across] - uv["p3"][across])
+        assert way * (edge - uv[p][across]) == pytest.approx(3.4 + part * step - slot, abs=2e-4 if foot else 5e-4)
+    assert not result.seam_length_mismatches and not result.axis_parallel_violations
+
+
+def test_a_line_is_welded_or_measured_whole():
+    """The upper edge of a wall of two patches rises 8 mm over the first and goes on level over the second: one line of
+    two runs. The level one is measured too, or its weld would hold one height beside the one the rising run keeps."""
+    from scaffold_core.tests.fixtures.quad_ladders import _mesh
+
+    outline = [(0., 0.), (0., 3.), (8., 3.008), (12., 3.008), (12., 0.), (8., 0.)]
+    points = {f"p{i}": (x, 0., y) for i, (x, y) in enumerate(outline)}
+    source = _mesh("wall", points, [("p0", "p1", "p2", "p5"), ("p5", "p2", "p3", "p4")], seams=[("p2", "p5")])
+    context = run_pass_2_features(run_pass_1_relations(run_pass_0(source)))
+    skeleton, = run_skeleton_solve(context).skeletons
+    ends = {e.id: {e.start_source_vertex_id, e.end_source_vertex_id} for e in
+            context.relation_snapshot.patch_chain_directional_evidence}
+    rising, level = (next(k for k, v in ends.items() if v == pair) for pair in ({"p1", "p2"}, {"p2", "p3"}))
+    assert skeleton.line_by_run[rising] == skeleton.line_by_run[level]
+    assert {rising, level} <= skeleton.bridge_vector_by_run.keys()
+    assert skeleton.axis_role_by_run[rising] == skeleton.axis_role_by_run[level] != "OBLIQUE"
+
+
+def test_a_run_with_a_vector_gives_the_axis_its_vector_alone():
+    """A run on the axis that leaves it: 1 m long, .6 along and .8 across. Its length is no equation beside it."""
+    from scaffold_core.layer_5_runtime.axis_solve import fit_axis, solve_axis
+
+    runs, nodes = [SimpleNamespace(id="r", length=1.)], {("r", "START"): "a", ("r", "END"): "b"}
+    for axis, step in (("AXIS_A", .6), ("AXIS_B", .8)):
+        fit = fit_axis(axis, runs, {"r": "AXIS_A"}, {"r": 1.}, nodes, bridge_offset_by_run={"r": step})
+        solve = solve_axis(fit, [], fit.drift, {"a": 0., "b": step})
+        assert solve.equation_count == 1 and not solve.contradiction_by_run
+        assert solve.coordinate_by_node["b"] - solve.coordinate_by_node["a"] == pytest.approx(step)

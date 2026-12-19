@@ -32,6 +32,11 @@ from scaffold_core.layer_5_runtime.uv_quality import (
 )
 
 
+def _leans(run):
+    """An axis run that leaves its axis: its stations divide a straight segment, but no coordinate is shared."""
+    return run.kind == "BRIDGE" and run.axis_role in ("AXIS_A", "AXIS_B")
+
+
 def _groups(snapshot, sites, triangles, protected=None, spans=None):
     groups = [set(), set()]
     paths, starts, released = set(), {}, []
@@ -42,7 +47,7 @@ def _groups(snapshot, sites, triangles, protected=None, spans=None):
         for i in tri:
             incident[i].append(tri)
     for run in snapshot.runs:
-        if run.kind not in ("SHARED_A", "SHARED_B"):
+        if run.kind not in ("SHARED_A", "SHARED_B") and not _leans(run):
             continue
         axis = int(run.kind == "SHARED_B")
         line = tuple(sites.get((s.patch_id, s.vertex_id)) if s else None
@@ -53,8 +58,10 @@ def _groups(snapshot, sites, triangles, protected=None, spans=None):
         if len(line) > 2:
             ids = set(line)
             if any(ids.issuperset(tri) for i in line for tri in incident[i]):
-                released.append(run.run_id)
+                released.append(run)
                 line = line[0], line[-1]
+        if _leans(run):
+            continue
         if spans is not None and len(line) == len(run.stations) + 2:
             target = run.delta_a if axis else run.delta_b
             if target is not None and run.line_id is not None:
@@ -559,7 +566,7 @@ def _fit(snapshot, xyz, triangles, uv, sites, guides, pins, faces, base, fixed):
         anchors[i] = uv[i]
     # A valid free chart with no solved direction may have arbitrary
     # orientation. Its raw A/B names cannot fix a direction in this frame.
-    if base.valid and (not pins or not slopes and not any(
+    if base.valid and not any(map(_leans, released)) and (not pins or not slopes and not any(
             abs(uv[i][a] - uv[g[0]][a]) > 1.e-5
             for a, lines in enumerate((u, v)) for g in lines for i in g)):
         # A satisfied skeleton can still enclose a badly stretched triangle.
