@@ -143,7 +143,6 @@ rigid_islands                        islands with a rigid unfolded frame
 island_lines                         families split at the seams each island cuts
 axis_runs, oblique_runs              runs with / without an island axis
 bipartition_conflicts                frame-free axis conflicts (curved islands)
-lines_not_straight                   island lines whose members disagree in the frame
 patches_outside_frame                warped n-gons and patches behind a bent hinge
 node_frame_mismatches                solve nodes whose occurrences sit apart in the frame (must be 0)
 ```
