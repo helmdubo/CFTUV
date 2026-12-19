@@ -8,6 +8,7 @@ Rules:
 
 from dataclasses import replace
 from itertools import product
+from math import cos, pi, sin
 
 import pytest
 
@@ -16,6 +17,7 @@ from scaffold_core.pipeline.bevel_binding import bind_bevels
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.loop_outline import projected_winding
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
+from scaffold_core.tests.fixtures.capped_prism import make_capped_square_prism_all_seams_source
 from scaffold_core.tests.fixtures.strip_patches import _mesh
 
 
@@ -122,15 +124,38 @@ def test_a_belt_whose_rims_turn_at_the_bevel_needs_the_role_of_its_strips():
     assert [(b.closed, len(b.rows)) for b in panels.belts(rails)] == [(True, 8)] * 3
 
 
-def test_a_belt_stops_at_a_hinge_only_one_rim_crosses():
+@pytest.mark.parametrize("rim", (0, 1))
+def test_a_belt_stops_at_a_hinge_only_one_rim_crosses(rim):
     context, _ = _cube()
     relations = context.relation_snapshot
     mesh = relations.line_lattice
+    panels = Panels(context.topology_snapshot, relations)
     use_of = {e.id: e.patch_chain_id for e in relations.patch_chain_directional_evidence}
-    row, _, *_ = Panels(context.topology_snapshot, relations).belts()[0].rows
-    drop = row.first.id, Panels(context.topology_snapshot, relations).over(row.first).id
-    nodes = {k: tuple(r for r in found if {use_of[r.first_run_id], use_of[r.second_run_id]} != set(drop))
+    side = panels.belts()[0].rows[0][rim]
+    drop = {side.id, panels.over(side).id}
+    nodes = {k: tuple(r for r in found if {use_of[r.first_run_id], use_of[r.second_run_id]} != drop)
              for k, found in mesh.node_relations.items()}
     assert sum(map(len, mesh.node_relations.values())) - sum(map(len, nodes.values())) == 1
     cut = Panels(context.topology_snapshot, replace(relations, line_lattice=replace(mesh, node_relations=nodes))).belts()
     assert sorted((b.closed, len(b.rows)) for b in cut) == [(False, 8), (True, 8), (True, 8)]
+
+
+def test_a_row_that_crosses_a_panel_twice_is_no_belt():
+    # Eight kites around two poles: one row passes every kite both ways. Six squares of a box: three rows of four.
+    points = {"N": (0., 0., 2.), "S": (0., 0., -2.)}
+    points |= {f"r{i}": (cos(i * pi / 4), sin(i * pi / 4), .3 * (-1) ** i) for i in range(8)}
+    faces = {f"k{i}": (("N", f"r{i}", f"r{(i + 1) % 8}", f"r{(i + 2) % 8}") if i % 2 == 0 else
+                       ("S", f"r{(i + 2) % 8}", f"r{(i + 1) % 8}", f"r{i}")) for i in range(8)}
+    kites = _mesh("kites", points, faces, {(a, b) for f in faces.values() for a, b in zip(f, f[1:] + f[:1])})
+    for source, count in ((kites, 0), (make_capped_square_prism_all_seams_source(), 3)):
+        context = run_pass_1_relations(run_pass_0(source))
+        panels = Panels(context.topology_snapshot, context.relation_snapshot)
+        assert len(panels.twin) == 4 * len(context.topology_snapshot.patches)
+        assert len(panels.belts(context.topology_snapshot.chains.keys())) == count
+
+
+def test_a_hinge_between_two_panels_wound_alike_has_no_other_side():
+    points = {"a": (0., 0., 0.), "b": (1., 0., 0.), "c": (2., 0., 0.), "d": (0., 1., 0.), "e": (1., 1., 0.), "f": (2., 1., 0.)}
+    for second, sides in ((("b", "c", "f", "e"), 2), (("e", "f", "c", "b"), 0)):
+        context = run_pass_1_relations(run_pass_0(_mesh("pair", points, {"p": ("a", "b", "e", "d"), "q": second}, [("b", "e")])))
+        assert len(Panels(context.topology_snapshot, context.relation_snapshot).twin) == sides

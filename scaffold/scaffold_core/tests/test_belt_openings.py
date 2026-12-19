@@ -11,7 +11,10 @@ from dataclasses import replace
 import pytest
 
 from scaffold_core.layer_1_topology.model import BoundaryLoopKind
+from scaffold_core.layer_3_relations.belts import Panels
+from scaffold_core.pipeline.belt_openings import belt_openings
 from scaffold_core.pipeline.bevel_binding import bind_bevels
+from scaffold_core.pipeline.chain_relations import enclosures
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.inspection import inspect_pipeline_context
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
@@ -96,3 +99,19 @@ def test_omitted_strip_proves_no_opening():
     assert all(not o.sides and not o.reveals for o in openings)
 
 
+def test_an_opening_needs_a_strip_between_every_two_reveals_and_two_whole_contours():
+    context, binding = _window(with_binding=True)
+    top, strips = context.topology_snapshot, {s.patch.id for s in binding.strips}
+    panels = Panels(top, context.relation_snapshot)
+    belts = panels.belts({u.chain_id for s in binding.strips for u in top.patch_chains.values() if u.patch_id == s.patch.id})
+    inner = enclosures(context)[0]
+    opening, = (o for o in belt_openings(panels, belts, strips, inner) if o.status == "THROUGH_OPENING")
+    crossed = next(r.first.patch_id for r in opening.belt.rows if r.first.patch_id in strips)
+    assert all(o.belt is not opening.belt for o in belt_openings(panels, belts, strips - {crossed}, inner))
+
+    # One more side on a contour: the rim no longer faces all of it.
+    loop = top.loops[opening.centers[0]]
+    longer = replace(loop, patch_chain_ids=(*loop.patch_chain_ids, "one more side"))
+    panels.topology = replace(top, loops={**top.loops, loop.id: longer})
+    partial, = (o for o in belt_openings(panels, belts, strips, inner) if o.belt is opening.belt)
+    assert partial.status == "NO_FACING_CONTOUR" and not partial.reveals

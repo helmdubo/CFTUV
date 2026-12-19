@@ -11,6 +11,7 @@ from math import acos, cos, dist, pi, radians, sin
 
 import pytest
 
+from scaffold_core.layer_3_relations.line_lattice import walks
 from scaffold_core.layer_5_runtime.islands import StitchOutcome
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.bevel_binding import bind_bevels
@@ -21,8 +22,9 @@ from scaffold_core.pipeline.slope_bands import slope_proposals
 from scaffold_core.tests.fixtures.planning import cycle_openings, plan_quilts
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.fixtures.capped_prism import make_capped_square_prism_all_seams_source
+from scaffold_core.tests.fixtures.strip_patches import _mesh as _named_mesh
 from scaffold_core.tests.test_bevel_joins import _corner
-from scaffold_core.tests.test_lattice_invariance import premise, solve
+from scaffold_core.tests.test_lattice_invariance import premise, solve, without_step
 from scaffold_core.tests.test_slope_bands import _pitch
 from scaffold_core.user_filters.model import (
     FilterOptions, PatchClassRule, RULE_BEVEL_WITH_ITS_SURFACES, RULE_PREFER_HORIZONTAL, SeamDirectiveKind,
@@ -216,14 +218,14 @@ def test_the_opening_does_not_depend_on_the_order_the_lattice_stores_its_lines_i
 
 
 def test_wall_rings_open_in_source_order_not_in_the_order_of_ids():
-    points, faces, seams = {}, [], []
+    points, faces, seams = {}, {}, []
     for name, x0 in (("b", 0.), ("a", 9.)):
         for i, (x, y) in enumerate(((0., 0.), (6., 0.), (6., 4.), (0., 4.))):
             points[f"{name}b{i}"], points[f"{name}t{i}"] = (x0 + x, y, 0.), (x0 + x, y, 3.)
-            faces.append((f"{name}b{i}", f"{name}b{(i+1) % 4}", f"{name}t{(i+1) % 4}", f"{name}t{i}"))
+            faces[f"{name}{i}"] = (f"{name}b{i}", f"{name}b{(i+1) % 4}", f"{name}t{(i+1) % 4}", f"{name}t{i}")
             seams.append((f"{name}b{i}", f"{name}t{i}"))
     context = run_pass_3_filters(run_pass_2_features(run_pass_1_relations(run_pass_0(
-        _mesh("rings", points, faces, seams)))), FilterOptions((0., 0., 1.)))
+        _named_mesh("rings", points, faces, seams)))), FilterOptions((0., 0., 1.)))
     openings = cycle_openings(plan_quilts(context))
     assert [o.position[0] // 9. for o in openings] == [0., 1.]
     for other in _same_lines_stored_otherwise(context):
@@ -235,6 +237,53 @@ def test_a_ring_of_the_lattice_that_is_no_line_of_one_family_is_left_to_the_join
     # where the cap behind it turns (DD-56).
     context, plan, result = solve(make_capped_square_prism_all_seams_source())
     assert len(context.relation_snapshot.line_lattice.rings) == 6
+    assert cycle_openings(plan) == ()
+
+
+def test_a_line_that_stops_at_one_hinge_is_no_ring():
+    context, plan, _ = solve(_court(0., 0, False))
+    assert len(cycle_openings(plan)) == 1
+    lattice = context.relation_snapshot.line_lattice
+    following = {a: b for a, (b, _) in lattice.following.items()}
+    steps, = (ids for ids, closed in walks(following, following) if closed)
+    assert len(steps) == 4  # only the bottom rim returns
+    for run in steps:
+        assert cycle_openings(plan_quilts(without_step(context, run))) == ()
+
+
+def _four_walls(*, split=False, jog=0.):
+    """A room 4 x 3 whose top rim does not return. split: the foot of wall 0 is the seam of two flaps, so two sides of
+    the wall. jog: the upper part of the hinge 0 stands aside, so that the hinge bends while both walls keep their feet."""
+    plan, heights = ((0., 0.), (4., 0.), (4., 3.), (0., 3.)), (3., 3., 4., 3.)
+    points = {f"{i}{k}": (*(v + (jog if not i and k > 1 else 0.) for v in (x, y)), (0., 1., 2., heights[i])[k])
+              for i, (x, y) in enumerate(plan) for k in range(4)}
+    faces = [(f"{i}{k}", f"{(i+1) % 4}{k}", f"{(i+1) % 4}{k+1}", f"{i}{k+1}") for i in range(4) for k in range(3)]
+    seams = [(f"{i}{k}", f"{i}{k+1}") for i in range(4) for k in range(3)]
+    if split:
+        points.update(m=(2., 0., 0.), p=(1., -1., 0.), q=(3., -1., 0.))
+        faces[0] = ("00", "m", "10", "11", "01")
+        faces += [("m", "00", "p"), ("10", "m", "q")]
+        seams += [("00", "m"), ("m", "10")]
+    return _mesh("room", points, faces, seams)
+
+
+@pytest.mark.parametrize("change, opened", [({}, 1), ({"split": True}, 0), ({"jog": .5}, 0)])
+def test_a_ring_has_one_side_on_every_wall_and_a_straight_seam_at_every_corner(change, opened):
+    context, plan, _ = solve(_four_walls(**change))
+    following = {a: b for a, (b, _) in context.relation_snapshot.line_lattice.following.items()}
+    assert any(closed and len(ids) >= 4 for ids, closed in walks(following, following))  # the foot returns every time
+    assert len(cycle_openings(plan)) == opened
+
+
+def test_a_ring_over_a_three_sided_panel_is_left_to_the_joins():
+    """Two triangles and two trapezoids on a 2 x 3 foot: 60 and 120 degrees meet at every corner, so the foot returns.
+    A triangle has no rim opposite its foot."""
+    h = 2. ** .5
+    points = {"a": (0., 0., 0.), "b": (2., 0., 0.), "c": (2., 3., 0.), "d": (0., 3., 0.), "e": (1., -1., h), "f": (1., 4., h)}
+    faces = [("a", "b", "e"), ("b", "c", "f", "e"), ("c", "d", "f"), ("d", "a", "e", "f")]
+    context, plan, _ = solve(_mesh("tent", points, faces, [("a", "e"), ("b", "e"), ("c", "f"), ("d", "f")]))
+    following = {a: b for a, (b, _) in context.relation_snapshot.line_lattice.following.items()}
+    assert any(closed and len(ids) == 4 for ids, closed in walks(following, following))
     assert cycle_openings(plan) == ()
 
 
