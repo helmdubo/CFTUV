@@ -88,7 +88,7 @@
       "position_reads": 28
     },
     "solver": {
-      "tolerance_calls": 24,
+      "tolerance_calls": 25,
       "float_thresholds": 31,
       "named_threshold_compares": 70,
       "raw_value_keys": 32,
@@ -221,7 +221,7 @@
         "layer_5_runtime/islands.py": 12,
         "layer_5_runtime/relief_fill.py": 2,
         "layer_5_runtime/self_seams.py": 1,
-        "layer_5_runtime/skeleton.py": 3,
+        "layer_5_runtime/skeleton.py": 4,
         "layer_5_runtime/slit_fill.py": 3
       },
       "float_thresholds": {
@@ -305,6 +305,9 @@
     },
     "AX-3": {
       "solver tolerance_calls layer_5_runtime/skeleton.py 2 -> 3": "рост на одно место, ничем не оплачен: _leaning_vectors решает по τ длины (relative_match), склеить концы прогона оси или записать измеренный вектор. Порог тот же, новой константы нет"
+    },
+    "AX-4": {
+      "solver tolerance_calls layer_5_runtime/skeleton.py 3 -> 4": "рост на одно место, ничем не оплачен: _measure_supports берёт направление оси у прогона, которого по τ держится больше половины длины куска. Порог тот же"
     }
   },
   "debts": {

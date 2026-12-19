@@ -515,6 +515,24 @@ def test_rigid_frame_gives_an_axis_only_within_the_planar_tolerance_angle() -> N
     assert signs == {"seed": 1., "drift": 1., "cross": 1.}
 
 
+@pytest.mark.parametrize("cross", [2., 10.])
+def test_one_askew_run_does_not_turn_the_axes_of_the_island(cross) -> None:
+    # building_walls f1157: the longest run of the seed line rises .33 mm per metre and all 102 runs left their axis.
+    # The level runs take the axis back with the uprights; while they are the lesser part, the seed run keeps it.
+    from scaffold_core.layer_5_runtime.skeleton import _measure_supports
+
+    direction_of = {"askew": (1., 1e-3, 0.), "level": (1., 0., 0.), "far": (-1., 0., 0.), "up": (0., 1., 0.)}
+    runs = tuple(SimpleNamespace(id=key, length=length) for key, length in
+                 (("far", 12.), ("level", 5.), ("askew", 20.), ("up", cross)))
+    roles = {"askew": "AXIS_A", "level": "AXIS_A", "far": "AXIS_A", "up": "AXIS_B"}
+    line_of = {"askew": "seed", "level": "seed", "far": "far", "up": "up"}
+    signs, (axis, across) = _measure_supports(runs, roles, line_of, direction_of, (0., 0., 1.), [], .05, seed="seed")
+    # 12 + 5 + cross against 20: the level run of the seed line gives the direction, not the longer one behind it
+    assert axis == pytest.approx((1., 0., 0.) if cross > 3. else (1., 1e-3, 0.), abs=1e-6)
+    assert across == pytest.approx((-axis[1], axis[0], 0.))
+    assert signs == {"askew": 1., "level": 1., "far": -1., "up": 1.}
+
+
 def test_a_run_that_leaves_its_axis_by_more_than_drift_is_a_jog_of_its_line() -> None:
     # buildings walls.004/f14: a 1.8 m cross run 1.6 degrees off its axis moves
     # its column by 5 cm, more than the island's drift (1 mm per metre); snapped,
