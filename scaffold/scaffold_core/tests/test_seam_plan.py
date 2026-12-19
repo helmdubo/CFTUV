@@ -17,8 +17,9 @@ from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.bevel_binding import bind_bevels
 from scaffold_core.pipeline.bevel_joins import bevel_proposals
 from scaffold_core.pipeline.display.spines import surface_spines
+from scaffold_core.pipeline.display.uv_graph import build_uv_graph
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
-from scaffold_core.pipeline.seam_plan import RING_RULE, _wall_rings, resolve_seams
+from scaffold_core.pipeline.seam_plan import _wall_rings, resolve_seams
 from scaffold_core.pipeline.slope_bands import slope_proposals
 from scaffold_core.tests.fixtures.planning import cycle_openings, plan_quilts
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
@@ -89,8 +90,9 @@ def _assert_opening(data, pair):
     assert len(plan.topology.assembly.islands) == 1
     decision, = (d for d in plan.topology.assembly.decisions if not d.accepted)
     assert decision.chain_id == opening.cut
-    assert decision.outcome is StitchOutcome.SPLIT and decision.directive.rule == RING_RULE
-    assert decision.directive_history[-1].stage == "cycle_cut" and decision.closure is None
+    # The plan names the seam and asks for nothing; the assembly finds the ring whole and leaves the seam cut.
+    assert decision is plan.topology.assembly.decisions[-1] and decision.outcome is StitchOutcome.CYCLE
+    assert opening.cut not in {d.chain_id for d in plan.context.filter_snapshot.directives if d.kind is SeamDirectiveKind.SPLIT}
     scope, = (p.scope for p in plan.accepted if p.scope.kind == "CYCLE_CUT")
     selected, = (p for p in plan.accepted if p.scope == scope)
     assert selected.evidence is opening
@@ -287,6 +289,32 @@ def test_a_ring_over_a_three_sided_panel_is_left_to_the_joins():
     following = {a: b for a, (b, _) in context.relation_snapshot.line_lattice.following.items()}
     assert any(closed and len(ids) == 4 for ids, closed in walks(following, following))
     assert _wall_rings(context, inspect_chain_structure(context)) == {} and cycle_openings(plan) == ()
+
+
+def _two_storeys(lean):
+    """A shaft 6 x 6 of two storeys of 3 m. The walls 0 and 3 run through both, so both rings go over the corner 0. The far
+    corner has its own point in each storey, so each ring has its own walls 1 and 2. lean: metres a storey leans in by."""
+    plan = [(0., 0.), (6., 0.), (6., 6.), (0., 6.)]
+    points = {f"{i}{h}": (x + lean * (3 - x) / 3 * h / 2, y + lean * (3 - y) / 3 * h / 2, 3. * h)
+              for i, (x, y) in enumerate(plan) for h in range(3)}
+    points["q"] = points["21"]
+    faces = [("00", "10", "11", "01"), ("01", "11", "12", "02"), ("30", "00", "01", "31"), ("31", "01", "02", "32"),
+             ("10", "20", "21", "11"), ("20", "30", "31", "21"), ("11", "q", "22", "12"), ("q", "31", "32", "22")]
+    return _mesh("shaft", points, faces,
+                 [("00", "01"), ("01", "02"), ("10", "11"), ("11", "12"), ("30", "31"), ("31", "32"), ("20", "21"), ("q", "22")])
+
+
+@pytest.mark.parametrize("lean", [0., .02, .1])
+def test_a_ring_that_another_opening_has_cut_keeps_its_own_seam_sewn(lean):
+    _, plan, result = solve(_two_storeys(lean))
+    openings = {o.cut for o in cycle_openings(plan)}
+    premise(len(openings) == 2, "each storey is a ring of its own, and the rings open at two seams")
+    cut, = result.uv_cut_chain_ids
+    assert cut in openings and len(result.assembly.islands) == 1
+    assert openings - {cut} <= result.stitched_chain_ids
+    graph = build_uv_graph(plan.context, None, result, quilt_plan=plan)
+    assert {n["attrs"]["decision"]["cut"]: n["state"] for n in graph["nodes"]
+            if n["attrs"].get("proposal") == "CYCLE_CUT"} == {c: "APPLIED" if c == cut else "SUPERSEDED" for c in openings}
 
 
 def test_same_seam_conflict_refused_in_both_submission_orders():

@@ -8,6 +8,8 @@ Rules:
 
 from dataclasses import replace
 
+from scaffold_core.layer_5_runtime.islands import build_islands, compile_quilt_topology
+from scaffold_core.layer_5_runtime.pins import solve_quilt_topology
 from scaffold_core.pipeline import quilt_plan
 from scaffold_core.pipeline.bevel_joins import belt_proposal, bevel_proposals
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
@@ -21,18 +23,28 @@ def plan_quilts(context, binding=None, *, automatic=True):
 
 
 def plan_bevel_joins(context, binding):
-    """The attachment decisions and the ring openings, without an assembly."""
-    proposals = bevel_proposals(context, binding)
-    if not proposals:
-        return context
-    context, _ = resolve_seams(context, proposals)
-    return resolve_seams(context, cycle_proposals(context, inspect_chain_structure(context, binding)))[0]
+    """The attachment decisions, without an assembly."""
+    return resolve_seams(context, bevel_proposals(context, binding))[0]
+
+
+def ring_openings(context, binding):
+    """Where the plan would open the wall rings of a context."""
+    return tuple(p.evidence for p in cycle_proposals(context, inspect_chain_structure(context, binding)))
+
+
+def solve_opened(context, openings):
+    """The solve of one context whose rings open at the given seams."""
+    assembly = build_islands(context, openings=openings)
+    return solve_quilt_topology(context, compile_quilt_topology(context.topology_snapshot, assembly))
 
 
 def plan_belt_cut(context, binding):
-    proposal = belt_proposal(context, binding)
-    if proposal is None:
+    """The cut of the one belt whose ring opens at an inclined support, or None without such a ring."""
+    inclined = [o.cut for o in ring_openings(context, binding) if o.alignment < 1.]
+    if not inclined:
         return None
+    previous, = inclined
+    proposal = belt_proposal(context, binding, previous)
     return replace(proposal.evidence, plan=resolve_seams(context, (proposal,))[0])
 
 

@@ -39,7 +39,7 @@ def test_a_long_slit_is_not_permission_to_weld_a_narrow_tube(width, height):
     assert unplanned.closure.reason == "STATION_GAP"
     plan = plan_quilts(context)
     decision, = (d for d in plan.topology.assembly.decisions if not d.accepted)
-    assert decision.outcome is StitchOutcome.SPLIT and decision.directive_history[-1].stage == "cycle_cut"
+    assert decision.outcome is StitchOutcome.CYCLE and decision.directive is None
     assert cycle_openings(plan)[0].cut == decision.chain_id
     assert plan.topology.uv_cut_chain_ids == (decision.chain_id,)
     result, _ = solve_quilts(plan, structural_rows=True)
@@ -255,7 +255,7 @@ def test_removed_and_replaced_directives_keep_their_sources():
     for k in plan.belt.outer_cuts | plan.belt.rejoined:
         d = decisions[k]
         history = d.directive_history
-        stages = ["bevel_joins"] + (["cycle_cut"] if k in plan.belt.rejoined else []) + ["belt_cut"]
+        stages = ["bevel_joins"] + ([] if k in plan.belt.rejoined else ["belt_cut"])
         assert [change.stage for change in history] == stages
         assert d.original_directive is history[0].before
         assert all(a.after is b.before for a, b in zip(history, history[1:]))
