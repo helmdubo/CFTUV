@@ -14,6 +14,7 @@ from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.pipeline import bevel_binding, bevel_joins
 from scaffold_core.pipeline.bevel_binding import BevelBinding, BevelChainKind, bevel_chain_roles, bind_bevels
 from scaffold_core.pipeline.bevel_joins import check_bevel_joins
+from scaffold_core.pipeline.chain_structure import ChainStructure
 from scaffold_core.pipeline.passes import run_pass_2_features, run_pass_3_filters
 from scaffold_core.tests.fixtures.bevel_patches import make_corner_bevel_source
 from scaffold_core.tests.fixtures.planning import plan_belt_cut, plan_bevel_joins, plan_quilts
@@ -503,8 +504,7 @@ def test_interior_opening_cannot_move_without_a_common_rib_or_over_a_user_split(
                        for d in filters.directives)
     assert plan_belt_cut(replace(plan, filter_snapshot=replace(filters, directives=directives)),
                                     binding) is None
-    graph = bevel_joins.inspect_chain_structure(plan, binding)
-    monkeypatch.setattr(bevel_joins, "inspect_chain_structure", lambda *_: replace(graph, links=()))
+    monkeypatch.setattr(ChainStructure, "links", ())
     with pytest.raises(ValueError, match="BELT_CUT_UNSUPPORTED"):
         plan_belt_cut(plan, binding)
 

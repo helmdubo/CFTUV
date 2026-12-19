@@ -70,14 +70,12 @@ def build_run_corner_relations(
                 id=f"run_corner:{vertex}:{arriving.id}:{leaving.id}",
                 kind=angle_kind(angle),
                 patch_id=fan.patch_id,
-                source_vertex_id=vertex,
                 first_directional_evidence_id=arriving.id,
                 first_endpoint_role=PatchChainEndpointRole.END,
                 second_directional_evidence_id=leaving.id,
                 second_endpoint_role=PatchChainEndpointRole.START,
                 interior_angle_sum=angle,
                 angle_error_radians=fan.angle_error_radians,
-                confidence=min(arriving.confidence, leaving.confidence),
                 uncertain=angle_uncertain(corner_residual(angle), fan.angle_error_radians),
             ))
     return tuple(records), () if not unmeasured else (Diagnostic(
@@ -155,7 +153,6 @@ def build_run_bridged_corner_relations(
                 arriving_interior_angle_sum=first.interior_angle_sum,
                 leaving_interior_angle_sum=second.interior_angle_sum,
                 interior_angle_sum=angle,
-                confidence=min(first.confidence, second.confidence),
             )
     return tuple(records.values())  # in the order of the corners: source order
 

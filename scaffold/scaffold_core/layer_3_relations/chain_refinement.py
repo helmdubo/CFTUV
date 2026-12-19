@@ -23,7 +23,6 @@ from scaffold_core.layer_3_relations.roundoff import (
     is_direction_line, is_line, is_same_direction, straight_chord_error, structural_match,
 )
 
-from scaffold_core.core.evidence import Evidence
 from scaffold_core.ids import ChainId, PatchChainId
 from scaffold_core.layer_1_topology.model import PatchChain, SurfaceModel
 from scaffold_core.layer_2_geometry.facts import (
@@ -48,7 +47,6 @@ from scaffold_core.layer_3_relations.run_corners import _arriving_leaving, turns
 # Split runs of a Chain that also keeps its chord run for another use are
 # "directional_run:{chain}:split:{index}"; the chord run stays ":0".
 SPLIT_BESIDE_CHORD_RUN_ID_PART = "split"
-POLICY_NAME = "g3c0_directional_runs"
 
 
 def build_chain_directional_runs(
@@ -210,9 +208,9 @@ class BoundaryLines:
         span = spans[end]
         if len(spans) == 1 and span.kind is PatchChainShapeKind.SURFACE_LINE:
             return None
-        return self._line(use, span, end, goes_on)
+        return self.line(use, span, end, goes_on)
 
-    def _line(self, use, span, end, supported):
+    def line(self, use, span, end, supported):
         if span.kind == PatchChainShapeKind.UNRESOLVED or not span.directional_evidence_ids:
             return None
         run = self.runs.get(span.directional_evidence_ids[end])
@@ -245,24 +243,6 @@ class BoundaryLines:
                               True, (run.start_source_vertex_id, run.end_source_vertex_id), (edges[0], edges[-1]), turns)
         return line, turns
 
-    def perpendicular(self, use, span):
-        """Only adjacent measured intervals can form a rib inside one border."""
-        spans = self.spans[use.id]
-        for a, b in zip(spans, spans[1:]):
-            if not a.directional_evidence_ids or not b.directional_evidence_ids:
-                continue
-            corner = self.corners.get((a.directional_evidence_ids[-1], b.directional_evidence_ids[0]))
-            if not corner or corner.kind is not RunCornerKind.RIGHT:
-                continue
-            if a.directional_evidence_ids[-1] == span.directional_evidence_ids[-1]:
-                other = self._line(use, b, 0, True)
-            elif b.directional_evidence_ids[0] == span.directional_evidence_ids[0]:
-                other = self._line(use, a, -1, True)
-            else:
-                continue
-            if other:
-                yield other[0]
-
 
 def _runs_for_chain(
     chain_id: ChainId,
@@ -275,7 +255,7 @@ def _runs_for_chain(
         return ()
     if not uses:
         return tuple(
-            _run_from_segments(chain_id, chain_facts, i, group)
+            _run_from_segments(chain_id, i, group)
             for i, group in enumerate(_split_intervals(segments))
         )
 
@@ -286,7 +266,7 @@ def _runs_for_chain(
                  or straight_chord_error(chain_facts) is not None)
             and not _is_monotone_turning(segments)
             and not _gradual_bend(segments)):
-        chord_run = _run_from_segments(chain_id, chain_facts, 0, segments, chain_facts.chord_direction)
+        chord_run = _run_from_segments(chain_id, 0, segments, chain_facts.chord_direction)
 
     # The two sides may cut the same intervals, or one side may have
     # corners where the other sees a single surface line.
@@ -308,7 +288,7 @@ def _runs_for_chain(
     id_part = SPLIT_BESIDE_CHORD_RUN_ID_PART if result else ""
     order = {s.segment_index: i for i, s in enumerate(segments)}
     for i, indices in enumerate(sorted(owners, key=lambda span: (order[span[0]], len(span)))):
-        run = _run_from_segments(chain_id, chain_facts, i, tuple(by_index[j] for j in indices), id_part=id_part)
+        run = _run_from_segments(chain_id, i, tuple(by_index[j] for j in indices), id_part=id_part)
         result.append(replace(run, patch_chain_ids=tuple(owners[indices])))
     return tuple(result)
 
@@ -393,7 +373,6 @@ def _split_intervals(
 
 def _run_from_segments(
     chain_id: ChainId,
-    chain_facts: ChainGeometryFacts,
     run_index: int,
     segments: tuple[ChainSegmentGeometryFacts, ...],
     direction: Vector3 | None = None,
@@ -410,9 +389,6 @@ def _run_from_segments(
         end_source_vertex_id=segments[-1].end_source_vertex_id,
         length=sum(segment.length for segment in segments),
         direction=run_direction,
-        is_closed=chain_facts.chord_length <= EPSILON,
-        confidence=1.0,
-        evidence=(_evidence(chain_facts, segments),),
     )
 
 
@@ -457,34 +433,6 @@ def _directional_evidence_from_patch_chain(
         end_source_vertex_id=end_source_vertex_id,
         length=run.length,
         direction=direction,
-        confidence=run.confidence,
-        evidence=(_directional_evidence_evidence(run),),
         shape_kind=piece.kind if piece is not None else PatchChainShapeKind.UNRESOLVED,
         shape_relation_id=piece.id if piece is not None else None,
-    )
-
-
-def _evidence(
-    chain_facts: ChainGeometryFacts,
-    segments: tuple[ChainSegmentGeometryFacts, ...],
-) -> Evidence:
-    return Evidence(
-        source="layer_3_relations.chain_refinement",
-        summary="directional Chain run derived from segment geometry",
-        data={
-            "policy": POLICY_NAME,
-            "parent_shape_hint": chain_facts.shape_hint.value,
-            "segment_count": len(segments),
-        },
-    )
-
-
-def _directional_evidence_evidence(run: ChainDirectionalRun) -> Evidence:
-    return Evidence(
-        source="layer_3_relations.chain_refinement",
-        summary="patch-local directional run occurrence derived from PatchChain",
-        data={
-            "policy": "g3c1_patch_chain_directional_evidences",
-            "directional_run_id": run.id,
-        },
     )

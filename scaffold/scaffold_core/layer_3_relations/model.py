@@ -14,7 +14,6 @@ from enum import Enum
 from typing import TYPE_CHECKING, Mapping
 
 from scaffold_core.core.diagnostics import Diagnostic
-from scaffold_core.core.evidence import Evidence
 from scaffold_core.ids import (
     BoundaryLoopId,
     ChainId,
@@ -84,9 +83,6 @@ class ChainDirectionalRun:
     end_source_vertex_id: SourceVertexId
     length: float
     direction: Vector3
-    is_closed: bool
-    confidence: float
-    evidence: tuple[Evidence, ...] = ()
     patch_chain_ids: tuple[PatchChainId, ...] = ()
 
 
@@ -108,22 +104,16 @@ class PatchChainDirectionalEvidence:
     end_source_vertex_id: SourceVertexId
     length: float
     direction: Vector3
-    confidence: float
-    evidence: tuple[Evidence, ...] = ()
     shape_kind: PatchChainShapeKind | None = None
     shape_relation_id: str | None = None
 
 
 @dataclass(frozen=True)
 class LoopCorner:
-    id: str
     patch_id: PatchId
-    loop_id: BoundaryLoopId
     vertex_id: VertexId
     previous_patch_chain_id: PatchChainId
     next_patch_chain_id: PatchChainId
-    position_in_loop: int
-    evidence: tuple[Evidence, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -167,10 +157,6 @@ class PatchChainShapeRelation:
     surface_turning_total: float
     tilt_min: float | None
     tilt_max: float | None
-    is_planar: bool
-    law_error_max: float
-    confidence: float
-    evidence: tuple[Evidence, ...] = ()
     # Interior fan turns and absolute angular error bounds in segment order.
     measured_turns: tuple[tuple[float, float], ...] = ()
     tangent_arc: bool = False
@@ -222,15 +208,12 @@ class RunCornerRelation:
     id: str
     kind: RunCornerKind
     patch_id: PatchId
-    source_vertex_id: SourceVertexId
     first_directional_evidence_id: str
     first_endpoint_role: PatchChainEndpointRole
     second_directional_evidence_id: str
     second_endpoint_role: PatchChainEndpointRole
     interior_angle_sum: float
     angle_error_radians: float
-    confidence: float
-    evidence: tuple[Evidence, ...] = ()
     # Rule C mark: the angle lies within its measurement error of the corner
     # tolerance, so rounding could change the kind. No decision reads this.
     uncertain: bool = False
@@ -261,8 +244,6 @@ class RunBridgedCornerRelation:
     arriving_interior_angle_sum: float
     leaving_interior_angle_sum: float
     interior_angle_sum: float
-    confidence: float
-    evidence: tuple[Evidence, ...] = ()
     bridge_path: tuple[str, ...] = ()
 
 
@@ -328,8 +309,6 @@ class PatchQuadLadderRelation:
     patch_id: PatchId
     face_count: int
     readings: tuple[PatchQuadLadderReading, ...]
-    confidence: float
-    evidence: tuple[Evidence, ...] = ()
 
 
 @dataclass(frozen=True)

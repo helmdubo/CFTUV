@@ -353,7 +353,7 @@ def test_a_form_whose_pins_the_relief_took_says_so():
 
 
 def test_the_uv_graph_shows_what_became_of_a_form():
-    from scaffold_core.pipeline.uv_graph import build_uv_graph
+    from scaffold_core.pipeline.display.uv_graph import build_uv_graph
     for source, state in ((make_ring_sector_between_quads_with_band_source(), "APPLIED"), (_between_bands(), "REJECTED")):
         ctx, result = _sewn(source)
         graph = build_uv_graph(ctx, None, result)

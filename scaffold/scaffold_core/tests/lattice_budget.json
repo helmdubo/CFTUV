@@ -73,8 +73,8 @@
   "budget": {
     "lattice": {
       "tolerance_calls": 86,
-      "float_thresholds": 17,
-      "named_threshold_compares": 76,
+      "float_thresholds": 16,
+      "named_threshold_compares": 73,
       "raw_value_keys": 10,
       "round_calls": 1,
       "position_reads": 11
@@ -82,10 +82,10 @@
     "plan": {
       "tolerance_calls": 17,
       "float_thresholds": 25,
-      "named_threshold_compares": 61,
-      "raw_value_keys": 8,
+      "named_threshold_compares": 60,
+      "raw_value_keys": 7,
       "round_calls": 8,
-      "position_reads": 30
+      "position_reads": 29
     },
     "solver": {
       "tolerance_calls": 22,
@@ -126,19 +126,19 @@
       "float_thresholds": {
         "layer_2_geometry/build.py": 2,
         "layer_2_geometry/measures.py": 2,
-        "layer_3_relations/patch_chain_shape.py": 2,
+        "layer_3_relations/patch_chain_shape.py": 1,
         "layer_3_relations/relief_panels.py": 3,
         "layer_3_relations/roundoff.py": 7,
         "layer_4_features/build.py": 1
       },
       "named_threshold_compares": {
         "layer_2_geometry/build.py": 11,
-        "layer_2_geometry/measures.py": 17,
+        "layer_2_geometry/measures.py": 16,
         "layer_2_geometry/profile_translation.py": 4,
         "layer_3_relations/chain_plane.py": 1,
-        "layer_3_relations/chain_refinement.py": 3,
+        "layer_3_relations/chain_refinement.py": 2,
         "layer_3_relations/line_lattice.py": 1,
-        "layer_3_relations/patch_chain_shape.py": 4,
+        "layer_3_relations/patch_chain_shape.py": 3,
         "layer_3_relations/quad_ladders.py": 3,
         "layer_3_relations/relief_panels.py": 4,
         "layer_3_relations/roundoff.py": 8,
@@ -163,44 +163,42 @@
     "plan": {
       "tolerance_calls": {
         "pipeline/bevel_joins.py": 2,
-        "pipeline/chain_relations.py": 3,
+        "pipeline/display/chain_relations.py": 3,
+        "pipeline/display/patch_traits.py": 2,
         "pipeline/height_layout.py": 4,
-        "pipeline/patch_traits.py": 2,
         "pipeline/seam_plan.py": 1,
         "pipeline/wall_belts.py": 1,
         "pipeline/wall_cut.py": 1,
         "user_filters/build.py": 3
       },
       "float_thresholds": {
+        "pipeline/display/patch_traits.py": 1,
         "pipeline/height_layout.py": 18,
-        "pipeline/patch_traits.py": 1,
         "pipeline/relief_stations.py": 2,
         "user_filters/build.py": 3,
         "user_filters/model.py": 1
       },
       "named_threshold_compares": {
         "pipeline/bevel_joins.py": 3,
+        "pipeline/display/patch_traits.py": 14,
+        "pipeline/display/uv_graph.py": 1,
         "pipeline/height_layout.py": 12,
-        "pipeline/inspection.py": 1,
         "pipeline/loop_outline.py": 1,
-        "pipeline/patch_traits.py": 14,
         "pipeline/profile_rails.py": 3,
         "pipeline/relief_levels.py": 2,
         "pipeline/relief_stations.py": 5,
         "pipeline/seam_plan.py": 9,
         "pipeline/slope_bands.py": 1,
-        "pipeline/uv_graph.py": 1,
         "pipeline/wall_belts.py": 1,
         "pipeline/wall_cut.py": 1,
         "user_filters/build.py": 7
       },
       "raw_value_keys": {
         "pipeline/bevel_joins.py": 2,
+        "pipeline/display/uv_graph.py": 1,
         "pipeline/height_layout.py": 1,
-        "pipeline/inspection.py": 1,
         "pipeline/profile_rails.py": 1,
         "pipeline/slope_bands.py": 1,
-        "pipeline/uv_graph.py": 1,
         "user_filters/build.py": 1
       },
       "round_calls": {
@@ -211,9 +209,8 @@
       "position_reads": {
         "pipeline/bevel_binding.py": 2,
         "pipeline/bevel_joins.py": 2,
-        "pipeline/inspection.py": 1,
+        "pipeline/display/patch_traits.py": 2,
         "pipeline/loop_outline.py": 4,
-        "pipeline/patch_traits.py": 2,
         "pipeline/profile_rails.py": 1,
         "pipeline/quilt_plan.py": 1,
         "pipeline/relief_levels.py": 2,

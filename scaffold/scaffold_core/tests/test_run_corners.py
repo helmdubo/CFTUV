@@ -163,7 +163,7 @@ def test_run_corners_stay_inside_one_patch_loop_and_one_occurrence() -> None:
         second = evidence[corner.second_directional_evidence_id]
         assert first.patch_id == second.patch_id == corner.patch_id
         assert first.loop_id == second.loop_id
-        assert first.end_source_vertex_id == second.start_source_vertex_id == corner.source_vertex_id
+        assert first.end_source_vertex_id == second.start_source_vertex_id
 
 
 def _bridged(relations):
@@ -259,14 +259,12 @@ def _record(record_id, arriving, leaving, angle, kind=None):
         id=record_id,
         kind=kind or angle_kind(angle),
         patch_id="patch:p",
-        source_vertex_id=record_id,
         first_directional_evidence_id=arriving,
         first_endpoint_role=PatchChainEndpointRole.END,
         second_directional_evidence_id=leaving,
         second_endpoint_role=PatchChainEndpointRole.START,
         interior_angle_sum=angle,
         angle_error_radians=0.0,
-        confidence=1.0,
     )
 
 

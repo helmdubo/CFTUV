@@ -33,7 +33,6 @@ from scaffold_core.layer_3_relations.quad_ladders import (
     build_patch_quad_ladder_relations,
     patch_quad_ladder_relations_with_reasons,
 )
-from scaffold_core.pipeline.inspection import inspect_pipeline_context
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.cylinder_tube import (
     make_cylinder_tube_without_caps_with_one_seam_source,
@@ -224,12 +223,6 @@ def test_relation_snapshot_and_pass_1_carry_the_records() -> None:
     assert build_relation_snapshot(topology, geometry, source).patch_quad_ladder_relations == _relations(source)
     context = run_pass_1_relations(run_pass_0(source))
     assert context.relation_snapshot.patch_quad_ladder_relations == _relations(source)
-    summary = inspect_pipeline_context(context)["relations"]
-    assert summary["patch_quad_ladder_relation_count"] == 1
-    assert summary["patch_quad_ladder_two_reading_count"] == 1
-    assert summary["patch_quad_ladder_closed_count"] == 0
-    assert summary["patch_quad_ladder_patches_not_all_quads"] == 0
-    assert summary["patch_quad_ladder_quad_patches_without_reading"] == 0
 
 
 # --------------------------------------------------------------------------- bevel cases

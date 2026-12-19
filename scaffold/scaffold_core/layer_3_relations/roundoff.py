@@ -85,11 +85,6 @@ def projection_measure(along_normal, step_length, error):
     return asin(min(1., abs(along_normal) / step_length)), error, acos(1. - STRUCTURAL_TOLERANCE)
 
 
-def in_tau(residual):
-    """A residual in units of tau, for a report."""
-    return residual / STRUCTURAL_TOLERANCE
-
-
 def classify_dihedral(signed_angle, error):
     """The class of a signed dihedral (convex > 0), the one the PatchAdjacency and the SAME_CHAIN pairs of the
     lattice (DD-56) read: coplanar within tau, else convex or concave by its sign."""

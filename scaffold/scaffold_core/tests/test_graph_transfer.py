@@ -13,7 +13,7 @@ import pytest
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE
 from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
-from scaffold_core.pipeline.uv_graph import build_uv_graph
+from scaffold_core.pipeline.display.uv_graph import build_uv_graph
 from scaffold_core.pipeline.wall_cut import plan_wall_cut
 from scaffold_core.tests.fixtures.run_corner_sheets import make_folded_cut_corner_source
 from scaffold_core.tests.test_developable_cut import _subdivided

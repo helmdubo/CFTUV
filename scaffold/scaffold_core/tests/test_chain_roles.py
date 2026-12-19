@@ -13,10 +13,11 @@ from pathlib import Path
 import pytest
 
 from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
-from scaffold_core.pipeline.chain_relations import patch_chain_roles
+from scaffold_core.pipeline.display.chain_relations import patch_chain_roles
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
+from scaffold_core.pipeline.display.spines import surface_spines
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features
-from scaffold_core.pipeline.uv_graph import build_uv_graph
+from scaffold_core.pipeline.display.uv_graph import build_uv_graph
 from scaffold_core.tests.fixtures.planning import plan_belt_cut, plan_bevel_joins
 from scaffold_core.tests.fixtures.strip_patches import _mesh
 from scaffold_core.tests.test_bevel_joins import _curved_input
@@ -145,7 +146,7 @@ def test_the_planner_keeps_its_exact_spine_where_the_role_goes_on():
                   f=(0., 2., 0.))
     context, roles, _ = _roles(points, dict(one=tuple("abef"), two=tuple("bcde")), [("b", "e")])
     assert roles.compound == 2
-    assert sum(len(s.uses) > 1 for s in inspect_chain_structure(context).spines) == 1
+    assert sum(len(s.uses) > 1 for s in surface_spines(context, inspect_chain_structure(context))) == 1
 
 
 def test_a_belt_keeps_its_cut_where_a_straight_joint_is_a_few_degrees_off():
@@ -174,4 +175,4 @@ def test_only_the_uv_graph_reads_the_roles_in_the_core():
                  if isinstance(n, (ast.Name, ast.Attribute, ast.alias))}
         if names & {"patch_chain_roles", "ChainRoles"}:
             readers.add(path.relative_to(core).as_posix())
-    assert readers == {"pipeline/chain_relations.py", "pipeline/uv_graph.py"}
+    assert readers == {"pipeline/display/chain_relations.py", "pipeline/display/uv_graph.py"}

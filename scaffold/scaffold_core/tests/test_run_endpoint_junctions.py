@@ -8,11 +8,9 @@ Rules:
 
 from __future__ import annotations
 
-import json
 
 from scaffold_core.ids import SourceVertexId
 from scaffold_core.layer_3_relations.model import PatchChainEndpointRole
-from scaffold_core.pipeline.inspection import inspect_pipeline_context
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.beveled_wall_corner import (
     make_beveled_wall_corner_source,
@@ -148,23 +146,3 @@ def test_every_canonical_directional_evidence_endpoint_has_one_junction() -> Non
                                                  else runs[run].end_source_vertex_id)
                    for junction in relations.run_endpoint_junctions
                    for run, role in junction.incident_run_endpoint_occurrences)
-
-
-def test_run_endpoint_junctions_are_full_detail_inspection_only() -> None:
-    context = _run(make_beveled_wall_corner_source())
-
-    compact_report = inspect_pipeline_context(context)
-    assert "run_endpoint_junction_count" not in compact_report["relations"]
-    assert "run_endpoint_junctions" not in compact_report["relations"]
-
-    full_report = inspect_pipeline_context(context, detail="full")
-    json.dumps(full_report)
-    relations = full_report["relations"]
-    assert relations["run_endpoint_junction_count"] == 8
-    assert len(relations["run_endpoint_junctions"]) == 8
-    mid_chain_junction = next(
-        junction
-        for junction in relations["run_endpoint_junctions"]
-        if junction["source_vertex_id"] == "a3"
-    )
-    assert len(mid_chain_junction["incident_run_endpoint_occurrences"]) == 2

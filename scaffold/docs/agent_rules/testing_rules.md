@@ -67,9 +67,9 @@ Tier 1 - Synthetic core tests
   small explicit fixtures
   pure Python only
 
-Tier 2 - Compact pipeline reports
-  inspection summaries
-  stable report fields
+Tier 2 - Pipeline records on recorded meshes
+  fields of the records, not a report
+  views of pipeline/display
   no Blender required
 
 Tier 3 - Headless Blender smoke

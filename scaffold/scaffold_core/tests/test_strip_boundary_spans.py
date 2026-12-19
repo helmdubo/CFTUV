@@ -15,9 +15,9 @@ from scaffold_core.layer_0_source.marks import SourceFaceStrength
 from scaffold_core.layer_3_relations import roundoff
 from scaffold_core.layer_3_relations.model import RunCornerKind
 from scaffold_core.layer_4_features.model import FeatureInstanceStatus, FeatureKind, FeatureOptions, FeatureSuppressionReason
-from scaffold_core.pipeline.inspection import feature_summary_to_dict, inspect_chain_structure
+from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features
-from scaffold_core.pipeline.patch_traits import patch_traits
+from scaffold_core.pipeline.display.patch_traits import patch_traits
 from scaffold_core.tests.fixtures.strip_patches import _mesh, _ring
 
 
@@ -73,12 +73,12 @@ def test_only_an_internal_return_on_an_open_side_adds_a_logical_side(reverse, sh
         assert form.patch_id == patch.id and uid not in form.rails[0] + form.rails[1]
 
 
-def test_return_suppression_is_inspectable_even_with_straightening_off():
+def test_return_suppression_is_recorded_even_with_straightening_off():
     base = run_pass_1_relations(run_pass_0(_strip(1.5, False, False)))
     result = run_pass_2_features(base)
-    summary = feature_summary_to_dict(result.feature_snapshot)
-    assert summary["candidate_count"] == 1 and summary["accepted_count"] == 0
-    assert summary["suppressed_by_reason"] == {FeatureSuppressionReason.BOUNDARY_RETURN.value: 1}
+    assert len(result.feature_snapshot.candidates) == 1
+    instance, = result.feature_snapshot.instances
+    assert instance.suppression_reason is FeatureSuppressionReason.BOUNDARY_RETURN
     for context in (base, result):
         rows = patch_traits(context, inspect_chain_structure(context))
         assert "STRIP" not in rows["patch:seed:face"]["tags"]

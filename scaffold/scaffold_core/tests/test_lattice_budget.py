@@ -611,15 +611,15 @@ ANGLE_BYPASSES = {  # the review's probes (LAT-4 review, D and the second round'
 }
 IMPORTED_BYPASSES = {  # a name another module binds to an angle constant: (that module's source, the probe)
     "lowercase_from_shared": (
-        "scaffold_core.core.evidence", "from math import radians as _r\nturn_limit = _r(5)\n",
-        "from scaffold_core.core.evidence import turn_limit\ndef _probe(a):\n    return a <= turn_limit\n"),
+        "scaffold_core.core.diagnostics", "from math import radians as _r\nturn_limit = _r(5)\n",
+        "from scaffold_core.core.diagnostics import turn_limit\ndef _probe(a):\n    return a <= turn_limit\n"),
     "law_name_imported": (
         "scaffold_core.layer_3_relations.patch_chain_shape", "from math import radians\nLAW_ERROR_MAX = radians(5.0)\n",
         "from scaffold_core.layer_3_relations.patch_chain_shape import LAW_ERROR_MAX\n"
         "def _probe(a):\n    return a <= LAW_ERROR_MAX\n"),
     "module_attribute": (
-        "scaffold_core.core.evidence", "from math import radians\nturn_limit = radians(5)\n",
-        "from scaffold_core.core import evidence as ev\ndef _probe(a):\n    return a <= ev.turn_limit * 2\n"),
+        "scaffold_core.core.diagnostics", "from math import radians\nturn_limit = radians(5)\n",
+        "from scaffold_core.core import diagnostics as ev\ndef _probe(a):\n    return a <= ev.turn_limit * 2\n"),
 }
 
 

@@ -15,7 +15,7 @@ import pytest
 from scaffold_core.layer_1_topology import build
 from scaffold_core.layer_3_relations.relief import returning_relief_chains
 from scaffold_core.pipeline.quilt_plan import solve_quilts
-from scaffold_core.pipeline.uv_graph import build_uv_graph
+from scaffold_core.pipeline.display.uv_graph import build_uv_graph
 from scaffold_core.pipeline.relief_stations import _integrate
 from scaffold_core.tests.fixtures.planning import plan_quilts
 from scaffold_core.tests.test_relief_stations import wall

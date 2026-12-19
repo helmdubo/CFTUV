@@ -22,7 +22,7 @@ from scaffold_core.tests.fixtures.strip_patches import _mesh
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features
 from scaffold_core.layer_4_features.model import FeatureOptions
 from scaffold_core.pipeline.quilt_plan import solve_quilts
-from scaffold_core.pipeline.uv_graph import build_uv_graph
+from scaffold_core.pipeline.display.uv_graph import build_uv_graph
 
 
 def wall(straighten=False, amplitude=.32, transform=lambda p: p, reverse=False):

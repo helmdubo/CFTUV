@@ -16,6 +16,7 @@ from scaffold_core.layer_5_runtime.islands import StitchOutcome
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.bevel_binding import bind_bevels
 from scaffold_core.pipeline.bevel_joins import bevel_proposals
+from scaffold_core.pipeline.display.spines import surface_spines
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.seam_plan import RING_RULE, _wall_rings, resolve_seams
 from scaffold_core.pipeline.slope_bands import slope_proposals
@@ -178,7 +179,7 @@ def test_a_ring_of_walls_that_are_not_planar_opens_at_the_corner_of_the_flat_rin
             assert r.closure.residual / 1e-4 == pytest.approx(over[i - 1] + over[i], abs=1e-6)
             premise(1. < r.closure.residual / 1e-4 < 10. if rise else r.closure.exact, "1 to 10 tau off, or flat")
         # The spine asks for an exact development, the ring does not.
-        assert any(s.status == "CLOSED" for s in inspect_chain_structure(context).spines) is not bool(rise)
+        assert any(s.status == "CLOSED" for s in surface_spines(context, inspect_chain_structure(context))) is not bool(rise)
         opening, = cycle_openings(plan)
         assert set(context.geometry_facts.chain_facts[opening.cut].source_vertex_run) == {"b0", "t0"}
         assert result.uv_cut_chain_ids == (opening.cut,)

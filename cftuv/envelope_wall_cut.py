@@ -79,11 +79,13 @@ def _scaffold(*, bevels=False, join_bevels=False, marks=False, inspection=False,
         api.check_bevel_scope = bevel_proposals
         if not graph:
             return api
-        from scaffold_core.pipeline.chain_relations import patch_chain_roles
-        from scaffold_core.pipeline.inspection import inspect_lattice, inspect_nodes, inspect_uncertain
-        from scaffold_core.pipeline.patch_traits import patch_traits
-        from scaffold_core.pipeline.uv_graph import build_uv_graph, patch_chain_labels
+        from scaffold_core.pipeline.display.chain_relations import patch_chain_roles
+        from scaffold_core.pipeline.display.inspection import inspect_lattice, inspect_nodes, inspect_uncertain
+        from scaffold_core.pipeline.display.openings import through_openings
+        from scaffold_core.pipeline.display.patch_traits import patch_traits
+        from scaffold_core.pipeline.display.uv_graph import build_uv_graph, patch_chain_labels
         api.patch_chain_roles, api.patch_traits = patch_chain_roles, patch_traits
+        api.openings = through_openings
         api.uv_graph, api.chain_labels = build_uv_graph, patch_chain_labels
         # The lattice the relation snapshot stores (G0 DD-56): the spines read it, the overlay draws it.
         api.lattice = inspect_lattice

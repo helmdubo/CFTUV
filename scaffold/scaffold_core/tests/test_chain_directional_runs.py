@@ -9,7 +9,6 @@ Rules:
 from __future__ import annotations
 
 import ast
-import json
 from pathlib import Path
 
 from scaffold_core.ids import ChainId, SourceEdgeId, SourceVertexId, SurfaceModelId, VertexId
@@ -25,8 +24,6 @@ from scaffold_core.layer_2_geometry.facts import (
 from scaffold_core.layer_3_relations.build import build_relation_snapshot
 from scaffold_core.layer_3_relations.chain_refinement import build_chain_directional_runs
 from scaffold_core.layer_3_relations.patch_chain_shape import build_patch_chain_shape_relations
-from scaffold_core.pipeline.inspection import inspect_pipeline_context
-from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.chain_shape_geometry import make_chain_shape_source_and_topology
 from scaffold_core.tests.fixtures.closed_shared_loop import make_closed_shared_boundary_loop_source
 
@@ -61,7 +58,6 @@ def test_straight_multi_segment_chain_produces_one_directional_run() -> None:
     assert straight_run.end_source_vertex_id == SourceVertexId("v2")
     assert straight_run.length == 2.0
     assert straight_run.direction == (1.0, 0.0, 0.0)
-    assert not straight_run.is_closed
 
 
 def test_closed_square_chain_produces_four_directional_runs_without_chain_identity_change() -> None:
@@ -92,7 +88,6 @@ def test_closed_square_chain_produces_four_directional_runs_without_chain_identi
         (-1.0, 0.0, 0.0),
         (0.0, -1.0, 0.0),
     ]
-    assert all(run.is_closed for run in runs)
 
 
 def test_perpendicular_segments_split_into_two_directional_runs() -> None:
@@ -127,30 +122,6 @@ def test_collinear_unknown_segments_merge_into_one_directional_run() -> None:
     assert runs[0].source_edge_ids == (SourceEdgeId("e0"), SourceEdgeId("e1"))
     assert runs[0].segment_indices == (0, 1)
     assert runs[0].direction == (1.0, 0.0, 0.0)
-
-
-def test_inspection_json_includes_chain_directional_runs() -> None:
-    context = run_pass_1_relations(
-        run_pass_0(make_closed_shared_boundary_loop_source())
-    )
-
-    report = inspect_pipeline_context(context, detail="full")
-
-    json.dumps(report)
-    relations = report["relations"]
-    assert relations["chain_directional_run_count"] == 4
-    assert relations["chain_directional_runs"][0] == {
-        "id": "directional_run:chain:e10:e9:e6:e7:0",
-        "parent_chain_id": "chain:e10:e9:e6:e7",
-        "source_edge_ids": ["e10"],
-        "segment_indices": [0],
-        "start_source_vertex_id": "v0",
-        "end_source_vertex_id": "v1",
-        "length": 1.0,
-        "direction": [1.0, 0.0, 0.0],
-        "is_closed": True,
-        "confidence": 1.0,
-    }
 
 
 def test_chain_refinement_code_does_not_introduce_deferred_semantic_terms() -> None:

@@ -117,7 +117,7 @@ def _loop_segments(loop, facts, coords, inside, pad, limit=.16):
         start = end
 
 
-def _geometry(obj, base, graph, traits, names, roles):
+def _geometry(obj, base, graph, traits, names, roles, openings):
     """Use the original oriented occurrences, including the two readings of a shared edge."""
     mesh, top = obj.data, base.topology_snapshot
     coords = [v.co.copy() for v in mesh.vertices]
@@ -130,7 +130,7 @@ def _geometry(obj, base, graph, traits, names, roles):
             counts.update(_PATCH_STYLES[tag] for tag in tags)
             fill = next(style for tag, style in _PATCH_STYLES.items() if tag in tags)
             faces.update((int(f[1:]), fill) for f in patch.source_face_ids)
-    holes = [o for o in graph.openings if o.status == "THROUGH_OPENING"]
+    holes = [o for o in openings if o.status == "THROUGH_OPENING"]
     reveals = {int(f[1:]) for o in holes for p in o.reveals for f in p.source_face_ids}
     inside = {}
     for tri in mesh.loop_triangles:
@@ -315,7 +315,8 @@ def _inspect(context):
     names = api.chain_labels(base.topology_snapshot)
     traits = api.patch_traits(base, graph)
     obj = context.active_object
-    points, counts, labels = _geometry(obj, base, graph, traits, names, api.patch_chain_roles(base.relation_snapshot))
+    points, counts, labels = _geometry(
+        obj, base, graph, traits, names, api.patch_chain_roles(base.relation_snapshot), api.openings(base, graph))
     view = None
     try:
         view = api.lattice(base, graph)

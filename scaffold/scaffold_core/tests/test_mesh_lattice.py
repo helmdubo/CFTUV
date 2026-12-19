@@ -28,7 +28,7 @@ from scaffold_core.layer_3_relations.roundoff import ANGLE_TOLERANCE
 from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind as Kind
 from scaffold_core.layer_3_relations.line_lattice import NodeDefect, boundary_normals
 from scaffold_core.layer_3_relations.model import DihedralKind, RunCornerKind
-from scaffold_core.pipeline.inspection import LatticeView
+from scaffold_core.pipeline.display.inspection import LatticeView
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features
 from scaffold_core.tests.fixtures.capped_cylinder import make_capped_cylinder_source
 from scaffold_core.tests.fixtures.chain_shape_surfaces import make_folded_strip_with_cap_source

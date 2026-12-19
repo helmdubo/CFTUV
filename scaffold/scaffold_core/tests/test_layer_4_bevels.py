@@ -32,7 +32,6 @@ from scaffold_core.layer_4_features.model import (
     FeatureOptions,
     FeatureSuppressionReason,
 )
-from scaffold_core.pipeline.inspection import inspect_pipeline_context
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features
 from scaffold_core.ids import SourceEdgeId, SourceFaceId, SourceVertexId
 from scaffold_core.layer_0_source.snapshot import MeshEdgeRef, MeshFaceRef, MeshVertexRef
@@ -653,19 +652,16 @@ def test_layer_4_reads_no_raw_position_anywhere() -> None:
     assert re.search(POSITION_READS[0], layer_2) and re.search(POSITION_READS[2], layer_2)
 
 
-def test_inspection_counts_bevels_by_kind_source_and_status() -> None:
+def test_marked_strips_without_a_ladder_keep_their_kind_and_corner() -> None:
     context, _truth = _case("h_rect_s2_tri")
-    report = inspect_pipeline_context(context)["features"]["bevels"]
-    assert report == {
-        "record_count": 4,
-        "by_kind": {"BEVEL_STRIP": {"SOURCE_MARK ACCEPTED": 4}},
-        "unresolved_strip_readings": 4,
-        "strip_corner_kinds": {"CONVEX": 4},
-    }
     quad, _ = _case("b_rect_s2")
-    assert report["strip_corner_kinds"] == inspect_pipeline_context(quad)["features"]["bevels"]["strip_corner_kinds"]
-    suppressed = inspect_pipeline_context(_run(make_corner_bevel_source(seams=False)))["features"]["bevels"]
-    assert suppressed["by_kind"] == {"BEVEL_STRIP": {"SOURCE_MARK bevel faces not isolated by seams": 1}}
+    strips = context.feature_snapshot.bevels
+    assert [(b.kind, b.source, b.status, b.reading_index) for b in strips] == [
+        (FeatureKind.BEVEL_STRIP, BevelEvidenceSource.SOURCE_MARK, FeatureInstanceStatus.ACCEPTED, None)] * 4
+    assert {b.corner_kind.value for b in strips} == {
+        b.corner_kind.value for b in quad.feature_snapshot.bevels if b.kind is FeatureKind.BEVEL_STRIP} == {"CONVEX"}
+    open_strip, = _run(make_corner_bevel_source(seams=False)).feature_snapshot.bevels
+    assert open_strip.suppression_reason.value == "bevel faces not isolated by seams"
 
 
 # --------------------------------------------------------------------------- contacts and rails

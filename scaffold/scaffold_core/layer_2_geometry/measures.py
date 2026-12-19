@@ -222,13 +222,6 @@ def max_station_error(segments, indices, positions=None) -> float:
     return error
 
 
-def polyline_plane(points) -> tuple[Vector3 | None, float]:
-    normal = polyline_plane_normal(points) if len(points) >= 3 else None
-    if len(points) > 1 and length(subtract(points[-1], points[0])) <= EPSILON:
-        points = points[:-1]  # Count a repeated endpoint once in the centroid.
-    return normal, max_plane_distance(points, normal)
-
-
 def polyline_plane_normal(points: tuple[Vector3, ...]) -> Vector3 | None:
     """Unit normal of the plane a polyline lies in, or None when it is collinear.
 

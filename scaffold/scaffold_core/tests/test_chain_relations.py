@@ -12,8 +12,10 @@ from dataclasses import FrozenInstanceError, asdict, replace
 import pytest
 
 from scaffold_core.pipeline.bevel_binding import bind_bevels
-from scaffold_core.pipeline.chain_relations import enclosures, chain_relations, patch_chain_roles
-from scaffold_core.pipeline.inspection import inspect_chain_structure
+from scaffold_core.pipeline.display.chain_relations import chain_relations, patch_chain_roles
+from scaffold_core.pipeline.display.openings import enclosures, through_openings
+from scaffold_core.pipeline.chain_structure import inspect_chain_structure
+from scaffold_core.pipeline.display.spines import surface_spines
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests import test_belt_openings
 from scaffold_core.tests.fixtures.non_manifold import make_three_quad_non_manifold_source
@@ -40,7 +42,7 @@ def test_noisy_rings_keep_their_paths_and_oriented_ribs_after_oblique_rotation(r
         graph = inspect_chain_structure(context)
         rows = chain_relations(context, graph)
         roles = patch_chain_roles(context.relation_snapshot).pieces
-        paths = [s for s in graph.spines if len(s.uses) > 1]
+        paths = [s for s in surface_spines(context, graph) if len(s.uses) > 1]
         assert len(paths) == 4 and sum(loop.rectangular for loop in graph.loops) == 4
         for s in paths:
             assert s.status == "CLOSED" and len(s.uses) == 4
@@ -61,7 +63,7 @@ def test_crossing_panel_rows_are_spines_both_ways_and_a_border_has_its_roles_by_
     graph, spans = inspect_chain_structure(context), context.relation_snapshot.patch_chain_spans
     # The exterior now continues across both ends of the window panel.
     # The two terminals of either C-shaped border are distinct witnesses.
-    paths = [s for s in graph.spines if s.member_spans]
+    paths = [s for s in surface_spines(context, graph) if s.member_spans]
     assert len(paths) == 2
     roles = patch_chain_roles(context.relation_snapshot).pieces
     for path in paths:
@@ -78,7 +80,7 @@ def test_all_occurrences_keep_loop_order_spines_local_ribs_and_unassigned_reason
     rows = chain_relations(context, structure)
     assert rows.keys() == context.topology_snapshot.patch_chains.keys()
     assert json.loads(json.dumps({k: asdict(r) for k, r in rows.items()}, allow_nan=False)).keys() == rows.keys()
-    members = {u.id for spine in structure.spines for u in spine.uses}
+    members = {u.id for spine in surface_spines(context, structure) for u in spine.uses}
     assert [r.reason for uid, r in rows.items() if uid not in members] == ["NOT_ONE_SURFACE_LINE"] * 2
     for uid, row in rows.items():
         assert rows[row.previous].next == rows[row.next].previous == uid
@@ -87,7 +89,7 @@ def test_all_occurrences_keep_loop_order_spines_local_ribs_and_unassigned_reason
             assert rows[row.twin].twin == uid and row.twin_status == "TWIN"
         else:
             assert row.twin_status == "BOUNDARY"
-    for spine in structure.spines:
+    for spine in surface_spines(context, structure):
         assert {r.id for r in spine.ribs} == {r for u in spine.uses for r in rows[u.id].ribs}
         for a, b in zip(spine.uses, spine.uses[1:]):
             assert rows[a.id].continues == (b.id,) and rows[b.id].previous != a.id
@@ -160,7 +162,7 @@ def test_a_line_two_others_continue_stays_visible_without_continuation(width, am
     assert [link.before.id for link in links] == [side] * ambiguous
     assert {link.after.id for link in links if not link.local} == set(rows[side].ambiguous)
     assert len(rows[side].continues) == (0 if ambiguous else 1)
-    path, = [s for s in graph.spines if side in {u.id for u in s.uses}]
+    path, = [s for s in surface_spines(context, graph) if side in {u.id for u in s.uses}]
     assert len(path.uses) == (1 if ambiguous else 2)
 
 
@@ -187,7 +189,7 @@ def test_confirmed_enclosure_links_the_actual_outer_loop_and_opposite_reveal_sid
     if offset:
         assert not any(r.opening_loops or r.outer_loops or r.through_opening for r in rows.values())
         return
-    opening, = (o for o in graph.openings if o.status == "THROUGH_OPENING")
+    opening, = (o for o in through_openings(context, graph) if o.status == "THROUGH_OPENING")
     top = context.topology_snapshot
     for a, b in opening.sides:
         for x, y in ((a, b), (b, a)):

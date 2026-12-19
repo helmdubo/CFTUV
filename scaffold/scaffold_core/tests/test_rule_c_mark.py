@@ -39,7 +39,7 @@ from scaffold_core.tests.test_window_transitions import _wall
 
 CORE = Path(__file__).resolve().parents[1]
 OWNER = "layer_3_relations/roundoff.py"
-REPORTS = {"pipeline/inspection.py", "pipeline/uv_graph.py"}  # they show the mark, they decide nothing
+REPORTS = {"pipeline/display/inspection.py", "pipeline/display/uv_graph.py"}  # they show the mark, they decide nothing
 # A file that declares a mark and fills it may read only these mark fields of its own records. The lattice
 # (LAT-3) copies the mark of a corner it relates into its relation and marks a ring by the relations that close it;
 # a spine link shows the marks of its lattice relation and of its closure.
@@ -307,7 +307,7 @@ KNOWN_ERROR_DECISIONS = {
     ("pipeline/height_layout.py", "_band_placement"): (1, "LAT-6", "roundoff_match picks a band direction"),
     ("pipeline/height_layout.py", "_reverse_tied_supports"): (1, "LAT-6", "roundoff_match ties supports"),
     ("pipeline/height_layout.py", "measure"): (1, "RESIDUAL", "a height residual, a diagnostic"),
-    ("pipeline/patch_traits.py", "_profile"): (1, "LAT-6", "a fit error decides a profile trait"),
+    ("pipeline/display/patch_traits.py", "_profile"): (1, "LAT-6", "a fit error decides a profile trait"),
     ("pipeline/profile_rails.py", "_matches"): (1, "LAT-6", "errors separate rail points"),
     ("user_filters/build.py", "_structural_axis"): (2, "LAT-6", "an uncertainty ties the filter axis"),
 }

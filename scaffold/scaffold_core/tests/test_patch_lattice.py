@@ -19,7 +19,8 @@ import pytest
 
 from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind
 from scaffold_core.layer_3_relations.model import RunCornerKind
-from scaffold_core.pipeline.inspection import (
+from scaffold_core.pipeline.display.spines import surface_spines
+from scaffold_core.pipeline.display.inspection import (
     UncertainView, inspect_lattice, inspect_nodes, inspect_uncertain,
 )
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
@@ -283,7 +284,7 @@ def test_a_spine_run_on_a_patch_without_supports_has_no_group():
     prepared, view = _view(_spine_pair(top=1.6))
     runs = {e.id: e for e in prepared.context.relation_snapshot.patch_chain_directional_evidence}
     spine = {(runs[run].patch_id, runs[run].start_source_vertex_id, runs[run].end_source_vertex_id):
-             view.mesh.group_by_run.get(run) for path in prepared.structure.spines if len(path.uses) > 1
+             view.mesh.group_by_run.get(run) for path in surface_spines(prepared.context, prepared.structure) if len(path.uses) > 1
              for _, span in path.portions() if span for run in span.directional_evidence_ids}
     assert spine == {("patch:seed:A", "a", "b"): 0, ("patch:seed:B", "b", "e"): None}
     lattices = {lattice.patch_id: lattice for lattice in view.mesh.patches}
