@@ -271,3 +271,28 @@ def test_no_world_vertical_outside_the_user_filters() -> None:
                 if forbidden in lowered:
                     violations.append(f"{path.relative_to(PACKAGE_ROOT)}: {forbidden!r} in {word[:60]!r}")
     assert not violations
+
+
+def _display_mentions(path: Path) -> list[str]:
+    """Every way a module names the display: an import, absolute, relative or of the package itself, or a module
+    path in a string."""
+    package = ("scaffold_core", *_module_parts_from_file(path)[:-1])
+    found = []
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Import):
+            found += [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            base = ".".join(package[:len(package) - node.level + 1]) if node.level else ""
+            module = ".".join(part for part in (base, node.module) if part)
+            found += [f"{module}.{alias.name}" for alias in node.names]
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and " " not in node.value:
+            found.append(node.value)
+    return [name for name in found if f"{name}.".startswith("scaffold_core.pipeline.display.")]
+
+
+def test_only_the_display_imports_the_display() -> None:
+    display = PACKAGE_ROOT / "pipeline" / "display"
+    inside = list(display.glob("*.py"))
+    assert any(_display_mentions(path) for path in inside)
+    assert not {path.relative_to(PACKAGE_ROOT).as_posix(): names for path in _source_files()
+                if path not in inside and (names := _display_mentions(path))}

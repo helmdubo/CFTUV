@@ -46,7 +46,7 @@ outside explicit phase work.
 - **DD-03 - Topology and geometry are separate.** Layer 1 stores incidence/orientation; Layer 2 stores measured geometry.
 - **DD-04 - H/V is not a primary stored role.** H/V-like labels are derived runtime/debug labels.
 - **DD-05 - WALL/FLOOR/SLOPE is not a primary patch type.** World-facing semantics are deferred semantic overlays, not Layer 1 facts. The HORIZONTAL / VERTICAL class of the user-filter stage (DD-55) is a user filter's verdict inside that stage, not a patch type.
-- **DD-06 - Relations are derived caches with provenance.** Relations store confidence, evidence, source and snapshot context.
+- **DD-06 - Relations are derived caches with provenance.** A relation names the runs, pieces and corners it was derived from; it carries no confidence and no free-form evidence (CUT-6).
 - **DD-07 - A direction belongs to a PatchChain, not to a Chain.** The two uses of one Chain may lie on different lines, in different direction groups of their patches (DD-56).
 - **DD-08 - Removed (CUT-4).** The main direction of a patch is the direction of its strongest line (DD-56).
 - **DD-09 - Continuation is a Layer 3 relation.** Old ContinuationEdge becomes ChainContinuationRelation.
@@ -181,8 +181,8 @@ ChainDirectionalRun:
 
 PatchChainDirectionalEvidence:
   Patch-local directional evidence derived from final PatchChain.
-  It may include source edges, segment indices, direction, length, confidence
-  and provenance.
+  It may include source edges, segment indices, direction, length
+  and the run it comes from.
 ```
 
 These are evidence/views over final PatchChain. They are not competing

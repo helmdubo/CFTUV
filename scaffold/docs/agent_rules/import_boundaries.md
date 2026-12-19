@@ -51,6 +51,20 @@ from scaffold_core.pipeline.context import PipelineContext
 
 Layer builder functions may type-reference `PipelineContext` when needed, but must not control pass order.
 
+## Display rule
+
+`pipeline/display/` holds what the Structure Overlay and Inspect UV Graph show
+(CUT-6). It reads the layers and the plan; nothing in the core imports it:
+
+```text
+pipeline/display/ imports any layer, user_filters and pipeline
+no module outside pipeline/display/ imports pipeline.display
+no decision (cut, quilt, pin, UV) depends on it: the U and S buttons do not load it
+```
+
+A fact both need is measured in the core, where the decision reads it. A fact
+only the display needs is computed in `pipeline/display/`.
+
 ## Phase directory boundaries
 
 During G5a, Layer 5 runtime exists and may consume Layers 0-4 read-only
@@ -80,4 +94,6 @@ scaffold_core/layer_5_runtime/uv_transfer.py
 It also checks that the user-filter stage imports no Layer 5, that Layers
 0-4 import nothing from it, and that no module of `core`, `constants` or a
 layer package names the world vertical or the patch classes (the words
-world_up, vertical, horizontal, patch_class and their spellings).
+world_up, vertical, horizontal, patch_class and their spellings), and that
+only `pipeline/display/` names `pipeline.display`. In the add-on
+`tests/test_scaffold_display_boundary.py` checks that the buttons load none of it.
