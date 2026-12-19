@@ -530,26 +530,18 @@ def _measure_supports(runs, roles, line_of, direction_of, normal, diagnostics, d
     axis_a = normalize(direction_of[reference.id])
     axis_b = normalize(cross(normal, axis_a))
     signs = {}
-    for line, group in sorted(members.items()):
-        accepted = {}
-        jogs = []
+    for group in members.values():
+        accepted, jogs = {}, []
         for e in group:
             direction = normalize(direction_of[e.id])
             along, across = (axis_a, axis_b) if roles[e.id] == "AXIS_A" else (axis_b, axis_a)
-            value = dot(direction, along)
-            if drift is not None and e.length * abs(dot(direction, across)) > drift:
-                jogs.append(e.id)
-            elif not is_parallel(direction, along):
-                if len(group) > 1:
-                    diagnostics.append(f"island line not straight in the unfolded frame: {line} -> OBLIQUE")
-                break
+            if is_parallel(direction, along) and (drift is None or e.length * abs(dot(direction, across)) <= drift):
+                accepted[e.id] = 1. if dot(direction, along) > 0. else -1.
             else:
-                accepted[e.id] = 1. if value > 0. else -1.
-        else:
-            if accepted:
-                signs.update(accepted)
-                for key in jogs:
-                    diagnostics.append(f"island line jogs in the unfolded frame: {key} -> OBLIQUE")
+                jogs.append(e.id)
+        if accepted:  # a run off the axis leaves it alone, however far it runs off; its line stays
+            signs.update(accepted)
+            diagnostics.extend(f"island line jogs in the unfolded frame: {key} -> OBLIQUE" for key in jogs)
     return signs, (axis_a, axis_b)
 
 

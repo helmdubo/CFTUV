@@ -587,7 +587,6 @@ def build_uses(context, solve, reference):
 _OBLIQUE_DIAGNOSTICS = (
     ("axis bipartition conflict", "OBLIQUE_CONFLICT"),
     ("island line not reached by right corners", "OBLIQUE_UNLINKED"),
-    ("island line not straight", "OBLIQUE_LINE_BENT"),
     ("island line jogs", "OBLIQUE_JOG"),
     ("patch outside the rigid island frame", "OBLIQUE_OUTSIDE_FRAME"),
 )
