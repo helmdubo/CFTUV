@@ -53,7 +53,7 @@ from typing import Any, Mapping
 from scaffold_core.layer_2_geometry.measures import (
     RESIDUAL_TOLERANCE_PER_SPAN, cross, dot, max_station_error, normalize, subtract,
 )
-from scaffold_core.layer_3_relations.line_lattice import boundary_normals, chord_errors, surface_support, walks
+from scaffold_core.layer_3_relations.line_lattice import boundary_normals, walks
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind
 from scaffold_core.layer_3_relations.roundoff import is_parallel
 from scaffold_core.layer_3_relations.run_corners import turns
@@ -257,18 +257,19 @@ def _island_skeleton(island, assembly, relations, geometry, lookups, forms=(), *
         line_of, signs, length_by_line = frame_free.join_stitched_lines(
             runs, line_of, signs, island.stitched_chain_ids, diagnostics
         )
-        length_by_line, fill_runs = surface_support(runs, line_of, length_by_line, island.stitched_chain_ids)
+        length_by_line, fill_runs = frame_free.surface_support(
+            runs, line_of, length_by_line, island.stitched_chain_ids)
         available = tuple(e for e in runs if e.id not in fill_runs)
         # The directions in space of a patch with a form say nothing of the sheet.
         flat = {p: n for p, n in boundary_normals(runs, geometry).items() if p not in formed}
         tolerance = RESIDUAL_TOLERANCE_PER_SPAN * max((e.length for e in available), default=0.)
-        errors = chord_errors(available, geometry)
+        errors = frame_free.chord_errors(available, geometry)
         chords = {e.id for e in available if e.id in errors
                   and errors[e.id] <= max(tolerance, RESIDUAL_TOLERANCE)}
-        axis_by_line = frame_free.bipartition_families(
-            available, line_of, corners, diagnostics, bridged, length_by_line,
+        axis_by_line = frame_free.island_groups(
+            available, line_of, length_by_line, corners, bridged, diagnostics,
             chords=chords, drift=tolerance, direction_by_run=direction_by_run, flat=flat,
-            patch_facts=geometry.patch_facts, peers=[[line_of[run] for run in pair] for pair in opposed],
+            patch_facts=geometry.patch_facts, opposed=opposed,
         )
         roles = {
             e.id: "OBLIQUE" if e.id in fill_runs else axis_by_line.get(line_of.get(e.id), "OBLIQUE")

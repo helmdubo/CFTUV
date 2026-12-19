@@ -1023,7 +1023,7 @@ def _corner(first: str, second: str, kind=RunCornerKind.RIGHT):
 
 
 def test_oblique_line_from_a_bipartition_conflict_passes_no_axis_on() -> None:
-    from scaffold_core.layer_5_runtime.frame_free import bipartition_families
+    from scaffold_core.layer_5_runtime.frame_free import island_groups, line_lengths
 
     lengths = {"x": 5.0, "y": 2.0, "z": 2.0, "w": 1.0, "v": 1.0}
     runs = tuple(SimpleNamespace(id=f"run_{line}", length=length) for line, length in lengths.items())
@@ -1039,25 +1039,25 @@ def test_oblique_line_from_a_bipartition_conflict_passes_no_axis_on() -> None:
     )
     diagnostics: list[str] = []
 
-    axis = bipartition_families(runs, line_of, corners, diagnostics)
+    axis = island_groups(runs, line_of, line_lengths(runs, line_of), corners, (), diagnostics)
 
     assert axis == {"x": "AXIS_A", "y": "OBLIQUE", "z": "OBLIQUE"}
     assert diagnostics == [f"axis bipartition conflict: {line} -> OBLIQUE" for line in ("y", "z")]
     for weak, strong, leaf in (("y", "z", "w"), ("z", "y", "v")):
         diagnostics.clear()
-        axis = bipartition_families(runs, line_of, corners, diagnostics, length_by_line={**lengths, strong: 3.})
+        axis = island_groups(runs, line_of, {**lengths, strong: 3.}, corners, (), diagnostics)
         assert axis == {"x": "AXIS_A", weak: "OBLIQUE", strong: "AXIS_B", leaf: "AXIS_A"}
         assert diagnostics == [f"axis bipartition conflict: {weak} -> OBLIQUE"]
 
 
 def test_bipartition_links_only_runs_of_this_island() -> None:
-    from scaffold_core.layer_5_runtime.frame_free import bipartition_families
+    from scaffold_core.layer_5_runtime.frame_free import island_groups, line_lengths
 
     runs = (SimpleNamespace(id="run_x", length=2.0), SimpleNamespace(id="run_y", length=1.0))
     # line_of may name an outside run's line, but its corner is not this island's.
     line_of = {"run_x": "x", "run_y": "y", "outside": "y"}
 
-    axis = bipartition_families(runs, line_of, (_corner("run_x", "outside"),), [])
+    axis = island_groups(runs, line_of, line_lengths(runs, line_of), (_corner("run_x", "outside"),), (), [])
 
     assert axis == {"x": "AXIS_A"}
 
@@ -1473,9 +1473,9 @@ def test_a_line_the_cut_view_carries_across_a_seam_counts_the_seam_once(monkeypa
     from scaffold_core.layer_5_runtime import frame_free
 
     measured = []
-    bipartition = frame_free.bipartition_families
-    monkeypatch.setattr(frame_free, "bipartition_families", lambda runs, line_of, corners, notes, bridged, lengths, **rest: (
-        measured.append((runs, line_of, lengths)) or bipartition(runs, line_of, corners, notes, bridged, lengths, **rest)))
+    real = frame_free.island_groups
+    monkeypatch.setattr(frame_free, "island_groups", lambda runs, line_of, lengths, *rest, **measures: (
+        measured.append((runs, line_of, lengths)) or real(runs, line_of, lengths, *rest, **measures)))
     solve = run_skeleton_solve(run_pass_1_relations(run_pass_0(make_annulus_with_tab_source())))
     assert [island.stitched_chain_ids for island in solve.assembly.islands] == [("chain:e_o0_o1",)]
     (runs, line_of, lengths), = measured

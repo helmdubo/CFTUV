@@ -31,10 +31,11 @@ import pytest
 
 from scaffold_core.layer_3_relations import line_lattice
 from scaffold_core.layer_3_relations.chain_refinement import side_status_index
-from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind, chord_errors, partition_lines
+from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind
 from scaffold_core.layer_3_relations.loop_sides import loop_sides
 from scaffold_core.layer_3_relations.model import RunCornerKind
 from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE, structural_match
+from scaffold_core.layer_5_runtime.frame_free import chord_errors, island_groups
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.display.inspection import inspect_lattice
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
@@ -210,8 +211,8 @@ def _leaning_quad(degrees, width=3., height=2.):
 
 
 def test_the_chord_veto_never_drops_a_right_corner_line_silently():
-    # K6, closed by LAT-4: the chord veto moved into Layer 5 (frame_free.veto_right_corners), which names each
-    # corner it leaves out (RIGHT_CORNER_VETOED, test_support_axes); partition_lines ties every corner it gets.
+    # K6, closed by LAT-4: the chord veto is of Layer 5 (frame_free.island_groups), which names each corner it
+    # leaves out (RIGHT_CORNER_VETOED, test_support_axes) and ties every other.
     context = relations(_leaning_quad(.5))
     relations_ = context.relation_snapshot
     corners = relations_.run_corner_relations
@@ -220,15 +221,21 @@ def test_the_chord_veto_never_drops_a_right_corner_line_silently():
     patch, = {e.patch_id for e in relations_.patch_chain_directional_evidence}
     lattice = patch_lattice(context, patch)
     premise(set(lattice.values()) == {0, 1}, "the patch lattice, which reads no chord, groups every line")
-    # partition_lines over the same lines as the Layer 5 island calls it: chords within its drift veto a corner.
+    # island_groups over the same lines as the Layer 5 island calls it: chords within its drift veto a corner.
     runs = tuple(e for e in relations_.patch_chain_directional_evidence if e.patch_id == patch)
     line_of = {run: line for line in lattice for run in line}
     lengths = {line: fsum(e.length for e in runs if e.id in line) for line in lattice}
     drift = STRUCTURAL_TOLERANCE * max(e.length for e in runs)  # the solver uses 1e-3 per span
     chords = {run for run, error in chord_errors(runs, context.geometry_facts).items() if error <= drift}
-    groups = partition_lines(runs, line_of, lengths, corners, chords=chords, drift=drift)
-    cornered = {run for c in corners for run in (c.first_directional_evidence_id, c.second_directional_evidence_id)}
-    assert sorted(run for line in lattice if line not in groups for run in line if run in cornered) == []
+    ends = [(c.first_directional_evidence_id, c.second_directional_evidence_id) for c in corners]
+    for measured in ((), chords):  # nothing disproves a corner; the chords disprove two
+        notes = []
+        groups = island_groups(runs, line_of, lengths, corners, (), notes, chords=measured, drift=drift,
+                               direction_by_run=relations_.line_lattice.direction_by_run, flat={patch})
+        kept = [pair for pair in ends if not any(f"{' / '.join(pair)}:" in note for note in notes)]
+        assert len(ends) - len(kept) == len(notes) == (2 if measured else 0)
+        # Both lines of every corner that is not named have an axis, and not the same one.
+        assert all({groups.get(line_of[a]), groups.get(line_of[b])} == {"AXIS_A", "AXIS_B"} for a, b in kept)
     # And the island (Layer 5): the veto names each right corner its chords leave out, in its skeleton (INFO).
     from scaffold_core.layer_5_runtime.frame_free import RIGHT_CORNER_VETOED
     _, _, result = solve(_leaning_quad(.5))
@@ -242,7 +249,7 @@ SOURCE_ORDER = (5, 6, 7, 8, 1, 2, 3, 4)  # the first rectangle in source order h
 
 
 def _two_rectangles(eps, first=(2., 1.)):
-    """partition_lines over two disconnected right-corner rectangles in SOURCE_ORDER; L1 longer by a relative eps.
+    """island_groups over two disconnected right-corner rectangles in SOURCE_ORDER; L1 longer by a relative eps.
     The rectangle L1-L4 is 2 x 1 m, L5-L8 has the sides first."""
     lengths = {f"L{i}": (first if i > 4 else (2., 1.))[(i + 1) % 2] for i in SOURCE_ORDER}
     lengths["L1"] *= 1 + eps
@@ -250,11 +257,12 @@ def _two_rectangles(eps, first=(2., 1.)):
     corners = [SimpleNamespace(kind=RunCornerKind.RIGHT, first_directional_evidence_id=f"r{base + k + 1}",
                                second_directional_evidence_id=f"r{base + (k + 1) % 4 + 1}", interior_angle_sum=pi / 2)
                for base in (4, 0) for k in range(4)]
-    return partition_lines(runs, {f"r{i}": f"L{i}" for i in SOURCE_ORDER}, lengths, corners)
+    roles = island_groups(runs, {f"r{i}": f"L{i}" for i in SOURCE_ORDER}, lengths, corners, (), [])
+    return {line: ("AXIS_A", "AXIS_B").index(role) for line, role in roles.items()}
 
 
 def test_supports_equal_within_tolerance_keep_the_support_of_source_order():
-    # Closed by CUT-8a (K5): the solver's path, partition_lines without a rank, ties its seed by tau.
+    # Closed by CUT-8a (K5): the solver ties its seed by tau.
     cases = {eps: _two_rectangles(eps) for eps in (0., 1.e-9, 6.e-8, 1.e-6)}
     premise(STRUCTURAL_TOLERANCE > 2 * 1.e-6, "every eps is within tau")
     premise(all(len(groups) == 4 for groups in cases.values()), "one rectangle is reached")
