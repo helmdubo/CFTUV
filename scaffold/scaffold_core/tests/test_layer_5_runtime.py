@@ -13,7 +13,7 @@ import json
 import sys
 from collections import Counter
 from dataclasses import replace
-from math import atan2, cos, dist, pi, sin, sumprod
+from math import atan2, cos, dist, pi, sin
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -913,7 +913,7 @@ def test_framed_island_reports_an_island_line_against_its_frame() -> None:
     reached = {run for run, _ in lattice.following.values()}
     first, second = next(
         (a.id, b.id) for a in evidence for b in evidence
-        if a.patch_id == b.patch_id and sumprod(a.direction, b.direction) < -.999
+        if a.patch_id == b.patch_id and sum(x * y for x, y in zip(a.direction, b.direction)) < -.999
         and a.id not in lattice.following and b.id not in reached
     )
     folded = replace(lattice, following={**lattice.following, first: (second, None)})
