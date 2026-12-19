@@ -18,7 +18,6 @@ from scaffold_core.layer_3_relations.model import DihedralKind
 from scaffold_core.layer_3_relations.roundoff import structural_match
 from scaffold_core.pipeline.inspection import inspect_chain_structure
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
-from scaffold_core.layer_3_relations.surface_paths import paired_sections
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.test_lattice_invariance import clear_of_tau, envelope_ratio
 from scaffold_core.user_filters.model import FilterOptions, PatchClass
@@ -89,7 +88,7 @@ def test_midpoint_subdivision_preserves_intrinsic_sides_and_physical_hinges(offs
     solved = run_pass_3_filters(run_pass_2_features(ctx), FilterOptions((0., 0., 1.)))
     assert Counter(d.outcome.value for d in build_islands(solved).decisions) == {"TREE": 7, "CLOSURE": 3}
     graph = inspect_chain_structure(_panels(.15, box=True, offset=offset, midpoint=0.))
-    assert [(a.status, len(rows)) for a, b, rows in paired_sections(graph)] == [("CLOSED", 8)]
+    assert [(b.closed, len(b.rows)) for b in graph.belts] == [(True, 8)]
 
 
 @pytest.mark.parametrize("offset,midpoint", [((30, 12, 4), .002), ((3000, 1200, 400), 0.)])
@@ -112,7 +111,7 @@ def test_placed_panels_retain_their_measured_angles_and_one_closed_belt_around_t
     assert sum(bool(r.parallel) for r in chain_relations(context, graph).values()) == 16
     box = inspect_chain_structure(_panels(scale, box=True, tilt=tilt))
     # The eight panels around the box are one closed row: the lattice carries all eight joints.
-    assert [(a.status, len(rows)) for a, b, rows in paired_sections(box)] == [("CLOSED", 8)]
+    assert [(b.closed, len(b.rows)) for b in box.belts] == [(True, 8)]
 
 
 def _links(graph):

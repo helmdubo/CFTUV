@@ -14,9 +14,8 @@ from math import ulp
 from scaffold_core.ids import PatchChainId
 from scaffold_core.layer_1_topology.model import BoundaryLoopKind
 from scaffold_core.layer_2_geometry.measures import cross, dot, normalize
-from scaffold_core.pipeline.bevel_belts import _projected_winding
 from scaffold_core.pipeline.chain_relations import contour_points
-from scaffold_core.layer_3_relations.surface_paths import paired_sections
+from scaffold_core.pipeline.loop_outline import projected_winding
 from scaffold_core.user_filters.model import PatchClass
 
 
@@ -40,7 +39,7 @@ def _facade_rows(context, patch, relations, up):
         link = relations[loop.patch_chain_ids[0]]
         if link.opening_loops:
             continue
-        sign = _projected_winding(context, loop)
+        sign = projected_winding(context, loop)
         if sign == "UNRESOLVED":
             continue
         slits = {uid for uid in loop.patch_chain_ids if relations[uid].enclosure_slit}
@@ -88,39 +87,24 @@ def compound_structures(context, graph, relations, traits):
     vertical = {c.patch_id for c in filters.patch_classes
                 if c.patch_class is PatchClass.VERTICAL} if filters else set()
     bands = {}
-    for first, second, rows in paired_sections(graph):
+    bevels = {r.use.patch_id for t in graph.bevel_transitions for r in t.rail_a}
+    for rows, closed in graph.belts:
         uses = tuple(u.id for r in rows for u in (r.first, r.end, r.second, r.start))
         wall = all(r.first.patch_id in vertical for r in rows)
-        closed = first.status == "CLOSED"
         kind = ("WALL_BELT" if closed else "WALL_RUN") if wall else ("CLOSED_BAND" if closed else "PANEL_RUN")
         yield Compound(kind, uses)
+        ends = [u for r in rows if r.first.patch_id in bevels for u in (r.first, r.second)]
+        if len(ends) > 2:
+            hinges = tuple(relations[u.id].twin for r in rows for u in (r.start, r.end))
+            contacts = tuple(c for u in ends for c in relations[u.id].bevel_contacts)
+            yield Compound("BEVEL_TRANSITION", tuple(dict.fromkeys(filter(None, uses + hinges + contacts))))
         if wall and closed:
-            for rail in (first, second):
-                stations = frozenset(u.id for u in rail.uses)
+            for rim in zip(*((r.first, r.second) for r in rows)):
+                stations = frozenset(u.id for u in rim)
                 other = frozenset(relations[u].twin for u in stations)
                 if other in bands and bands[other] != uses:
                     yield Compound("STACKED_BELTS", bands[other] + uses)
                 bands[stations] = uses
-
-    for pair in graph.belts:
-        if pair.status not in ("PAIRED", "OPEN_PAIR") or not pair.supports:
-            continue
-        steps = tuple(step for belt in pair.belts for step in belt.steps)
-        if any(step.outgoing.rail.id not in relations[step.incoming.rail.id].across_bevel for step in steps):
-            continue
-        if any(relations[p.rail.id].twin is None for step in steps for p in (step.incoming, step.outgoing)):
-            continue
-        members = {}
-        for step in steps:
-            for port in (step.incoming, step.outgoing):
-                members[port.use.id] = members[port.rail.id] = members[relations[port.rail.id].twin] = None
-            end = step.profile.end_use
-            if end is not None:
-                members[end.id] = None
-                for contact in relations[end.id].bevel_contacts:
-                    members[contact] = None
-        if members:
-            yield Compound("BEVEL_TRANSITION", tuple(members))
 
     if filters and filters.patch_classes:
         for patch in context.topology_snapshot.patches.values():

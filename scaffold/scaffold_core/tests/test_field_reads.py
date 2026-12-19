@@ -38,11 +38,6 @@ DISPLAY = ("scaffold_core.pipeline.inspection", "scaffold_core.pipeline.uv_graph
 GENERATED = {"__eq__", "__hash__", "__repr__", "__init__", "__post_init__"}
 
 UNREAD = {
-    # The lever of a closure decides nothing. belt_proposal reads the sections, but only on the Tier 3 mesh "rounded".
-    "CUT-5": {
-        "LatticeClosure": "lever",
-        "SpineSection": "end first second start",
-    },
     # Read by the display alone, or kept for a dump.
     "CUT-6": {
         "ChainDirectionalRun": "evidence is_closed",
@@ -50,7 +45,7 @@ UNREAD = {
         "ChainPlane": "deviation extent normal reason use_ids",
         "LocalFaceFanGeometryFacts": "area",
         "LoopCorner": "evidence id loop_id position_in_loop",
-        "LoopSides": "angle_errors angles length_errors lengths reason rectangular",
+        "LoopSides": "angle_errors angles length_errors lengths loop opposites reason rectangular",
         "PatchChainDirectionalEvidence": "directional_run_id evidence",
         "PatchChainGeometryFacts": "tilt_max tilt_min",
         "PatchChainShapeRelation": "confidence end_source_vertex_id evidence is_planar law_error_max "
@@ -58,8 +53,8 @@ UNREAD = {
         "PatchGeometryFacts": "centroid",
         "RunBridgedCornerRelation": "confidence evidence id patch_id",
         "RunCornerRelation": "evidence source_vertex_id",
-        "SurfaceLink": "plane relation",
-        "SurfaceSpine": "plane",
+        "SurfaceLink": "goes_on plane relation",
+        "SurfaceSpine": "member_spans plane rib_spans ribs status uses",
     },
     # The lattice names them (G0 DD-56); the core of CUT-7 keeps no field without a reader.
     "CUT-7": {
@@ -71,9 +66,9 @@ UNREAD = {
         "LatticeClosure": "angle residual",
         "LatticeOddCycle": "line_ids",
         "LatticeRelation": "angle dihedral_kind node_id",
-        "LatticeRing": "line_ids",
+        "LatticeRing": "line_ids relations",
         "LatticeSupport": "line_ids odd_cycle",
-        "MeshLattice": "defects group_by_line regions",
+        "MeshLattice": "defects group_by_line regions rings",
         "NodeDefect": "defect error node_id source_vertex_id",
         "PatchLattice": "relations",
         "SkeletonRegion": "odd_cycle seed_line_id supports",
@@ -85,6 +80,7 @@ UNREAD = {
                          "is_closed joined_strips other_neighbour_patch_ids rail_a_neighbour_patch_ids "
                          "rail_a_patch_chain_ids "
                          "rail_b_neighbour_patch_ids rail_b_patch_chain_ids suppression_reason touches_mesh_border",
+        "BevelBoundary": "profile_vertex_ids",
         "BevelJunctionContact": "strip_patch_id",
         "FeatureCandidate": "kind loop_id",
         "FeatureConstraint": "id instance_id ladder",
@@ -93,6 +89,7 @@ UNREAD = {
         "GeometryFactSnapshot": "edge_length_by_source_edge",
         "LadderProfileLine": "across rail_a rail_b u",
         "LadderVertex": "source_vertex_id vertex_id",
+        "PatchQuadLadderReading": "profile_edge_ids",
         "PatchQuadLadderRelation": "confidence evidence face_count",
         "StraightLadder": "end_a_patch_chain_ids end_b_patch_chain_ids length profile_lines rail_a_patch_chain_ids "
                           "rail_b_patch_chain_ids width",
@@ -123,8 +120,8 @@ UNREAD = {
         "VertexGeometryFacts": "vertex_id",
     },
 }
-UNREAD_COUNT = 139  # 195 of CUT-3; CUT-4 removed 58 with the families, the scaffold graph and the axes of a patch,
-# and took the last reader off two
+UNREAD_COUNT = 146  # 139 of CUT-4; CUT-5 removed 5 with the lever and the sections of a spine, and took the last reader off
+# 12: the plan walks the belts itself, so the spines are left to the display
 
 
 def _records():

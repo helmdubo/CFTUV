@@ -215,7 +215,7 @@ def _structure(structure, ids, labels, incidence, nodes, add):
         inputs = [(key, "Member") for key in members] + [(ids[u.id], "Rib") for u in spine.ribs]
         attrs = dict(status=spine.status, members=members, plane=plane.status, plane_normal=plane.normal,
                      plane_reason=plane.reason, deviation=plane.deviation, roundoff=plane.roundoff,
-                     deviations=[ids[u.id] for u in spine.deviations], straighten_candidate=spine.straighten_candidate)
+                     straighten_candidate=spine.straighten_candidate)
         if spine.member_spans or spine.rib_spans:
             attrs["intervals"] = [dict(use=ids[u.id], endpoints=z.endpoints, edges=z.terminal_edges, role=role)
                                   for role in ("Member", "Rib") for u, z in spine.portions(role == "Rib") if z]
@@ -224,37 +224,33 @@ def _structure(structure, ids, labels, incidence, nodes, add):
         for use, span in spine.portions():
             if span is None:
                 spines[use.id] = node
-    for x, y in structure.opposite_spines:
-        if len(x.uses) == 1:
-            continue
-        a, b = spines[x.uses[0].id], spines[y.uses[0].id]
-        _ref(a, b["id"], "Across")
-        _ref(b, a["id"], "Across")
     rail_sections = defaultdict(list)
-    for i, section in enumerate(structure.spine_sections, 1):
-        a, b = spines[section.first.id], spines[section.second.id]
-        inputs = [(ids[getattr(section, role).id], role.title()) for role in ("first", "second", "start", "end")]
-        node = add(f"section{i}", "Relation", f"Section {i}", f'{a["label"]} ↔ {b["label"]}', "OBSERVED",
+    for i, section in enumerate((row for belt in structure.belts for row in belt.rows), 1):
+        sides = [spines[u.id] for u in section[:2] if u.id in spines]
+        inputs = [(ids[use.id], role.title()) for role, use in section._asdict().items()]
+        label = " ↔ ".join(labels[u.id] for u in section[:2])
+        node = add(f"section{i}", "Relation", f"Section {i}", label, "OBSERVED",
                    dict(loop_id=section.first.loop_id), inputs)
-        for spine in (a, b):
+        for spine in sides:
             _ref(node, spine["id"], "Spine")
             _ref(spine, node["id"], "Section")
-        for rail in (section.start, section.end):
+        if len(sides) == 2 and sides[0] is not sides[1]:
+            _ref(sides[0], sides[1]["id"], "Across")
+            _ref(sides[1], sides[0]["id"], "Across")
+        for rail in section[2:]:
             rail_sections[rail.chain_id].append(node)
 
     confirmed = 0
     for i, opening in enumerate(structure.openings, 1):
         if opening.status == "NOT_INNER_CONTOUR":
             continue
-        pair = opening.pair
-        centers = [belt.center for belt in pair.belts if belt.center]
-        inputs = [(ids[u], "Center") for loop in centers for u in loop.patch_chain_ids]
-        inputs.extend((ids[step.profile.end_use.id], "Profile") for belt in pair.belts
-                      for step in belt.steps if step.profile.end_use is not None)
-        inputs.extend((ids[u], "Reveal") for s in pair.supports for u in s.loop.patch_chain_ids
-                      if opening.status == "THROUGH_OPENING")
-        attrs = dict(status=opening.status, pair_status=pair.status, centers=[loop.id for loop in centers],
-                     reveals=[p.id for p in opening.reveals], sides=[(ids[a.id], ids[b.id]) for a, b in opening.sides])
+        loops, reveals = structure.topology.loops, {p.id for p in opening.reveals}
+        inputs = [(ids[u], "Center") for loop in opening.centers for u in loops[loop].patch_chain_ids]
+        for row in opening.belt.rows if reveals else ():
+            role = "Reveal" if row.first.patch_id in reveals else "Profile"
+            inputs.extend((ids[u.id], role) for u in (row if role == "Reveal" else row[:2]))
+        attrs = dict(status=opening.status, centers=opening.centers, reveals=[p.id for p in opening.reveals],
+                     sides=[(ids[a.id], ids[b.id]) for a, b in opening.sides])
         if opening.status == "THROUGH_OPENING":
             confirmed += 1
             add(f"opening{confirmed}", "Opening", f"Opening {confirmed}", opening.status, "OBSERVED", attrs, inputs)
@@ -284,9 +280,8 @@ def _seams(context, result, ids, incidence, rail_sections, spines, belts, add):
         attrs = dict(chain_id=d.chain_id, kind=d.kind.value, rule=d.rule, source_edge_ids=edges)
         belt = belt_by_chain.get(d.chain_id)
         if belt:
-            inputs.extend((spines[head]["id"], "Belt spine") for head in belt.spine_heads)
             attrs.update(previous_cut=belt.previous_cut, members=sorted(belt.members), anchors=belt.anchors,
-                         anchor_use_ids=belt.anchor_use_ids, spine_heads=belt.spine_heads,
+                         anchor_use_ids=belt.anchor_use_ids,
                          outer_cuts=sorted(belt.outer_cuts), rejoined=sorted(belt.rejoined))
             if belt.wall_use_ids:
                 attrs.update(wall_pairs=belt.wall_use_ids, bevel_pairs=belt.profile_use_ids,

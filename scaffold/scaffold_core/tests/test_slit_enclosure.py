@@ -10,13 +10,17 @@ from dataclasses import replace
 
 import pytest
 
-from scaffold_core.pipeline.belt_openings import _enclosed
-from scaffold_core.pipeline.bevel_belts import _loop_points, _projected_winding
-from scaffold_core.pipeline.chain_relations import _enclosures
+from scaffold_core.pipeline.chain_relations import enclosures
 from scaffold_core.pipeline.inspection import inspect_chain_structure, inspect_semantics
+from scaffold_core.pipeline.loop_outline import loop_points, projected_winding, projection_contains
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_3_filters
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.user_filters.model import FilterOptions
+
+
+def _enclosed(context, inner, outer):
+    normal = context.geometry_facts.patch_facts[inner.patch_id].normal
+    return projection_contains(normal, loop_points(context, outer), loop_points(context, inner))
 
 
 def _grid(bent=False, reverse=False, touching=False, raised=False):
@@ -35,7 +39,7 @@ def _grid(bent=False, reverse=False, touching=False, raised=False):
     context = run_pass_1_relations(run_pass_0(_mesh("slit", points, faces, seams)))
     top = context.topology_snapshot
     patch, = top.patches.values()
-    loops = {_projected_winding(context, top.loops[lid]): top.loops[lid] for lid in patch.loop_ids}
+    loops = {projected_winding(context, top.loops[lid]): top.loops[lid] for lid in patch.loop_ids}
     edges = tuple(m.target_id for m in context.source_snapshot.marks)
     slit, = [u for u in top.patch_chains.values()
              if top.chains[u.chain_id].source_edge_ids == edges + edges[::-1]]
@@ -57,7 +61,7 @@ def test_enclosure_preserves_the_single_use_that_walks_both_slit_banks(bent, rev
     context, outer, inner, slit = _grid(bent, reverse)
     top, facts = context.topology_snapshot, context.geometry_facts
     uses = inner.patch_chain_ids
-    raw = _loop_points(context, inner)
+    raw = loop_points(context, inner)
     assert len(uses) == 2 and slit.id in uses
     assert slit.start_vertex_id != slit.end_vertex_id
     assert top.vertices[slit.start_vertex_id].source_vertex_ids == top.vertices[slit.end_vertex_id].source_vertex_ids
@@ -68,17 +72,17 @@ def test_enclosure_preserves_the_single_use_that_walks_both_slit_banks(bent, rev
     assert None not in banks and all(a != b for a, b in zip(banks, reversed(banks)))
     assert not _enclosed(context, inner, outer)
 
-    assert _enclosures(context)[0] == {outer.id: (inner.id,)}
+    assert enclosures(context)[0] == {outer.id: (inner.id,)}
     assert top.loops[inner.id] is inner and inner.patch_chain_ids == uses
-    assert top.patch_chains[slit.id] is slit and _loop_points(context, inner) == raw
+    assert top.patch_chains[slit.id] is slit and loop_points(context, inner) == raw
     assert facts.patch_chain_facts[slit.id].segment_side_face_ids == banks
     assert not _enclosed(context, inner, outer)
 
 
 def test_an_unrelated_touch_of_the_two_contours_still_blocks_enclosure():
     context, outer, inner, _ = _grid(touching=True)
-    assert set(_loop_points(context, outer)) & set(_loop_points(context, inner))
-    assert _enclosures(context)[0] == {}
+    assert set(loop_points(context, outer)) & set(loop_points(context, inner))
+    assert enclosures(context)[0] == {}
 
 
 @pytest.mark.parametrize("missing", [False, True])
@@ -89,7 +93,7 @@ def test_the_same_face_or_a_missing_face_cannot_prove_two_banks(missing):
     first, _ = sides[slit.id].segment_side_face_ids
     sides[slit.id] = replace(sides[slit.id], segment_side_face_ids=(first, None if missing else first))
     broken = replace(context, geometry_facts=replace(facts, patch_chain_facts=sides))
-    assert _enclosures(broken)[0] == {}
+    assert enclosures(broken)[0] == {}
 
 
 def _facade(tall=False, joined=False):
@@ -108,10 +112,10 @@ def _facade(tall=False, joined=False):
 def test_facade_levels_measure_the_opening_without_the_tip_but_keep_all_uses(tall):
     context = _facade(tall)
     top = context.topology_snapshot
-    holes = [l for l in top.loops.values() if _projected_winding(context, l) == "NEGATIVE"]
+    holes = [l for l in top.loops.values() if projected_winding(context, l) == "NEGATIVE"]
     assert len(holes) == 2
     slit_loop, = [l for l in holes if len(l.patch_chain_ids) == 2]
-    assert max(z for x, y, z in _loop_points(context, slit_loop)) == 4.
+    assert max(z for x, y, z in loop_points(context, slit_loop)) == 4.
     members = [uid for loop in holes for uid in loop.patch_chain_ids]
     relations, _, groups = inspect_semantics(context, inspect_chain_structure(context))
     assert all(relations[uid].outer_loops and not relations[uid].through_opening for uid in members)
@@ -134,4 +138,4 @@ def test_two_holes_connected_by_a_seam_are_not_a_single_enclosed_contour():
     first, last = [u for u in top.patch_chains.values() if top.chains[u.chain_id].source_edge_ids == (edge,)]
     assert first.loop_id == last.loop_id and first.chain_id == last.chain_id
     assert first.orientation_sign == -last.orientation_sign
-    assert _enclosures(context)[0] == {}
+    assert enclosures(context)[0] == {}

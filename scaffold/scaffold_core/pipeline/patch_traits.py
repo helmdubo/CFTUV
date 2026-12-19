@@ -23,10 +23,10 @@ from scaffold_core.layer_4_features.build import (
     STRIP_OPPOSITE_PAIRS, strip_candidates, strip_is_rail_pair, strip_long_sides_curved,
 )
 from scaffold_core.layer_4_features.model import FeatureInstanceStatus
-from scaffold_core.pipeline.bevel_belts import _loop_points
 from scaffold_core.layer_3_relations.chain_plane import measure_chain_plane
 from scaffold_core.pipeline.chain_relations import ChainRelations, chain_relations
 from scaffold_core.pipeline.context import PipelineContext
+from scaffold_core.pipeline.loop_outline import loop_points
 
 if TYPE_CHECKING:
     from scaffold_core.pipeline.chain_structure import ChainStructure
@@ -59,7 +59,7 @@ def _outer(loops, relations):
 
 def _coalesced_quad(context, sides, evidence):
     """A single closed use may include all four corners. Keep its segment offsets."""
-    points = _loop_points(context, sides.loop)
+    points = loop_points(context, sides.loop)
     vectors = [normalize(subtract(p, points[i - 1])) for i, p in enumerate(points)]
     corners = tuple(i for i, v in enumerate(vectors)
                     if length(subtract(v, vectors[(i + 1) % len(points)])) > DEFAULT_FLOAT_EPSILON)
