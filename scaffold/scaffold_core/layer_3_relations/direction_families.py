@@ -17,7 +17,6 @@ Rules:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from itertools import groupby
 from math import atan2, cos, sin
 from typing import Iterable, Mapping, Sequence
@@ -60,7 +59,7 @@ OPPOSITE_PATCH_SIDES_CODE = "FAMILY_SPANS_OPPOSITE_PATCH_SIDES"
 CROSSING_KIND_PRIORITY = {"IN_PATCH_GEODESIC": 0, "SHARED_CHAIN": 1, "SCAFFOLD_NODE": 2}
 
 
-def _crossing(first, second, kind, confidence, *, node=None, adjacency=None, corner=None,
+def _crossing(first, second, kind, confidence, *, node=None, adjacency=None, corner=None, junction=None,
               signed_dihedral=0., direction_dot=1., normal_dot=None) -> CrossingRecord:
     """Retain the exact pair of occurrences from proposal through both projections."""
     return CrossingRecord(
@@ -72,26 +71,18 @@ def _crossing(first, second, kind, confidence, *, node=None, adjacency=None, cor
         first_patch_id=first.patch_id, second_patch_id=second.patch_id,
         signed_dihedral_radians=signed_dihedral, transported_direction_dot=direction_dot,
         transported_normal_dot=normal_dot, measured_angle_radians=corner.interior_angle_sum if corner else None,
-        run_endpoint_junction_id=corner.run_endpoint_junction_id if corner else None,
+        run_endpoint_junction_id=junction.id if junction else None,
     )
 
 
 class RunEnds:
-    """One transient index for corner pairs and crossings, including local segment samples.
-
-    runs come in the walk of each use (build_patch_chain_directional_evidence); following is the next run in the
-    walk of the loop.
-    """
+    """One transient index for crossings, including local segment samples."""
 
     def __init__(self, runs, samples):
         self.runs = {e.id: e for e in runs if e.confidence > 0.0 and length(e.direction) > EPSILON}
         self.by_use = {}
         for run in self.runs.values():
             self.by_use.setdefault(run.patch_chain_id, []).append(run)
-        loops = {}
-        for run in sorted((e for e in runs if e.id in self.runs), key=lambda e: e.position_in_loop):
-            loops.setdefault((run.patch_id, run.loop_id), []).append(run.id)
-        self.following = {a: b for walk in loops.values() for a, b in zip(walk, walk[1:] + walk[:1]) if a != b}
         self.samples = {s.id: s for s in sorted(samples, key=lambda s: s.id)}
         self.runs_by_sample = {}
         self.samples_by_run = {}
@@ -164,7 +155,7 @@ def build_connected_direction_families(
         ),
         *_in_patch_geodesic_crossings(
             run_corners,
-            {j.id: j for j in run_endpoint_junctions},
+            {j.source_vertex_id: j for j in run_endpoint_junctions},
             evidence_by_id,
             self_seam_chain_ids,
         ),
@@ -217,57 +208,9 @@ def build_connected_direction_families(
     return tuple(families)
 
 
-@dataclass(frozen=True)
-class InPatchRunEndPair:
-    """Two run ends at one junction in one patch-use view, with the patch's angle there."""
-
-    junction: RunEndpointJunction
-    first: PatchChainDirectionalEvidence
-    first_role: PatchChainEndpointRole
-    second: PatchChainDirectionalEvidence
-    second_role: PatchChainEndpointRole
-    vertex_ids: tuple[VertexId, ...]
-    angle: float
-
-
-def in_patch_run_end_pairs(
-    geometry: GeometryFactSnapshot,
-    ends: RunEnds,
-    run_endpoint_junctions: tuple[RunEndpointJunction, ...],
-) -> tuple[InPatchRunEndPair, ...]:
-    """The run-end pairs of DD-45 in-patch continuation, with a usable angle.
-
-    The END of a run and the START of the next run in the walk of their loop, at one junction: the patch has the
-    one sector between them there. Two ends that arrive, two that leave, or the ends of two passes of the
-    boundary through the vertex have no sector between them and no angle, however equal the sectors are.
-    vertex_ids are the occurrences the two run ends sit on. The SEAM_SELF veto is a continuation rule (a rim
-    never continues through its seam), not part of the pairing, so it is not applied here: a seam side meets its
-    rim at a corner of the patch like any other chain.
-    """
-
-    local_face_fans = _local_face_fans_by_patch_vertex(geometry)
-    pairs: list[InPatchRunEndPair] = []
-    for junction in run_endpoint_junctions:
-        occurrences = junction.incident_run_endpoint_occurrences
-        for arriving in occurrences:
-            leaving = ends.following.get(arriving[0]), PatchChainEndpointRole.START
-            if arriving[1] is not PatchChainEndpointRole.END or leaving not in occurrences:
-                continue
-            # The pair names its ends in the order of the junction.
-            (first_id, first_role), (second_id, second_role) = sorted((arriving, leaving), key=occurrences.index)
-            first, second = ends.runs[first_id], ends.runs[second_id]
-            vertices = _pair_endpoint_vertex_ids(
-                ends.samples_by_run, first.id, first_role, second.id, second_role, junction.topology_vertex_ids,
-            )
-            angle = _patch_occurrence_angle(local_face_fans, first.patch_id, vertices)
-            if angle is not None:
-                pairs.append(InPatchRunEndPair(junction, first, first_role, second, second_role, vertices, angle))
-    return tuple(pairs)
-
-
 def _in_patch_geodesic_crossings(
     corners: tuple[RunCornerRelation, ...],
-    junctions: Mapping[str, RunEndpointJunction],
+    junctions: Mapping[SourceVertexId, RunEndpointJunction],
     evidence_by_id: Mapping[str, PatchChainDirectionalEvidence],
     self_seam_chain_ids: set[ChainId],
 ) -> tuple[CrossingRecord, ...]:
@@ -285,63 +228,10 @@ def _in_patch_geodesic_crossings(
         if (first.patch_chain_id == second.patch_chain_id and first.shape_kind != second.shape_kind
                 and PatchChainShapeKind.SURFACE_CURVE in (first.shape_kind, second.shape_kind)):
             continue
-        junction = junctions[corner.run_endpoint_junction_id]
+        junction = junctions[corner.source_vertex_id]
         candidates.append(_crossing(first, second, "IN_PATCH_GEODESIC", corner.confidence,
-                                    node=junction.anchor_scaffold_node_id, corner=corner))
+                                    node=junction.anchor_scaffold_node_id, corner=corner, junction=junction))
     return _deduplicate_crossings(candidates)
-
-
-def _pair_endpoint_vertex_ids(
-    samples_by_evidence_id: Mapping[str, Sequence[PatchChainEndpointSample]],
-    first_id: str,
-    first_role: PatchChainEndpointRole,
-    second_id: str,
-    second_role: PatchChainEndpointRole,
-    junction_vertex_ids: tuple[VertexId, ...],
-) -> tuple[VertexId, ...]:
-    """Occurrences of both runs at the junction.
-
-    A run carries samples in its own orientation and in its PatchChain loop
-    orientation, so a role alone can name the far end of the run. Only samples
-    at the junction count; the far-end angle must not veto DD-45 continuation.
-    """
-
-    vertex_ids = tuple(
-        sample.vertex_id
-        for evidence_id, role in ((first_id, first_role), (second_id, second_role))
-        for sample in samples_by_evidence_id.get(evidence_id, ())
-        if sample.endpoint_role is role and sample.vertex_id in junction_vertex_ids
-    )
-    return tuple(sorted(set(vertex_ids), key=str)) or junction_vertex_ids
-
-
-def _local_face_fans_by_patch_vertex(geometry: GeometryFactSnapshot):
-    fans: dict[tuple[PatchId, VertexId], list] = {}
-    for fan in geometry.local_face_fan_facts.values():
-        fans.setdefault((fan.patch_id, fan.vertex_id), []).append(fan)
-    return {
-        key: tuple(sorted(values, key=lambda item: item.id))
-        for key, values in fans.items()
-    }
-
-
-def _patch_occurrence_angle(
-    local_face_fans_by_patch_vertex,
-    patch_id: PatchId,
-    topology_vertex_ids: tuple[VertexId, ...],
-) -> float | None:
-    fans = tuple(
-        fan
-        for vertex_id in topology_vertex_ids
-        for fan in local_face_fans_by_patch_vertex.get((patch_id, vertex_id), ())
-    )
-    if not fans:
-        return None
-    angles = tuple(sorted(fan.interior_angle_sum for fan in fans))
-    first_angle = angles[0]
-    if all(abs(angle - first_angle) <= EPSILON for angle in angles[1:]):
-        return first_angle
-    return None
 
 
 def _self_seam_chain_ids(topology: SurfaceModel) -> set[ChainId]:

@@ -18,7 +18,7 @@ from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
 from scaffold_core.ids import PatchChainId, PatchId
 from scaffold_core.layer_2_geometry.measures import EPSILON, add, cross, dot, length, normalize, scale, subtract
 from scaffold_core.layer_3_relations.model import RunCornerKind
-from scaffold_core.layer_3_relations.scaffold_rails import unique_turns
+from scaffold_core.layer_3_relations.run_corners import turns
 from scaffold_core.layer_4_features.build import (
     STRIP_OPPOSITE_PAIRS, strip_candidates, strip_is_rail_pair, strip_long_sides_curved,
 )
@@ -138,7 +138,7 @@ def _bridge_pair(sides, top, by_use, corners, bridges):
             return None
         rows.append(parts[::use.orientation_sign])
     contacts = [corners.get((rows[i - 1][-1].id, row[0].id)) for i, row in enumerate(rows)]
-    if any(not c or c.vertex_ids != (u.start_vertex_id,) for c, u in zip(contacts, sides.uses)):
+    if not all(contacts):
         return None
 
     by_run = {b.bridge_directional_evidence_id: b for b in bridges}
@@ -179,7 +179,7 @@ def _bridged_corners(g3, top, loops):
         run = runs.get(bridge.bridge_directional_evidence_id)
         if run:
             by_loop[run.loop_id].append(bridge)
-    corners = unique_turns(g3)
+    corners = turns(g3.run_corner_relations)
     result = {}
     for lid, pair in by_loop.items():
         sides = loops.get(lid)

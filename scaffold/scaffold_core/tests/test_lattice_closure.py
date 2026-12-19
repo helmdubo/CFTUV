@@ -18,6 +18,7 @@ import pytest
 
 from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind as Kind
 from scaffold_core.layer_3_relations.model import PatchChainEndpointRole as Role, RunCornerKind
+from scaffold_core.layer_3_relations.run_corners import build_run_corner_relations
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.inspection import (
     inspect_lattice, inspect_nodes, inspect_pipeline_context, ring_holonomy,
@@ -254,45 +255,87 @@ def _cut_sheet(cells, seams):
 # opening with one cut into it and one across it. The boundary passes the corner the cuts leave from three times:
 # its sectors there are all right, and the ends of different passes face each other across a sector or along a line.
 CUT_SHEETS = {
-    "wall": ([(i, j) for i in range(4) for j in range(4) if (i, j) != (1, 1)], [("22", "32"), ("22", "23")], {"22"}),
+    "wall": ([(i, j) for i in range(4) for j in range(4) if (i, j) != (1, 1)], [("22", "32"), ("22", "23")]),
     "plate": ([(2, 0), (2, 1), (2, 2), (2, 3), (3, 0), (3, 2), (3, 3), (4, 0), (4, 3), (5, 0), (5, 3), (6, 0), (6, 1),
-               (6, 2), (6, 3)], [("33", "32"), ("22", "32")], set()),
+               (6, 2), (6, 3)], [("33", "32"), ("22", "32")]),
 }
 
 
-@pytest.mark.parametrize("name", CUT_SHEETS)
-def test_a_corner_is_the_one_sector_between_a_run_and_the_next_one_of_its_loop(name):
-    cells, seams, passed = CUT_SHEETS[name]
-    sheet = _cut_sheet(cells, seams)
-    rel = sheet.context.relation_snapshot
+def _heading(sheet, e):
+    (ax, ay), (bx, by) = sheet.flat[e.start_source_vertex_id], sheet.flat[e.end_source_vertex_id]
+    return atan2(by - ay, bx - ax)
 
-    def heading(e):
-        (ax, ay), (bx, by) = sheet.flat[e.start_source_vertex_id], sheet.flat[e.end_source_vertex_id]
-        return atan2(by - ay, bx - ax)
 
+def _assert_sectors(sheet):
+    """Every corner holds the flat sector between its arriving and its leaving run; the pairs by arriving run."""
     found = {}
-    for c in rel.run_corner_relations:
+    for c in sheet.context.relation_snapshot.run_corner_relations:
         ends = {c.first_endpoint_role: c.first_directional_evidence_id,
                 c.second_endpoint_role: c.second_directional_evidence_id}
         assert len(ends) == 2, "an arriving end and a leaving one"
         arriving, leaving = (sheet.runs[ends[role]] for role in (Role.END, Role.START))
         # The boundary keeps its patch on the left: the sector from the way on to the way back, a full turn at the
         # tip of a cut.
-        sector = (pi + heading(arriving) - heading(leaving)) % (2. * pi) or 2. * pi
-        assert isclose(c.interior_angle_sum, sector, abs_tol=1e-9)
+        sector = (pi + _heading(sheet, arriving) - _heading(sheet, leaving)) % (2. * pi) or 2. * pi
+        assert isclose(c.interior_angle_sum, sector, abs_tol=1e-9), c.id
         assert arriving.id not in found
         found[arriving.id] = leaving.id
-    # Every run turns into one next run around the loops of the patch. A cut passes its own vertex in the middle of
-    # its Chain without an occurrence of its own (Layer 1), so that one turn has no record.
+    return found
+
+
+@pytest.mark.parametrize("name", CUT_SHEETS)
+def test_a_corner_is_the_one_sector_between_a_run_and_the_next_one_of_its_loop(name):
+    cells, seams = CUT_SHEETS[name]
+    sheet = _cut_sheet(cells, seams)
+    rel = sheet.context.relation_snapshot
+
+    found = _assert_sectors(sheet)
+    # Every run turns into one next run around the loops of the patch, also where a cut passes its own vertex in the
+    # middle of its Chain.
     loops = {e.loop_id for e in sheet.runs.values()}
-    assert len(found) == len(set(found.values())) == len(sheet.runs) - len(passed)
-    turned = sum(pi - c.interior_angle_sum for c in rel.run_corner_relations) + len(passed) * pi / 2
+    assert len(found) == len(set(found.values())) == len(sheet.runs)
+    turned = sum(pi - c.interior_angle_sum for c in rel.run_corner_relations)
     assert isclose(turned, 2. * pi * (2 - len(loops)), abs_tol=1e-9)
     # All the lines are level or upright: two groups, no contradiction.
     mesh = rel.line_lattice
-    groups = {group: {round(abs(sin(heading(sheet.runs[run])))) for run, g in mesh.group_by_run.items() if g == group}
+    groups = {group: {round(abs(sin(_heading(sheet, sheet.runs[run])))) for run, g in mesh.group_by_run.items() if g == group}
               for group in set(mesh.group_by_run.values())}
     assert mesh.odd_cycles == () and groups in ({0: {0}, 1: {1}}, {0: {1}, 1: {0}})
+
+
+@pytest.mark.parametrize("mirrored", (False, True))
+def test_each_pass_of_the_boundary_through_one_vertex_reads_its_own_sector(mirrored):
+    # A plate of 4 x 4 with two openings that touch at 22: the patch passes 22 twice, in the middle of both borders.
+    # Its sectors there are 90 and about 63 degrees, and 63 and 90 on the mirrored plate, where the faces come in the
+    # other order.
+    cells = [(i, j) for i in range(4) for j in range(4) if (i, j) not in ((1, 2), (2, 1))]
+    flat = {f"{i}{j}": (float(i), float(j)) for i in range(5) for j in range(5)}
+    flat["12" if mirrored else "32"] = (1., 1.5) if mirrored else (3., 2.5)
+    sheet = _Sheet(flat, {f"f{i}{j}": (f"{i}{j}", f"{i + 1}{j}", f"{i + 1}{j + 1}", f"{i}{j + 1}") for i, j in cells})
+    assert len({e.patch_id for e in sheet.runs.values()}) == 1
+    at_22 = [c.interior_angle_sum for c in sheet.context.relation_snapshot.run_corner_relations
+             if c.source_vertex_id == "22"]
+    assert len(at_22) == 2 and abs(at_22[0] - at_22[1]) > .4
+    assert len(_assert_sectors(sheet)) == len(sheet.runs)
+    # The arriving run of one pass and the leaving run of the other have no sector between them.
+    (arriving, _), (_, leaving) = ((sheet.runs[c.first_directional_evidence_id],
+                                    sheet.runs[c.second_directional_evidence_id])
+                                   for c in sheet.context.relation_snapshot.run_corner_relations
+                                   if c.source_vertex_id == "22")
+    corners, (named,) = build_run_corner_relations(
+        sheet.context.geometry_facts, (replace(arriving, loop_id="one"), replace(leaving, loop_id="one")))
+    assert corners == () and named.entity_ids == (f"{arriving.id}:{leaving.id}",)
+
+
+def test_a_pair_of_runs_without_one_fan_between_them_is_named():
+    # Three faces of one patch on the edge b-e, two of them wound the same way: that edge has no face beside its side.
+    points = dict(a=(0, 0, 0), b=(1, 0, 0), c=(2, 0, 0), d=(0, 1, 0), e=(1, 1, 0), f=(2, 1, 0), g=(1, 0, 1), h=(1, 1, 1))
+    faces = dict(A="abed", F="agb", C="bghe", G="ehf", B="efcb")
+    rel = run_pass_1_relations(run_pass_0(_mesh("fin", {k: tuple(map(float, p)) for k, p in points.items()},
+                                                {k: tuple(f) for k, f in faces.items()}, ()))).relation_snapshot
+    named, = [d for d in rel.diagnostics if d.code == "RUN_CORNER_UNMEASURED"]
+    found = {f"{c.first_directional_evidence_id}:{c.second_directional_evidence_id}" for c in rel.run_corner_relations}
+    assert named.entity_ids and found and not found & set(named.entity_ids)
 
 
 def test_two_runs_with_a_zero_length_edge_between_them_make_no_corner():
@@ -300,7 +343,7 @@ def test_two_runs_with_a_zero_length_edge_between_them_make_no_corner():
     sheet = _Sheet(dict(a=(0., 0.), b=(2., 0.), c=(2., 2.), e=(2., 2.), d=(0., 2.)), {"P": ("a", "b", "c", "e", "d")})
     corners = sheet.context.relation_snapshot.run_corner_relations
     assert len(sheet.runs) == 4
-    assert [c.vertex_ids for c in corners] == [(f"vertex:{v}",) for v in "abd"]
+    assert {c.source_vertex_id for c in corners} == set("abd") and len(corners) == 3
 
 
 def test_the_right_corners_of_a_cut_plate_are_orthogonal():

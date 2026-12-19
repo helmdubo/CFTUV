@@ -52,7 +52,6 @@ from scaffold_core.layer_3_relations.roundoff import (
     keeps_projected_length, nearest_right, order_uncertain, projection_measure, relative_match, relative_uncertain,
     structural_match, uncertain_near, uncertain_within, vector_angle,
 )
-from scaffold_core.layer_3_relations.run_corners import fan_angle_errors
 from scaffold_core.layer_3_relations.scaffold_rails import PatchChainLines, cut_scaffold_rail, family_contacts
 
 
@@ -301,12 +300,9 @@ class _Index:
         self.bridged_by_patch = defaultdict(list)
         for c in relations.run_bridged_corner_relations:
             self.bridged_by_patch[c.patch_id].append(c)
-        # The measurement errors that rule C marks with: of each corner's angle (as run_corners marks it),
-        # and of the interior turns of each curved span, by its runs (the path of a bridged corner).
-        errors = fan_angle_errors(geometry)
+        # The measurement errors that rule C marks with: the corners hold theirs; here those of the interior turns
+        # of each curved span, by its runs (the path of a bridged corner).
         self.corner_by_id = {c.id: c for c in relations.run_corner_relations}
-        self.corner_error = {c.id: max(errors.get((c.patch_id, v), 0.) for v in c.vertex_ids)
-                             for c in relations.run_corner_relations}
         self.turn_error = {tuple(span.directional_evidence_ids): fsum(e for _, e in span.measured_turns)
                            for spans in relations.patch_chain_spans.values() for span in spans}
         self.order = order  # source order (DD-56, LAT-4): alignment.source_order, one definition with AlignmentClass
@@ -589,7 +585,7 @@ def _bridged_uncertain(index: _Index, bridged) -> bool:
     the turns of a curved bridge, lies within its error of the corner tolerance (run_corners decided them)."""
     corners = [index.corner_by_id[c] for c in (bridged.arriving_corner_id, bridged.leaving_corner_id)
                if c in index.corner_by_id]
-    error = fsum(index.corner_error[c.id] for c in corners) + index.turn_error.get(tuple(bridged.bridge_path), 0.)
+    error = fsum(c.angle_error_radians for c in corners) + index.turn_error.get(tuple(bridged.bridge_path), 0.)
     return any((*(c.uncertain for c in corners),
                 angle_uncertain(corner_residual(bridged.interior_angle_sum), error)))
 
@@ -822,7 +818,7 @@ def _pair(index, node, x, y, corners, partner, tangents, closure) -> LatticeRela
         angle, carries = corner.interior_angle_sum, corner.kind is not RunCornerKind.OTHER
         return LatticeRelation(
             LatticeRelationKind.CORNER, x[0], y[0], angle, corner.kind, carries, None, node, None, corner.uncertain,
-            closure(angle, corner.kind, index.corner_error[corner.id], (x, y)) if carries else None)
+            closure(angle, corner.kind, corner.angle_error_radians, (x, y)) if carries else None)
     through = [(a, b) for a in (x, *corners[x]) if (b := partner.get(a)) == y or b in corners[y]]
     straight = [(a, b) for a, b in through if _straight(index.runs[a[0]], index.runs[b[0]])]
     readings = []
@@ -830,7 +826,7 @@ def _pair(index, node, x, y, corners, partner, tangents, closure) -> LatticeRela
         # A corner adds its angle and its error, an end that is the hinge side itself adds neither.
         turned = [(corners[end][side], ends) for end, side, ends in ((x, a, (x, a)), (y, b, (b, y))) if end != side]
         readings.append((fsum(c.interior_angle_sum for c, _ in turned), index.runs[a[0]].parent_chain_id,
-                         fsum(index.corner_error[c.id] for c, _ in turned),
+                         fsum(c.angle_error_radians for c, _ in turned),
                          tuple(end for _, ends in turned for end in ends)))
     if not through and x in tangents and y in tangents:
         readings.append((angle_between(tangents[x], tangents[y]), None,

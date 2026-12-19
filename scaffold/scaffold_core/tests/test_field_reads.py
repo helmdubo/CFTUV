@@ -48,7 +48,6 @@ UNREAD = {
         "PatchAxes": "confidence evidence patch_id primary_direction secondary_alignment_class_id secondary_direction "
                      "source",
         "PatchChainEndpointRelation": "evidence first_directional_evidence_id second_directional_evidence_id",
-        "RunEndpointJunction": "evidence incident_patch_ids",
         "ScaffoldEdge": "evidence loop_id",
         "ScaffoldNode": "evidence incident_patch_chain_ids loop_corner_ids patch_chain_endpoint_relation_ids "
                         "patch_chain_endpoint_sample_ids patch_ids",
@@ -146,7 +145,7 @@ UNREAD = {
         "VertexGeometryFacts": "vertex_id",
     },
 }
-UNREAD_COUNT = 191  # of CUT-0; a slice that removes fields lowers it, nothing raises it
+UNREAD_COUNT = 189  # 191 of CUT-0; a slice that removes fields lowers it, nothing raises it
 
 
 def _records():

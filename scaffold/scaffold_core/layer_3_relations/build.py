@@ -106,14 +106,9 @@ def build_relation_snapshot(
         patch_chain_endpoint_relations,
     )
     scaffold_edges = build_scaffold_graph(topology, scaffold_nodes)
-    run_endpoint_junctions = build_run_endpoint_junctions(
-        topology,
-        geometry,
-        patch_chain_directional_evidence,
-        scaffold_nodes,
-    )
+    run_endpoint_junctions = build_run_endpoint_junctions(patch_chain_directional_evidence, scaffold_nodes)
     ends = RunEnds(patch_chain_directional_evidence, patch_chain_endpoint_samples)
-    run_corner_relations = build_run_corner_relations(geometry, ends, run_endpoint_junctions)
+    run_corner_relations, run_corner_diagnostics = build_run_corner_relations(geometry, patch_chain_directional_evidence)
     patch_chain_spans = build_patch_chain_spans(
         topology, patch_chain_directional_evidence, run_corner_relations, patch_chain_shape_relations,
     )
@@ -167,7 +162,7 @@ def build_relation_snapshot(
             connected_direction_families,
             patch_chain_directional_evidence,
             geometry,
-        ) + patch_chain_shape_diagnostics + uncertain_count("PATCH_ADJACENCY_COPLANAR", (
+        ) + patch_chain_shape_diagnostics + run_corner_diagnostics + uncertain_count("PATCH_ADJACENCY_COPLANAR", (
             (a.id, any(uncertain_near(abs(s.signed_angle_radians), s.angle_error_radians)
                        for s in a.segment_dihedrals if s.signed_angle_radians is not None))
             for a in patch_adjacencies.values())) + uncertain_count("HINGE_TRANSPORT_AXIS", hinge_marks),

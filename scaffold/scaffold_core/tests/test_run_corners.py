@@ -17,7 +17,7 @@ import pytest
 from scaffold_core.layer_3_relations.roundoff import ANGLE_TOLERANCE
 from scaffold_core.layer_3_relations.model import PatchChainEndpointRole, RunCornerKind, RunCornerRelation
 from scaffold_core.layer_3_relations.roundoff import angle_kind
-from scaffold_core.layer_3_relations.run_corners import build_run_bridged_corner_relations
+from scaffold_core.layer_3_relations.run_corners import build_run_bridged_corner_relations, build_run_corner_relations
 from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.cylinder_tube import make_cylinder_tube_without_caps_with_one_seam_source
@@ -117,8 +117,9 @@ def test_straight_corners_coincide_with_in_patch_geodesic_crossings(make_source)
     relations = context.relation_snapshot
     evidence = {e.id: e for e in relations.patch_chain_directional_evidence}
     self_seam = _self_seam_chain_ids(context)
+    vertex_of = {j.id: j.source_vertex_id for j in relations.run_endpoint_junctions}
     straight = {
-        (frozenset((c.first_directional_evidence_id, c.second_directional_evidence_id)), c.run_endpoint_junction_id)
+        (frozenset((c.first_directional_evidence_id, c.second_directional_evidence_id)), c.source_vertex_id)
         for c in relations.run_corner_relations
         if c.kind is RunCornerKind.STRAIGHT
         # DD-45: a SEAM_SELF chain never continues; its straight corners stay evidence.
@@ -126,7 +127,7 @@ def test_straight_corners_coincide_with_in_patch_geodesic_crossings(make_source)
         and str(evidence[c.second_directional_evidence_id].parent_chain_id) not in self_seam
     }
     crossings = {
-        (frozenset((c.first_directional_evidence_id, c.second_directional_evidence_id)), c.run_endpoint_junction_id)
+        (frozenset((c.first_directional_evidence_id, c.second_directional_evidence_id)), vertex_of[c.run_endpoint_junction_id])
         for family in relations.connected_direction_families
         for c in family.crossing_records
         if c.kind == "IN_PATCH_GEODESIC"
@@ -134,6 +135,25 @@ def test_straight_corners_coincide_with_in_patch_geodesic_crossings(make_source)
 
     assert straight
     assert straight == crossings
+
+
+def test_a_run_alone_in_its_loop_makes_no_corner_with_itself() -> None:
+    context = run_pass_1_relations(run_pass_0(make_single_quad_source()))
+    runs = context.relation_snapshot.patch_chain_directional_evidence
+    for count, corners in ((4, 4), (2, 1), (1, 0)):
+        records, diagnostics = build_run_corner_relations(context.geometry_facts, runs[:count])
+        assert (len(records), diagnostics) == (corners, ())
+
+
+def test_the_error_of_the_fan_marks_a_corner_at_the_tolerance_and_never_moves_it() -> None:
+    context = run_pass_1_relations(run_pass_0(make_single_quad_source()))
+    for beyond, error, kind, mark in ((-1e-9, 1e-8, RunCornerKind.RIGHT, True), (1e-9, 1e-8, RunCornerKind.OTHER, True),
+                                      (-1e-6, 1e-8, RunCornerKind.RIGHT, False)):
+        fans = {k: replace(fan, interior_angle_sum=.5 * pi + ANGLE_TOLERANCE + beyond, angle_error_radians=error)
+                for k, fan in context.geometry_facts.local_face_fan_facts.items()}
+        corners, _ = build_run_corner_relations(replace(context.geometry_facts, local_face_fan_facts=fans),
+                                                context.relation_snapshot.patch_chain_directional_evidence)
+        assert [(c.kind, c.uncertain, c.angle_error_radians) for c in corners] == [(kind, mark, error)] * 4
 
 
 def test_run_ends_on_two_seam_sides_make_no_corner() -> None:
@@ -153,7 +173,6 @@ def test_run_ends_on_two_seam_sides_make_no_corner() -> None:
     ]
     assert len(seam_corners) == 4  # each seam side meets the two rims at its own occurrences
     for corner in seam_corners:
-        assert len(corner.vertex_ids) == 1
         assert corner.kind is RunCornerKind.RIGHT
         assert evidence[corner.first_directional_evidence_id].patch_chain_id != (
             evidence[corner.second_directional_evidence_id].patch_chain_id
@@ -170,18 +189,17 @@ def test_run_ends_on_two_seam_sides_make_no_corner() -> None:
 def test_run_corners_stay_inside_one_patch_loop_and_one_occurrence() -> None:
     relations = _relations(_load_capture("artist_arch_bevel.json"))
     evidence = {e.id: e for e in relations.patch_chain_directional_evidence}
-    junctions = {j.id: j for j in relations.run_endpoint_junctions}
 
     # The arch has junctions where runs of two patches meet (rim and cap).
-    assert any(len(set(j.incident_patch_ids)) > 1 for j in junctions.values())
+    assert any(len({evidence[run].patch_id for run, _ in j.incident_run_endpoint_occurrences}) > 1
+               for j in relations.run_endpoint_junctions)
     assert relations.run_corner_relations
     for corner in relations.run_corner_relations:
         first = evidence[corner.first_directional_evidence_id]
         second = evidence[corner.second_directional_evidence_id]
         assert first.patch_id == second.patch_id == corner.patch_id
         assert first.loop_id == second.loop_id
-        assert len(corner.vertex_ids) == 1
-        assert corner.vertex_ids[0] in junctions[corner.run_endpoint_junction_id].topology_vertex_ids
+        assert first.end_source_vertex_id == second.start_source_vertex_id == corner.source_vertex_id
 
 
 def _bridged(relations):
@@ -276,14 +294,14 @@ def _record(record_id, arriving, leaving, angle, kind=None):
     return RunCornerRelation(
         id=record_id,
         kind=kind or angle_kind(angle),
-        run_endpoint_junction_id=f"junction:{record_id}",
         patch_id="patch:p",
-        vertex_ids=(f"vertex:{record_id}",),
+        source_vertex_id=record_id,
         first_directional_evidence_id=arriving,
         first_endpoint_role=PatchChainEndpointRole.END,
         second_directional_evidence_id=leaving,
         second_endpoint_role=PatchChainEndpointRole.START,
         interior_angle_sum=angle,
+        angle_error_radians=0.0,
         confidence=1.0,
     )
 

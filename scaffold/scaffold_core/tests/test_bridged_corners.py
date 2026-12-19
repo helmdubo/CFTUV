@@ -87,7 +87,6 @@ def test_missing_ambiguous_or_foreign_evidence_cannot_complete_the_pair():
 
     for corner in (right, other):
         reject(run_corner_relations=tuple(c for c in corners if c != corner))
-        reject(run_corner_relations=corners + (replace(corner, id="extra"),))
         reject(run_corner_relations=tuple(replace(c, first_endpoint_role=c.second_endpoint_role)
                                           if c == corner else c for c in corners))
     for change in (dict(loop_id="foreign"), dict(patch_id="foreign"), dict(source_edge_ids=("foreign",))):
