@@ -124,20 +124,21 @@ def test_a_belt_whose_rims_turn_at_the_bevel_needs_the_role_of_its_strips():
     assert [(b.closed, len(b.rows)) for b in panels.belts(rails)] == [(True, 8)] * 3
 
 
-@pytest.mark.parametrize("rim", (0, 1))
-def test_a_belt_stops_at_a_hinge_only_one_rim_crosses(rim):
+@pytest.mark.parametrize("places, rows", [(((0, 0),), [(False, 8)]), (((0, 1),), [(False, 8)]),
+                                          (((0, 0), (2, 1)), [(False, 2), (False, 6)])])
+def test_a_belt_stops_at_a_hinge_only_one_rim_crosses(places, rows):
     context, _ = _cube()
     relations = context.relation_snapshot
     mesh = relations.line_lattice
     panels = Panels(context.topology_snapshot, relations)
     use_of = {e.id: e.patch_chain_id for e in relations.patch_chain_directional_evidence}
-    side = panels.belts()[0].rows[0][rim]
-    drop = {side.id, panels.over(side).id}
-    nodes = {k: tuple(r for r in found if {use_of[r.first_run_id], use_of[r.second_run_id]} != drop)
+    belt = panels.belts()[0]
+    drop = [{belt.rows[i][rim].id, belt.rows[i + 1][rim].id} for i, rim in places]
+    nodes = {k: tuple(r for r in found if {use_of[r.first_run_id], use_of[r.second_run_id]} not in drop)
              for k, found in mesh.node_relations.items()}
-    assert sum(map(len, mesh.node_relations.values())) - sum(map(len, nodes.values())) == 1
+    assert sum(map(len, mesh.node_relations.values())) - sum(map(len, nodes.values())) == len(places)
     cut = Panels(context.topology_snapshot, replace(relations, line_lattice=replace(mesh, node_relations=nodes))).belts()
-    assert sorted((b.closed, len(b.rows)) for b in cut) == [(False, 8), (True, 8), (True, 8)]
+    assert sorted((b.closed, len(b.rows)) for b in cut) == [*rows, (True, 8), (True, 8)]
 
 
 def test_a_row_that_crosses_a_panel_twice_is_no_belt():

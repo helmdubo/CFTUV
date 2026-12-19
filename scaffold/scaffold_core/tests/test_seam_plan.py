@@ -17,7 +17,7 @@ from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.bevel_binding import bind_bevels
 from scaffold_core.pipeline.bevel_joins import bevel_proposals
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
-from scaffold_core.pipeline.seam_plan import RING_RULE, resolve_seams
+from scaffold_core.pipeline.seam_plan import RING_RULE, _wall_rings, resolve_seams
 from scaffold_core.pipeline.slope_bands import slope_proposals
 from scaffold_core.tests.fixtures.planning import cycle_openings, plan_quilts
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
@@ -272,7 +272,7 @@ def test_a_ring_has_one_side_on_every_wall_and_a_straight_seam_at_every_corner(c
     context, plan, _ = solve(_four_walls(**change))
     following = {a: b for a, (b, _) in context.relation_snapshot.line_lattice.following.items()}
     assert any(closed and len(ids) >= 4 for ids, closed in walks(following, following))  # the foot returns every time
-    assert len(cycle_openings(plan)) == opened
+    assert len(_wall_rings(context, inspect_chain_structure(context))) == len(cycle_openings(plan)) == opened
 
 
 def test_a_ring_over_a_three_sided_panel_is_left_to_the_joins():
@@ -281,10 +281,11 @@ def test_a_ring_over_a_three_sided_panel_is_left_to_the_joins():
     h = 2. ** .5
     points = {"a": (0., 0., 0.), "b": (2., 0., 0.), "c": (2., 3., 0.), "d": (0., 3., 0.), "e": (1., -1., h), "f": (1., 4., h)}
     faces = [("a", "b", "e"), ("b", "c", "f", "e"), ("c", "d", "f"), ("d", "a", "e", "f")]
-    context, plan, _ = solve(_mesh("tent", points, faces, [("a", "e"), ("b", "e"), ("c", "f"), ("d", "f")]))
+    context, plan, _ = solve(_mesh("tent", points, faces, [("a", "e"), ("b", "e"), ("c", "f"), ("d", "f"), ("e", "f")]))
+    assert sorted(len(x.patch_chain_ids) for x in context.topology_snapshot.loops.values()) == [3, 3, 4, 4]
     following = {a: b for a, (b, _) in context.relation_snapshot.line_lattice.following.items()}
     assert any(closed and len(ids) == 4 for ids, closed in walks(following, following))
-    assert cycle_openings(plan) == ()
+    assert _wall_rings(context, inspect_chain_structure(context)) == {} and cycle_openings(plan) == ()
 
 
 def test_same_seam_conflict_refused_in_both_submission_orders():
