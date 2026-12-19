@@ -201,7 +201,8 @@ def test_a_row_of_the_solve_gives_way_to_the_rails(straighten):
     first, *rest = original.constraints
     rowed = replace(original, constraints=(replace(first, rows_a=("row",), rows_b=("row",)), *rest))
     result, _ = apply_profile_rails(plan, rowed, profiles)
-    assert result == expected and all(c.profile_rows for c in result.constraints)
+    assert result == expected and result.constraints == expected.constraints
+    assert all(c.profile_rows for c in result.constraints)
 
 
 def test_never_override_a_guide_or_a_partially_held_pair():

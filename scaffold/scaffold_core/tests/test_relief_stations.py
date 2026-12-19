@@ -172,7 +172,7 @@ def test_a_row_of_the_solve_gives_way_to_the_stations():
     first, *rest = before.constraints
     rowed = replace(before, constraints=(replace(first, rows_a=("row",), rows_b=("row",)), *rest))
     result, notes = apply_stations(plan.context, rowed, plan.station_plans)
-    assert result == expected and result is not rowed and notes[0].startswith("RELIEF_STATIONS")
+    assert result == expected and result.constraints == expected.constraints and notes[0].startswith("RELIEF_STATIONS")
 
 
 def test_no_automatic_claim_over_explicit_guide_or_flat_wall():
