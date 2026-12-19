@@ -6,11 +6,11 @@ Rules:
 - A coarse alignment alone cannot make two measured sides parallel.
 """
 
-from itertools import permutations
+from itertools import islice, permutations
 from math import cos, pi, sin, sqrt
 from types import SimpleNamespace as Record
 
-from scaffold_core.layer_3_relations.line_lattice import partition_lines
+from scaffold_core.layer_3_relations.line_lattice import colour_lines, partition_lines
 from scaffold_core.layer_3_relations.model import RunCornerKind
 
 
@@ -113,3 +113,43 @@ def test_folded_outline_needs_the_other_loop_to_connect_parallel_returns():
     # Three right turns contradict the hole's alignment. It cannot carry x to y.
     lengths.update(a=4., b=4.)
     assert partition(lengths, ("xa", "ab", "bz")) == dict(x=0, a=1, b=0, z=None)
+
+
+def test_the_colouring_reads_the_order_of_lines_and_never_their_names():
+    # Two ties (p q and a b c d), a contradiction inside the tie, a line behind it, and a second component.
+    lines = dict(p=9., q=9., a=4., b=4., c=4., d=4., e=2., x=9., y=1.)
+    pairs = [("p", "q", 1), ("q", "a", 1), ("p", "b", 1), ("b", "a", 0), ("a", "c", 1), ("b", "d", 1), ("d", "e", 0),
+             ("x", "y", 0)]
+    expected = [(dict(p=0, q=1, a=None, b=None)), dict(x=0, y=0)]
+    assert [groups for _, groups in colour_lines(lines, pairs)] == expected
+    seen = set()
+    for names in islice(permutations(lines), 0, None, 997):
+        name = dict(zip(lines, names))
+        for tangled in (pairs, pairs[::-1]):
+            renamed = list(colour_lines({name[k]: v for k, v in lines.items()},
+                                        [(name[b], name[a], parity) for a, b, parity in tangled]))
+            # The same lines in the same places, the order of the groups included: a diagnostic follows it.
+            assert [list(groups.items()) for _, groups in renamed] == \
+                [[(name[k], group) for k, group in groups.items()] for groups in expected]
+            assert [seed for (seed, *_), _ in renamed] == [name["p"], name["x"]]
+        seen.add(names)
+    assert len(seen) > 300
+    # Of two equal lines the first in source order is the seed: it alone can turn, by its place.
+    assert [next(iter(g)) for _, g in colour_lines(dict(q=9., p=9.), [("p", "q", 1)])] == ["q"]
+
+
+def test_the_colouring_gives_every_component_the_heaviest_seed_first_and_its_lines_behind_a_conflict():
+    lines = dict(s=1., a=5., b=3., c=3., d=2., t=7., u=1.)
+    found = list(colour_lines(lines, [("a", "b", 1), ("a", "c", 1), ("b", "c", 1), ("c", "d", 1), ("t", "u", 0)]))
+    assert [(members[0], set(members)) for members, _ in found] == [("t", {"t", "u"}), ("a", {*"abcd"}), ("s", {"s"})]
+    # d stands behind the contradiction: in the component, in no group.
+    assert [groups for _, groups in found] == [dict(t=0, u=0), dict(a=0, b=None, c=None), dict(s=0)]
+
+
+def test_a_line_of_a_parallel_class_votes_for_every_line_of_it():
+    # The anchor p of the class is contradicted by its corners: the class still holds a and b together.
+    lines = dict(r=9., s=8., p=5., a=4., b=3.)
+    clique = [("p", "a", 0), ("p", "b", 0), ("a", "b", 0)]
+    corners = [("r", "s", 1), ("r", "p", 1), ("s", "p", 1), ("r", "a", 1)]
+    (_, groups), = colour_lines(lines, corners + clique)
+    assert groups == dict(r=0, s=1, p=None, a=1, b=1)

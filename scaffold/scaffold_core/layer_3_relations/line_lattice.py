@@ -25,6 +25,7 @@ from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from enum import Enum
 from heapq import heappop, heappush
+from itertools import combinations
 from math import atan2, fsum, isclose, pi
 from types import MappingProxyType
 from typing import Mapping, NamedTuple
@@ -647,17 +648,26 @@ def _parallel_classes(view: _PatchLines, facts, normal, index: _Index, parallel_
     return tuple(classes)
 
 
-def _patch_record(patch_id, view: _PatchLines, groups, components, classes, index, parallel_uncertain) -> PatchLattice:
-    """Supports, their seeds, conflicts and the relation each line entered by, from one partition."""
+def _patch_record(patch_id, view: _PatchLines, classes, index, parallel_uncertain) -> PatchLattice:
+    """Supports, their seeds, conflicts and the relation each line entered by.
+
+    A support is a coloured component (colour_lines) with a relation; supports come in the source order of their
+    first lines. The record keeps a star of each parallel class; a line votes for every line of its class.
+    """
     relations = _patch_relations(view, classes, index, parallel_uncertain)
     adjacent = defaultdict(list)
     for relation in _in_source_order(relations, view.run_order):
         first, second = view.line_of[relation.first_run_id], view.line_of[relation.second_run_id]
         adjacent[first].append((second, relation))
         adjacent[second].append((first, relation))
-    support_of, via, supports = {}, {}, []
-    for seed, component in components:
-        inside = set(component)
+    pairs = [(view.line_of[r.first_run_id], view.line_of[r.second_run_id], r.parity) for r in relations]
+    pairs.extend((a, b, 0) for members in classes for (a, _), (b, _) in combinations(members, 2))
+    coloured = {min(view.order[line] for line in lines): (lines, found)
+                for lines, found in colour_lines(view.strength, pairs) if len(lines) > 1}
+    support_of, via, supports, groups = {}, {}, [], {}
+    for _, (component, found) in sorted(coloured.items()):
+        seed, inside = component[0], set(component)
+        groups.update(found)
         support_of.update(dict.fromkeys(component, len(supports)))
         via.update(_entries(seed, adjacent))
         supports.append(LatticeSupport(seed, tuple(line for line in view.ordered if line in inside),
@@ -804,11 +814,7 @@ def mesh_lattice(
         classes = (tuple((view.line_of[run], run) for run in parallel[patch_id]),) if patch_id in parallel else \
             _parallel_classes(view, facts, boundary_normals(view.runs, geometry).get(patch_id), index,
                               parallel_uncertain)
-        components = []
-        groups = partition_lines(view.runs, view.line_of, view.strength, view.corners, view.bridged,
-                                 rank=view.rank, components=components,
-                                 peers=[[line for line, _ in members] for members in classes])
-        patches.append(_patch_record(patch_id, view, groups, components, classes, index, parallel_uncertain))
+        patches.append(_patch_record(patch_id, view, classes, index, parallel_uncertain))
     patches = tuple(patches)
     line_of = {run: line.id for p in patches for line in p.lines for run in line.run_ids}
     node_relations, following = _node_relations(index)
@@ -1214,6 +1220,51 @@ def _defects(index: _Index):
 # =========================================================================== shared with the solver
 
 
+def colour_lines(strength, pairs):
+    """Two groups over relations between lines (first, second, parity: 0 one group, 1 the other).
+
+    The one colouring of lines: the lattice reads every relation of a patch, the solver (frame_free.island_groups)
+    those of its island that its drift upholds. strength: every line with the length of its tier (_snap), in source
+    order, which decides a tie; the name of a line decides nothing. Yields each component, that of the strongest line
+    first: its lines, the strongest (the seed) first, and the groups of the lines the colouring reached, the seed in
+    group 0. Lines are decided tier by tier from the seed, each by the votes of its decided neighbours; a line whose
+    votes disagree, or contradict a line of its own tier, is None and votes for nobody.
+    """
+    order = {line: (-tier, place) for place, (line, tier) in enumerate(strength.items())}
+    edges = defaultdict(list)
+    for a, b, parity in pairs:
+        if a != b:
+            edges[a].append((b, parity))
+            edges[b].append((a, parity))
+    seen = set()
+    for seed in sorted(order, key=order.__getitem__):
+        if seed in seen:
+            continue
+        lines = [seed]
+        seen.add(seed)
+        for line in lines:  # it grows while it is read
+            for other, _ in edges[line]:
+                if other not in seen:
+                    seen.add(other)
+                    lines.append(other)
+        groups, pending = {}, [(order[seed], 0, seed)]
+        while pending:
+            tier, votes = pending[0][0][0], {}
+            while pending and pending[0][0][0] == tier:
+                _, group, line = heappop(pending)
+                votes[line] = group if votes.get(line, group) == group else None
+            # Check simultaneous votes against each other, unchanged.
+            against = {line for line, group in votes.items() if group is None or any(
+                votes.get(other) is not None and votes[other] != group ^ parity for other, parity in edges[line])}
+            for line, group in votes.items():
+                groups[line] = None if line in against else group
+            for line in votes.keys() - against:
+                for other, parity in edges[line]:
+                    if other not in groups:
+                        heappush(pending, (order[other], groups[line] ^ parity, other))
+        yield lines, groups
+
+
 def boundary_normals(runs, geometry):
     """Keep patch normals where every boundary step preserves its length in projection."""
     normals = {patch: normalize(geometry.patch_facts[patch].normal) for patch in {e.patch_id for e in runs}}
@@ -1316,28 +1367,6 @@ def _support_seed(lengths, edges, parallels):
     return next(line for line in lengths if line in candidates and relative_match(longest - lengths[line], longest))
 
 
-def _components(lengths, edges, parallels):
-    """The components of corners and parallels among the given lines with two lines or more, in their order."""
-    seen, found = set(), []
-    for start in lengths:
-        if start in seen:
-            continue
-        pending, members = [start], []
-        seen.add(start)
-        while pending:
-            line = pending.pop()
-            members.append(line)
-            neighbours = list(edges.get(line, ()))
-            neighbours.extend(other for peers, _ in parallels.get(line, ()) for other, _ in peers)
-            for other in neighbours:
-                if other not in seen and other in lengths:
-                    seen.add(other)
-                    pending.append(other)
-        if len(members) > 1:
-            found.append(members)
-    return found
-
-
 def _parallel_sets(group, directions, drift):
     """Runs of one group can still part by more than the drift. Measure each
     against its longest members, never by chaining near-parallel pairs.
@@ -1371,7 +1400,7 @@ def _parallel_targets(memberships, group, sent):
 
 
 def partition_lines(runs, line_of, lengths, corners, bridged=(), *, chords=(), drift=0.,
-                    direction_by_run=None, flat=(), patch_facts=None, rank=None, components=None, peers=None):
+                    direction_by_run=None, flat=(), patch_facts=None, peers=None):
     """Return the two groups relative to the strongest support, or None on conflict.
 
     Every Layer 3 RIGHT corner and bridged corner between two lines ties
@@ -1384,13 +1413,7 @@ def partition_lines(runs, line_of, lengths, corners, bridged=(), *, chords=(), d
     loops along a common tangent to all faces of the patch. This direction
     is invariant under transport about each hinge.
 
-    The lattice (G0 DD-56) passes rank and peers: lengths snapped to their
-    tiers, and the parallel classes of its patch (lines whose runs agree
-    within the corner tolerance), each class one group. With rank every
-    component of corners and parallels with two lines or more is partitioned
-    from the line rank orders first; components receives (seed, lines) of each
-    in the order of lengths. Without rank only the strongest support is
-    partitioned.
+    peers: groups of parallel lines a declared form names. Only the strongest support is partitioned.
     """
     if not lengths:
         return {}
@@ -1435,52 +1458,45 @@ def partition_lines(runs, line_of, lengths, corners, bridged=(), *, chords=(), d
                 for line, loop in aligned:
                     parallels[line].append((aligned, loop))
 
-    if rank is None:
-        seeds = [_support_seed(lengths, edges, parallels)]
-    else:
-        found = [(_strongest(lines, rank), lines) for lines in _components(lengths, edges, parallels)]
-        if components is not None:
-            components.extend(found)
-        seeds = [seed for seed, _ in found]
     # Decide a line only after its stronger neighbours. Equal candidates
     # that contradict each other cannot be distinguished by their IDs.
     groups = {}
     sent = {}
-    for seed in seeds:
-        pending = [(-lengths.get(seed, 0.), seed, 0)]
-        while pending:
-            priority = pending[0][0]
-            votes = {}
-            while pending and isclose(pending[0][0], priority):
-                _, line, group = heappop(pending)
-                votes[line] = group if votes.get(line, group) == group else None
-            if len(votes) == 1:
-                groups.update(votes)
-            else:
-                # Check simultaneous proposals against the same unchanged votes.
-                witnesses = defaultdict(set)
-                for line, group in votes.items():
-                    if group is not None:
-                        for peers, loop in parallels.get(line, ()):
-                            witnesses[peers, group].add(loop)
-                for line in sorted(votes):
-                    group = votes[line]
-                    if group is None or any(votes.get(other) == group for other in edges.get(line, ())):
-                        groups[line] = None
-                        continue
+    seed = _support_seed(lengths, edges, parallels)
+    pending = [(-lengths.get(seed, 0.), seed, 0)]
+    while pending:
+        priority = pending[0][0]
+        votes = {}
+        while pending and isclose(pending[0][0], priority):
+            _, line, group = heappop(pending)
+            votes[line] = group if votes.get(line, group) == group else None
+        if len(votes) == 1:
+            groups.update(votes)
+        else:
+            # Check simultaneous proposals against the same unchanged votes.
+            witnesses = defaultdict(set)
+            for line, group in votes.items():
+                if group is not None:
                     for peers, loop in parallels.get(line, ()):
-                        opposite = witnesses.get((peers, group ^ 1))
-                        if opposite and (loop is None or opposite != {loop}):
-                            group = None
-                            break
-                    groups[line] = group
-            for line in votes:
-                group = groups[line]
-                if group is None:
+                        witnesses[peers, group].add(loop)
+            for line in sorted(votes):
+                group = votes[line]
+                if group is None or any(votes.get(other) == group for other in edges.get(line, ())):
+                    groups[line] = None
                     continue
-                for proposal, targets in ((group ^ 1, edges.get(line, ())),
-                                          (group, _parallel_targets(parallels.get(line, ()), group, sent))):
-                    for other in targets:
-                        if other not in groups:
-                            heappush(pending, (-lengths.get(other, 0.), other, proposal))
+                for peers, loop in parallels.get(line, ()):
+                    opposite = witnesses.get((peers, group ^ 1))
+                    if opposite and (loop is None or opposite != {loop}):
+                        group = None
+                        break
+                groups[line] = group
+        for line in votes:
+            group = groups[line]
+            if group is None:
+                continue
+            for proposal, targets in ((group ^ 1, edges.get(line, ())),
+                                      (group, _parallel_targets(parallels.get(line, ()), group, sent))):
+                for other in targets:
+                    if other not in groups:
+                        heappush(pending, (-lengths.get(other, 0.), other, proposal))
     return groups
