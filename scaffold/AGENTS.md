@@ -96,7 +96,8 @@ Before coding, read only the routed docs needed for the task.
 |---|---|
 | Any change or review of the core: order of work, proof, report | `SKILL.md` |
 | Any architecture question | `G0.md` |
-| What is open, known debts, traps | `docs/agent_handoff.md` |
+| What is open, known debts, traps | `docs/STATE.md` |
+| The epic and its gates | `docs/GATES.md` |
 | CFTUV migration / bridge | `docs/migration/cftuv_lessons.md` + `docs/migration/cftuv_bridge.md` |
 | CFTUV parity fixtures | `docs/migration/cftuv_parity_fixtures.md` |
 | G1 topology work | `docs/phases/G1_topology_snapshot.md` + `docs/layers/layer_1_topology.md` + `docs/architecture/segmentation_shell_policy.md` |

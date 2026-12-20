@@ -4,6 +4,8 @@ canonical_docs:
   architecture: G0.md
   agent_router: AGENTS.md
   core_work: SKILL.md
+  state: docs/STATE.md
+  gates: docs/GATES.md
 
 phase_allowed_dirs:
   G1:

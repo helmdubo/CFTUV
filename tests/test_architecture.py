@@ -1461,13 +1461,44 @@ def test_mandatory_reading_stays_small():
 
 
 @pytest.mark.parametrize("name, limit", [
-    ("scaffold/docs/agent_handoff.md", 60),  # снимок, а не дневник: строку заменяют, а не дописывают
+    ("scaffold/docs/STATE.md", 60),  # снимок, а не дневник: строку заменяют, а не дописывают
+    ("scaffold/docs/GATES.md", 50),  # одна строка на гейт, закрытые удаляются
     ("scaffold/AGENTS.md", 387),  # храповик: только вниз
 ])
 def test_scaffold_reading_stays_small(name, limit):
     """Снимок состояния был дневником на 1459 строк и говорил неправду о сегодняшнем дне."""
     actual = _line_count(REPO_ROOT / name)
     assert actual <= limit, f"{name}: {actual} строк при пределе {limit}."
+
+
+GATES_DIRECTORY = REPO_ROOT / "scaffold" / "docs" / "gates"
+OPEN_GATE_LIMIT = 5
+GATE_SPEC_LINE_LIMIT = 120
+SNAPSHOT_LINE_CHARACTERS = 300
+
+
+def _gate_specs():
+    return sorted(path for path in GATES_DIRECTORY.glob("*.md") if path.name != "TEMPLATE.md")
+
+
+def test_gate_specs_are_few_short_and_listed():
+    """Спека гейта живёт, пока гейт открыт: закрыли — удалили. Список `GATES.md` и папка говорят одно."""
+    specs = _gate_specs()
+    index = _source_text(REPO_ROOT / "scaffold" / "docs" / "GATES.md")
+    assert len(specs) <= OPEN_GATE_LIMIT, [path.name for path in specs]
+    for path in specs:
+        assert _line_count(path) <= GATE_SPEC_LINE_LIMIT, path.name
+    listed = set(re.findall(r"gates/([\w.-]+\.md)", index)) - {"TEMPLATE.md"}
+    assert listed == {path.name for path in specs}, "GATES.md и docs/gates/ расходятся"
+    assert sum(line.startswith("- ACTIVE") for line in index.splitlines()) <= 1, "активный гейт один"
+
+
+def test_snapshot_lines_are_short():
+    """Предел в строках не ловит дневник в одну строку на десять тысяч знаков."""
+    for path in (REPO_ROOT / "scaffold/docs/STATE.md", REPO_ROOT / "scaffold/docs/GATES.md", *_gate_specs()):
+        long = [number for number, line in enumerate(_source_text(path).splitlines(), 1)
+                if len(line) > SNAPSHOT_LINE_CHARACTERS]
+        assert not long, f"{path.name}: строки {long} длиннее {SNAPSHOT_LINE_CHARACTERS} знаков"
 
 
 LONG_DECISION_CHARACTERS = 400
@@ -1556,9 +1587,9 @@ def test_large_binary_count_does_not_grow():
     )
 
 
-# Столько документов в дереве сейчас: вне `scaffold/` и в нём. Удалили документ — опустите число.
+# Вне `scaffold/` столько документов, сколько есть. Удалили документ — опустите число.
 KNOWN_MARKDOWN_COUNT = 36
-SCAFFOLD_MARKDOWN_COUNT = 35
+SCAFFOLD_MARKDOWN_COUNT = 35  # 30 постоянных и пять мест под спеки открытых гейтов (OPEN_GATE_LIMIT)
 
 
 def _markdown_in_worktree() -> tuple[str, ...]:
