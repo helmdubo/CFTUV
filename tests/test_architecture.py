@@ -1490,11 +1490,11 @@ def test_gate_specs_are_few_short_and_listed():
     assert len(specs) <= OPEN_GATE_LIMIT, [path.name for path in specs]
     for path in specs:
         assert _line_count(path) <= GATE_SPEC_LINE_LIMIT, path.name
-    listed = set(re.findall(r"gates/([\w.-]+\.md)", index)) - {"TEMPLATE.md"}
-    assert listed == {path.name for path in specs}, "GATES.md и docs/gates/ расходятся"
     lines = index.split("\n## Гейты\n", 1)[1].splitlines()
     gates = [line for line in lines if re.match(r"\s*([-*+]|\d+\.)\s", line)]
     assert all(re.fullmatch(r"- (ACTIVE|NEXT) · [^·]+ · ветка [^·]+ · (gates/[\w.-]+\.md|—) · [^·]+", line) for line in gates), gates
+    listed = set(re.findall(r"gates/([\w.-]+\.md)", "\n".join(gates)))
+    assert listed == {path.name for path in specs}, "GATES.md и docs/gates/ расходятся"
     assert sum(line.startswith("- ACTIVE") for line in gates) <= 1, "активный гейт один"
 
 
