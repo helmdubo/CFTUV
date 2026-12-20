@@ -194,10 +194,21 @@ def test_planar_trapezoid_is_untouched(straighten):
     assert apply_profile_rails(plan, original, profiles)[0] is original
 
 
+@pytest.mark.parametrize("straighten", (False, True))
+def test_a_row_of_the_solve_gives_way_to_the_rails(straighten):
+    plan, original, profiles = _solve(_ring(), straighten)
+    expected, _ = apply_profile_rails(plan, original, profiles)
+    first, *rest = original.constraints
+    rowed = replace(original, constraints=(replace(first, rows_a=("row",), rows_b=("row",)), *rest))
+    result, _ = apply_profile_rails(plan, rowed, profiles)
+    assert result == expected and result.constraints == expected.constraints
+    assert all(c.profile_rows for c in result.constraints)
+
+
 def test_never_override_a_guide_or_a_partially_held_pair():
     plan, original, profiles = _solve(_ring(), False)
     first, second, *rest = original.constraints
-    protected = replace(original, constraints=(replace(first, frame="LADDER"), second, *rest),
+    protected = replace(original, constraints=(replace(first, frame="STRIP"), second, *rest),
                         vertices=tuple(p for p in original.vertices
                                        if p.island_id != second.island_id or p.source_vertex_id != "a10"))
     result, notes = apply_profile_rails(plan, protected, profiles)

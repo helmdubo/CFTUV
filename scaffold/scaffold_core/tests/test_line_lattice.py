@@ -21,14 +21,21 @@ from scaffold_core.tests.fixtures.t_vertex_wall import make_t_vertex_wall_source
 from scaffold_core.tests.test_layer_5_runtime import _window_wall_source
 
 
+def _without_supports(relations):
+    """The relations whose lattice knows no support: every line is a direction of its own."""
+    lattice = relations.line_lattice
+    patches = tuple(replace(p, supports=(), lines=tuple(replace(line, group=None, support=None) for line in p.lines))
+                    for p in lattice.patches)
+    return replace(relations, line_lattice=replace(lattice, patches=patches))
+
+
 @pytest.mark.parametrize("source", (make_t_vertex_wall_source, make_capped_square_prism_all_seams_source))
 @pytest.mark.parametrize("connected", (False, True))
 def test_line_groups_are_fixed_before_rigid_placement(monkeypatch, source, connected):
     ctx = run_pass_1_relations(run_pass_0(source()))
     if not connected:
         # The identical source still projects perfectly onto a rectangle.
-        rel = replace(ctx.relation_snapshot, run_corner_relations=(), run_bridged_corner_relations=(),
-                      alignment_classes=())
+        rel = replace(_without_supports(ctx.relation_snapshot), run_corner_relations=(), run_bridged_corner_relations=())
         ctx = replace(ctx, relation_snapshot=rel)
     rigid, = run_skeleton_solve(ctx).skeletons
     monkeypatch.setattr(skeleton, "_unfolded_frame", lambda *args: None)
@@ -49,9 +56,9 @@ def test_two_axes_share_the_original_fits_when_no_metric_is_rejected(monkeypatch
     ctx = run_pass_1_relations(run_pass_0(make_capped_square_prism_all_seams_source()))
     calls, fit = [], axis_solve._lstsq
 
-    def count(equations):
+    def count(equations, asked):
         calls.append(tuple(sorted(equations)))
-        return fit(equations)
+        return fit(equations, asked)
 
     monkeypatch.setattr(skeleton, "_unfolded_frame", lambda *args: None)
     monkeypatch.setattr(axis_solve, "_lstsq", count)
@@ -60,10 +67,10 @@ def test_two_axes_share_the_original_fits_when_no_metric_is_rejected(monkeypatch
     assert all(calls)
 
 
-def test_the_window_requires_a_shared_alignment_before_the_frame_can_anchor_it():
+def test_the_window_requires_a_shared_direction_before_the_frame_can_anchor_it():
     ctx = run_pass_1_relations(run_pass_0(_window_wall_source()))
     full = run_skeleton_solve(ctx)
-    isolated = run_skeleton_solve(replace(ctx, relation_snapshot=replace(ctx.relation_snapshot, alignment_classes=())))
+    isolated = run_skeleton_solve(replace(ctx, relation_snapshot=_without_supports(ctx.relation_snapshot)))
     assert full.skeletons[0].frame == isolated.skeletons[0].frame == "UNFOLDED"
     window = {"v5", "v6", "v9", "v10"}
     assert window <= {p.source_vertex_id for p in full.vertices if p.pinned}
@@ -74,7 +81,7 @@ def test_the_window_requires_a_shared_alignment_before_the_frame_can_anchor_it()
 
 def test_metric_places_each_run_end_once_and_checks_only_supported_directions(monkeypatch):
     ctx = run_pass_1_relations(run_pass_0(_window_wall_source()))
-    ctx = replace(ctx, relation_snapshot=replace(ctx.relation_snapshot, alignment_classes=()))
+    ctx = replace(ctx, relation_snapshot=_without_supports(ctx.relation_snapshot))
     points, directions = [], []
     point = skeleton._IslandFrame.point
     direction = skeleton._IslandFrame.direction
@@ -100,7 +107,7 @@ def test_planar_projection_cannot_sign_the_unordered_rim_of_a_closed_shell():
     ctx = run_pass_1_relations(run_pass_0(make_closed_shared_boundary_loop_source()))
     result = run_skeleton_solve(ctx)
     rim, = (s for s in result.skeletons if s.frame == "FRAME_FREE")
-    assert any(d.startswith("unordered island rail:") for d in rim.diagnostics)
+    assert any(d.startswith("closed island line:") for d in rim.diagnostics)
     assert not rim.orientation_by_run and not rim.axis_a.equations and not rim.axis_b.equations
     assert len(result.vertices) == 4
     assert {p.source_vertex_id for p in result.vertices if p.pinned and p.island_id != rim.island_id} == {
@@ -139,3 +146,22 @@ def test_long_raked_end_cannot_hide_the_shared_generator_of_a_folded_wall_and_it
         assert set(roles[k] for k in window) == {"AXIS_A", "AXIS_B"}
         assert roles["v5"] == roles["v10"] == roles["v3"]
         assert roles["v6"] == roles["v9"]
+
+
+def test_the_two_sides_of_a_seam_come_in_the_source_order_of_their_patches_not_by_id() -> None:
+    # LAT-4 review G: the two sides of one Chain share their smallest Layer 0 edge index; the side whose patch
+    # holds the smaller Layer 0 face index comes first (source_order), never the id.
+    # Face fb comes first in the source but its patch id sorts after fa's.
+    from scaffold_core.layer_3_relations.line_lattice import source_order
+    from scaffold_core.tests.fixtures.strip_patches import _mesh
+
+    points = {"a": (0., 0., 0.), "b": (1., 0., 0.), "c": (1., 1., 0.), "d": (0., 1., 0.), "e": (2., 0., 0.),
+              "f": (2., 1., 0.)}
+    source = _mesh("two_sides", points, {"fb": ["b", "e", "f", "c"], "fa": ["a", "b", "c", "d"]},
+                   seam_edges=(("b", "c"),))
+    context = run_pass_1_relations(run_pass_0(source))
+    runs = context.relation_snapshot.patch_chain_directional_evidence
+    order = source_order(runs, context.topology_snapshot, context.source_snapshot)
+    seam = sorted((e for e in runs if e.source_edge_ids == ("e_b_c",)), key=lambda e: order[e.id])
+    assert [str(e.patch_id) for e in seam] == ["patch:seed:fb", "patch:seed:fa"]
+    assert [e.id for e in seam] != sorted(e.id for e in seam)

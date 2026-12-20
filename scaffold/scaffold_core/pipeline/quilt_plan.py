@@ -19,10 +19,10 @@ from scaffold_core.pipeline.profile_rails import (
 )
 from scaffold_core.pipeline.relief_stations import StationPlan, apply_stations, plan_stations
 from scaffold_core.pipeline.seam_plan import (
-    CycleOpening, ProposalScope, SeamProposal, cycle_proposals, proposal_scope, resolve_seams,
+    SeamProposal, cycle_proposals, proposal_scope, resolve_seams,
 )
 from scaffold_core.pipeline.slope_bands import SlopeBand, check_slope_frames, slope_axes, slope_proposals
-from scaffold_core.pipeline.wall_belts import WallBelt, wall_belt_islands, wall_proposals
+from scaffold_core.pipeline.wall_belts import wall_belt_islands, wall_proposals
 
 
 @dataclass(frozen=True)
@@ -34,19 +34,13 @@ class QuiltPlan:
     belt_islands: tuple[str, ...]
     slopes: tuple[SlopeBand, ...]
     axes: tuple[tuple[str, tuple[str, ...]], ...]
-    wall_belts: tuple[WallBelt, ...]
     walls: frozenset[str]
     profiles: ProfileRailPlan
     checked: frozenset[str]
     notes: tuple[str, ...]
     accepted: tuple[SeamProposal, ...]
     structure: ChainStructure | None = None
-    cycle_openings: tuple[CycleOpening, ...] = ()
     station_plans: tuple[StationPlan, ...] = ()
-
-    @property
-    def scopes(self) -> tuple[ProposalScope, ...]:
-        return tuple(p.scope for p in self.accepted)
 
     @property
     def belt(self):
@@ -83,20 +77,11 @@ def prepare_quilts(context: PipelineContext, binding: BevelBinding | None = None
     structure = inspect_chain_structure(context, binding) if automatic or binding else None
     if binding and not binding.strips:
         notes, binding = ("BEVEL_JOIN_NO_STRIPS",), None
-    elif (binding and automatic and (filters := context.filter_snapshot) and filters.options.intrinsic
-          and not filters.patch_classes):
-        # Keep the measured contacts in structure. No automatic support owns this tie.
-        notes, binding = ("BEVEL_JOIN_AXIS_UNRESOLVED",), None
     proposals = bevel_proposals(context, binding, structure=structure) if binding else ()
     if automatic:
         proposals += tuple(slope_proposals(context)) + tuple(wall_proposals(context, structure=structure))
     context, accepted = resolve_seams(context, proposals)
     return QuiltInput(context, binding, structure, automatic, notes, accepted)
-
-
-def plan_quilts(context: PipelineContext, binding: BevelBinding | None = None, *, automatic=True) -> QuiltPlan:
-    """From classified pass 3 to a single frozen topology."""
-    return assemble_quilts(prepare_quilts(context, binding, automatic=automatic))
 
 
 def assemble_quilts(prepared: QuiltInput) -> QuiltPlan:
@@ -107,11 +92,8 @@ def assemble_quilts(prepared: QuiltInput) -> QuiltPlan:
     belts = tuple(p.evidence for p in prepared.proposals if p.scope.kind == "WALL_BELT")
     # Only now are the joined supports known. A second rim of the same
     # physical belt may require isolating an inclined end as a whole.
-    openings = cycle_proposals(context, structure) if structure else ()
-    context, cycles = resolve_seams(context, openings)
+    cycles = tuple(cycle_proposals(context, structure)) if structure else ()
     notes, refinements = list(prepared.notes), []
-    notes.extend(f"CYCLE_CUT_DEFAULT_LOCAL_POSITION {p.evidence.cut} {p.evidence.position}"
-                 for p in cycles if p.evidence.default_by_position)
     notes.extend(f"CYCLE_CUT_DEFAULT_SOURCE_ORDER {p.evidence.cut}"
                  for p in cycles if p.evidence.default_by_source)
     if binding and automatic:
@@ -120,17 +102,15 @@ def assemble_quilts(prepared: QuiltInput) -> QuiltPlan:
             if proposal.evidence.alignment == 1.:
                 continue
             try:
-                belt = belt_proposal(context, binding, opening=opening, graph=structure)
+                refinements.append(belt_proposal(context, binding, opening, graph=structure))
             except ValueError as exc:
                 if str(exc) not in ("BELT_CUT_AMBIGUOUS", "BELT_CUT_UNSUPPORTED"):
                     raise
                 notes.append(f"{exc} {opening}")
-                continue
-            if belt:
-                refinements.append(belt)
     context, refined = resolve_seams(context, refinements)
     cuts = tuple(replace(p.evidence, plan=context) for p in refined)
-    assembly = build_islands(context, transitions=structure.transitions if structure else ())
+    openings = {p.evidence.cut for p in cycles} - {cut.previous_cut for cut in cuts}
+    assembly = build_islands(context, transitions=structure.transitions if structure else (), openings=openings)
     tied = [d.chain_id for d in assembly.decisions if d.priority_tie]
     if tied:
         notes.append(f"SEAM_PRIORITY_TIE {len(tied)} SOURCE_ORDER")
@@ -157,8 +137,7 @@ def assemble_quilts(prepared: QuiltInput) -> QuiltPlan:
         SeamProposal(proposal_scope(top, "PROFILE_RAIL", (p.patch_id,)), (), p) for p in profiles.proposals
     )
     return QuiltPlan(context, topology, binding, cuts, parts, slopes, tuple(axes.items()),
-                     belts, walls, profiles, checked, tuple(notes), accepted, structure,
-                     tuple(p.evidence for p in cycles), stations)
+                     walls, profiles, checked, tuple(notes), accepted, structure, stations)
 
 
 def solve_quilts(plan: QuiltPlan, *, structural_rows: bool):
@@ -170,7 +149,7 @@ def solve_quilts(plan: QuiltPlan, *, structural_rows: bool):
     check_slope_frames(plan.slopes, result)
     if plan.walls:
         if (result.has_invalid_skeleton(plan.walls)
-                or any(s.rail_frame_conflicts or s.node_frame_mismatches
+                or any(s.line_frame_conflicts or s.node_frame_mismatches
                        for s in result.skeletons if s.island_id in plan.walls)):
             raise ValueError("WALL_BELT_FRAME")
         if not plan.walls <= {s.island_id for s in result.skeletons

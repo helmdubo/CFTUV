@@ -75,22 +75,17 @@ def _scaffold(*, bevels=False, join_bevels=False, marks=False, inspection=False,
         api.mark, api.mark_kind, api.bind_bevels = SourceMark, SourceMarkKind, bind_bevels
         if not (join_bevels or inspection):
             return api
-        from scaffold_core.pipeline.bevel_joins import bevel_proposals, joined_strip_guides
+        from scaffold_core.pipeline.bevel_joins import bevel_proposals
         api.check_bevel_scope = bevel_proposals
-        from scaffold_core.layer_5_runtime.uv_transfer import refine_joined_uvs
-        api.guides, api.refine_joined = joined_strip_guides, refine_joined_uvs
-        if not inspection:
-            return api
-        from scaffold_core.pipeline.inspection import graph_records
-        # The scaffold graph records the relation snapshot no longer stores (LAT-5), rebuilt for a report.
-        api.graph_records = graph_records
         if not graph:
             return api
-        from scaffold_core.pipeline.chain_relations import patch_chain_roles
-        from scaffold_core.pipeline.inspection import inspect_lattice, inspect_nodes, inspect_uncertain
-        from scaffold_core.pipeline.patch_traits import patch_traits
-        from scaffold_core.pipeline.uv_graph import build_uv_graph, patch_chain_labels
+        from scaffold_core.pipeline.display.chain_relations import patch_chain_roles
+        from scaffold_core.pipeline.display.inspection import inspect_lattice, inspect_nodes, inspect_uncertain
+        from scaffold_core.pipeline.display.openings import through_openings
+        from scaffold_core.pipeline.display.patch_traits import patch_traits
+        from scaffold_core.pipeline.display.uv_graph import build_uv_graph, patch_chain_labels
         api.patch_chain_roles, api.patch_traits = patch_chain_roles, patch_traits
+        api.openings = through_openings
         api.uv_graph, api.chain_labels = build_uv_graph, patch_chain_labels
         # The lattice the relation snapshot stores (G0 DD-56): the spines read it, the overlay draws it.
         api.lattice = inspect_lattice

@@ -87,9 +87,8 @@ def host(monkeypatch):
         else:
             monkeypatch.setattr(scaffold_bevel, "query", Mock(return_value=(binding, bevel and inferred)))
         source = NS(faces={"f0": object()})
-        filters = NS(axes={"patch": (1., 0., 0.)})
-        raw = NS(source_snapshot=source, diagnostics=NS(has_blocking=False), filter_snapshot=filters)
-        joined = NS(source_snapshot=source, diagnostics=raw.diagnostics, joined=True, filter_snapshot=filters)
+        raw = NS(source_snapshot=source, diagnostics=NS(has_blocking=False))
+        joined = NS(source_snapshot=source, diagnostics=raw.diagnostics, joined=True)
         read = Mock(side_effect=lambda ctx, api, roles, *_: (raw, "", roles))
         monkeypatch.setattr(uv, "_relations", read)
         belt = NS(anchors=(("p", "a", "b"),)) if case == "belt" else None
@@ -102,7 +101,7 @@ def host(monkeypatch):
                   belt_cuts=(belt,) if belt else (), belt_anchors=belt.anchors if belt else (),
                   belt_islands=("main", "end") if belt else (), checked=frozenset(checked))
         constraints = (NS(island_id="profile", profile_rows=("row",) if case == "profile" else ()),)
-        result = NS(diagnostics=("PIN",), row_diagnostics=("ROW_ALIGNED",), patch_by_source_face={"f0": "p"},
+        result = NS(form_outcomes=(), diagnostics=("PIN",), row_diagnostics=("ROW_ALIGNED",), patch_by_source_face={"f0": "p"},
                     constraints=constraints)
         charts = {key: {"aligned": True} for key in (*plan.belt_islands, *walls)}
         for key in walls:
@@ -117,7 +116,7 @@ def host(monkeypatch):
             sample = measure([(0, "f0", xyz, ((0., 0.), (1., 0.), (0., 1.)), 0, (0, 1, 2))])[0]
             return {key: NS(valid=True, source_degenerate=0, stretch_max=2., stretch_p95=1.25,
                             worst_face=sample.worst_face, stretch_report=sample.stretch_report,
-                            triangle_count=2, flipped=0, collapsed=0, overlaps=0, overlap_pairs=()) for key in keys}
+                            triangle_count=2, flipped=0, collapsed=0, unresolved=0, overlaps=0, overlap_pairs=()) for key in keys}
         quality = report(required)
 
         def stage(context, solution, **kwargs):
@@ -126,13 +125,12 @@ def host(monkeypatch):
             layers.active.uv = (7., 8.)
             return nullcontext(info)
 
-        passes = NS(run_pass_2_features=lambda p, _: p, run_pass_3_filters=lambda p, _: p)
+        passes = NS(run_pass_2_features=lambda p, _: p, run_pass_3_filters=Mock(side_effect=lambda p, _: p))
         api = NS(features=NS, filters=NS, passes=passes, prepare_quilts=Mock(return_value=joined),
                  read_self_seams=Mock(return_value=[]),
                  assemble_quilts=Mock(return_value=plan), solve_quilts=Mock(return_value=(result, ("PLAN_NOTE",))),
                  layout=Mock(return_value=layout), stage=Mock(side_effect=stage), measure=Mock(return_value=quality),
-                 check_walls=Mock(return_value=(("WALL_VERIFIED",), report(walls), set())), guides=Mock(return_value=({}, ())),
-                 refine_joined=Mock(return_value=(("refined",), {"loose": "APPLIED"}, ("STRAIGHTENED",))))
+                 check_walls=Mock(return_value=(("WALL_VERIFIED",), report(walls), set())))
         monkeypatch.setattr(uv.bridge, "_scaffold", lambda **_: api)
         return NS(api=api, raw=raw, joined=joined, read=read, plan=plan, result=result, binding=binding,
                   ctx=ctx, mesh=mesh, layers=layers, before=layers.snapshot(), marks=marks, stage=stage,
@@ -158,7 +156,8 @@ def test_one_plan_one_solve_one_write(host, case, observe):
     api.layout.assert_called_once()
     assert api.layout.call_args.args[1] is h.result
     assert api.layout.call_args.kwargs["mode"] == ("NEAREST" if auto else "OFF")
-    assert api.layout.call_args.kwargs.get("structural_axes") == ({"patch": (1., 0., 0.)} if auto else None)
+    up, = (call.args[1] for call in api.passes.run_pass_3_filters.call_args_list)
+    assert vars(up) == {"world_up": (0., 0., 1.)}  # both buttons and a script: the vertical of the scene
     assert api.layout.call_args.kwargs["band_axes"] == dict(plan.axes)
     assert api.layout.call_args.kwargs["belt_anchors"] == (plan.belt.anchors if plan.belt else ())
     expected = dict(preserve_flags=True, layout=h.info["layout"])
@@ -168,8 +167,6 @@ def test_one_plan_one_solve_one_write(host, case, observe):
         expected.update(wall_islands=plan.walls)
         api.check_walls.assert_called_once_with(h.mesh, h.result, plan.walls, h.info)
     api.stage.assert_called_once_with(h.ctx, h.result, **expected)
-    if h.binding:
-        api.guides.assert_called_once_with(plan.context, h.binding, h.result)
     if h.quality:
         api.measure.assert_called_once_with(h.mesh, h.result, set(h.quality))
     else:
@@ -298,11 +295,22 @@ def test_failed_planning_or_placement_does_not_allocate_a_map(host, case, step, 
     assert not h.layers.events and h.layers.snapshot() == h.before
 
 
+def test_a_triangle_below_the_stored_step_is_a_warning_and_one_more_collapse_is_a_refusal(host):
+    h = host("plain")
+    q = h.quality["plain"]
+    q.collapsed = q.unresolved = 1
+    capture = {}
+    h.build(True, capture)
+    assert h.info["quality"]["plain"]["verdict"] == "WARNING" and h.info["quality"]["plain"]["unresolved"] == 1
+    q.collapsed = 2
+    with pytest.raises(ValueError, match="QUILT_INVALID_UV"):
+        h.build(True, {})
+
+
 @pytest.mark.parametrize("case, failure, error", [
     ("belt", "unaligned", "QUILT_HEIGHT_UNRESOLVED"),
     ("belt", "degenerate", "QUILT_INVALID_UV"),
     ("join", "bad_stitch", "BEVEL_JOIN_BROKEN_EDGE"),
-    ("join", "guides", "BEVEL_JOIN_GUIDE"),
     ("join", "stage", "BEVEL_JOIN_WRITE_ERROR"),
     ("wall", "unaligned", "QUILT_HEIGHT_UNRESOLVED"),
     ("wall", "wall_check", "WALL_BELT_INVALID_UV"),
@@ -348,7 +356,7 @@ def test_late_failure_removes_only_the_new_map_without_retry(host, case, failure
         h.api.stage.side_effect = switch
     else:
         failing = dict(bad_stitch=h.api.measure,
-                       guides=h.api.guides, seed=h.marks.seed_grid)
+                       seed=h.marks.seed_grid)
         failing[failure].side_effect = ValueError(error)
     capture = {}
     with pytest.raises(ValueError, match=error) as rejected:
@@ -367,14 +375,13 @@ def test_late_failure_removes_only_the_new_map_without_retry(host, case, failure
         h.marks.seed_grid.assert_not_called()
 
 
-def test_join_refines_only_unaligned_guides_and_publishes_their_marks(host):
-    h = host("belt")
-    h.api.guides.return_value = ({"end": "aligned", "loose": "unconstrained"}, ("GUIDES",))
-    capture = {}
-    h.build(True, capture)
-    h.api.refine_joined.assert_called_once_with(h.mesh, h.result, {"loose": "unconstrained"}, centered=True)
-    h.marks.seed_grid.assert_called_once_with(h.mesh, ("grid", "refined"))
-    assert h.info["joined_guides"] == {"end": "REFUSED HEIGHT_ALIGNED", "loose": "APPLIED"}
-    assert capture["meta"]["guides"] == ["GUIDES", "JOINED_GUIDES end REFUSED HEIGHT_ALIGNED",
-                                          "STRAIGHTENED", "PLAN_NOTE"]
-    assert h.layers.events == ["new", "write"]
+def test_a_strip_that_kept_its_shape_is_named_in_the_status(host):
+    for outcomes, text in (((), None), ((NS(patch_id="p1", status="APPLIED", reason=""),), None),
+                           ((NS(patch_id="p1", status="APPLIED", reason=""), NS(patch_id="p2", status="REFUSED", reason="RAIL_COLLAPSES"),
+                             NS(patch_id="p3", status="REPLACED", reason="PROFILE_GRID")),
+                            "2 strips not straightened: p2 RAIL_COLLAPSES, p3 PROFILE_GRID")):
+        h = host("join")
+        h.result.form_outcomes = outcomes
+        status, level = h.build(True, {})
+        assert ("not straightened" in status) == (text is not None) and (text or "") in status
+        assert level == ("WARNING" if text else "INFO")

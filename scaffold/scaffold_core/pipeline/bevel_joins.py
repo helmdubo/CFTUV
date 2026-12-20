@@ -13,24 +13,19 @@ from math import fsum
 
 from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
 from scaffold_core.layer_2_geometry.measures import dot, float32_radius
+from scaffold_core.layer_3_relations.line_lattice import chain_order
 from scaffold_core.layer_3_relations.build import is_normal_patch_adjacency
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
-from scaffold_core.layer_4_features.model import FeatureConstraintKind
 from scaffold_core.layer_5_runtime.islands import QuiltTopology, is_rigid_seam, seam_rigidity
-from scaffold_core.layer_5_runtime.pins import SolveResult
-from scaffold_core.layer_5_runtime.skeleton import FRAME_FREE
 from scaffold_core.pipeline.bevel_binding import (
     BevelBinding, BevelChainKind, bevel_transitions, exact_patches, patch_owners,
 )
 from scaffold_core.pipeline.context import PipelineContext
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
-from scaffold_core.layer_3_relations.surface_paths import paired_sections
-from scaffold_core.pipeline.seam_plan import (
-    INCLINED_RULE, SeamProposal, cycle_proposals, proposal_scope, resolve_seams,
-)
+from scaffold_core.pipeline.seam_plan import SeamProposal, proposal_scope
 from scaffold_core.user_filters.build import rail_preferences, rib_preference
 from scaffold_core.user_filters.model import (
-    RULE_BEVEL_WITH_ITS_SURFACES, RULE_PREFER_HORIZONTAL, PatchClass, SeamDirective, SeamDirectiveKind,
+    RULE_BEVEL_WITH_ITS_SURFACES, PatchClass, SeamDirective, SeamDirectiveKind,
 )
 
 _JOIN_RULE = "Join Bevels"
@@ -93,7 +88,8 @@ def _rank_contacts(context, junction, choices, rule):
                     for s in facts[chain].segments)
 
     # Compare every interval with the best measured length. Do not chain near-equalities.
-    best = min(choices)
+    order = chain_order(topology, context.source_snapshot)
+    best = min(choices, key=lambda c: (*c[:-1], order[c[-1]]))
     error = radius(best[-1])
     tied = {c[-1] for c in choices if c[:2] == best[:2] and c[2] - best[2] <= error + radius(c[-1])}
     if len(tied) == 1:
@@ -104,7 +100,7 @@ def _rank_contacts(context, junction, choices, rule):
         starts.extend(c for i, c in enumerate(row) if c in tied and row[i - 1] not in tied)
     if len(starts) == 1:
         return starts[0], rule
-    return min(tied, key=lambda k: sorted(facts[k].source_vertex_run)), f"{rule} BEVEL_JOIN_CONTACT_TIE"
+    return min(tied, key=order.get), f"{rule} BEVEL_JOIN_CONTACT_TIE"
 
 
 def _junction_owner(junction, choices, supports, context, fans):
@@ -270,16 +266,6 @@ def bevel_proposals(context: PipelineContext, binding: BevelBinding, *, structur
     return tuple(proposals)
 
 
-def plan_bevel_joins(context: PipelineContext, binding: BevelBinding, *, structure=None) -> PipelineContext:
-    """Inspect the same attachment and opening decisions without running assembly."""
-    proposals = bevel_proposals(context, binding, structure=structure)
-    if not proposals:
-        return context
-    context, _ = resolve_seams(context, proposals)
-    structure = structure or inspect_chain_structure(context, binding)
-    return resolve_seams(context, cycle_proposals(context, structure))[0]
-
-
 def check_bevel_joins(result: QuiltTopology, binding: BevelBinding, *, notes=None) -> frozenset[str]:
     """Require actual rail attachments and exactly one stitch per junction."""
     sewn = result.stitched_chain_ids
@@ -317,7 +303,6 @@ class BeltCut:
     anchors: tuple[tuple[str, str, str], ...]
     previous_cut: str
     anchor_use_ids: tuple[str, ...]
-    spine_heads: tuple[str, str]
     outer_cuts: frozenset[str]
     rails: frozenset[str]
     wall_use_ids: tuple[tuple[str, str], ...]
@@ -345,7 +330,7 @@ class BeltCut:
         return next(iter(rest)), end
 
 
-def _wall_profile_conflict(facts, a, b, rows, i):
+def _wall_profile_conflict(facts, square, rows, i):
     """Test the straight-row layout hypothesis, before any UV is written.
 
     From the same transverse rib on both rows, the two wall lengths locate
@@ -358,7 +343,7 @@ def _wall_profile_conflict(facts, a, b, rows, i):
     end = max(facts[u.chain_id].length for u in (rows[i].first, rows[i].second))
     for step, rib in ((-1, rows[i-3].end), (1, rows[(i+3) % n].start)):
         wall, profile = rows[(i + 2 * step) % n], rows[(i + step) % n]
-        if not all(any(u is rib and part is None for u, part in spine.portions(True)) for spine in (a, b)):
+        if square[rib.id] != 2:
             return None
         x, y = (facts[u.chain_id] for u in (wall.first, wall.second))
         # Opposite uses walk the two matching bends in reverse directions.
@@ -375,41 +360,27 @@ def _wall_profile_conflict(facts, a, b, rows, i):
     return tuple(walls), tuple(profiles), tuple(supports)
 
 
-def provisional_belt_cuts(plan: PipelineContext):
-    return frozenset(d.chain_id for d in plan.filter_snapshot.directives
-                     if d.rule == INCLINED_RULE and d.kind is SeamDirectiveKind.SPLIT)
-
-
-def belt_proposal(plan: PipelineContext, binding: BevelBinding, *, opening=None, graph=None) -> SeamProposal | None:
-    """Propose detaching one end together with both bevels before the solve.
-
-    Only a reciprocally completed belt can have deviations on both closed spines.
-    Only the planner's own provisional cycle opening may move.
-    """
+def belt_proposal(plan: PipelineContext, binding: BevelBinding, previous: str, *, graph=None) -> SeamProposal:
+    """Propose detaching one end together with both bevels before the solve, in place of the opening `previous`."""
     filters = plan.filter_snapshot
     directives = {d.chain_id: d for d in filters.directives}
-    cuts = provisional_belt_cuts(plan)
-    if opening is not None:
-        cuts = cuts.intersection((opening,))
-    if not cuts:
-        return None
-    if len(cuts) != 1:
-        raise ValueError("BELT_CUT_AMBIGUOUS")
     vertical = {c.patch_id for c in filters.patch_classes if not c.is_bevel and c.patch_class is PatchClass.VERTICAL}
     strips = {s.patch.id for s in binding.strips}
-    previous, = cuts
     joins = {d.chain_id for d in filters.directives if d.kind is SeamDirectiveKind.JOIN}
     if graph is None:
         graph = inspect_chain_structure(plan, binding)
     graph.require_topology(plan)
     candidates = []
-    for a, b, rows in paired_sections(graph):
-        if not (a.status == b.status == "CLOSED" and a.deviations and b.deviations and len(rows) >= 6):
+    # The ends of each side that meet their panel's rims at an exact right angle.
+    square = Counter(u.id for link in graph.links if link.status == "ORTHOGONAL" and link.hinge is None and not link.local
+                     for u in (link.before, link.after))
+    for rows, closed in graph.belts:
+        if not closed or len(rows) < 6:
             continue
         ids = [r.first.patch_id for r in rows]
         rails = tuple(r.start.chain_id for r in rows)
         n = len(rows)
-        if set(rails) - joins != cuts:
+        if not {previous} <= set(rails) <= joins:
             continue
         for i, owner in enumerate(ids):
             if (owner not in vertical or ids[i-1] not in strips or ids[(i+1) % n] not in strips
@@ -417,7 +388,7 @@ def belt_proposal(plan: PipelineContext, binding: BevelBinding, *, opening=None,
                 continue
             uses = (rows[i-1].start, rows[i].start, rows[i].end, rows[(i+1) % n].end)
             local = {u.chain_id for u in uses}
-            if previous not in local or any(directives[k].rule != RULE_BEVEL_WITH_ITS_SURFACES for k in local - cuts):
+            if previous not in local or any(directives[k].rule != RULE_BEVEL_WITH_ITS_SURFACES for k in local):
                 continue
             # Unequal wall arcs alone cannot identify an inclined end. Keep
             # the same four inclined rails between two upright witnesses.
@@ -426,190 +397,25 @@ def belt_proposal(plan: PipelineContext, binding: BevelBinding, *, opening=None,
                    for k in range(-2, 4)):
                 continue
             outer = frozenset((uses[0].chain_id, uses[-1].chain_id))
-            evidence = _wall_profile_conflict(plan.geometry_facts.chain_facts, a, b, rows, i)
+            evidence = _wall_profile_conflict(facts, square, rows, i)
             if evidence is None:
                 continue
             members = {u.patch_id for u in uses}
             members.update(binding.junctions[c.junction_index].id for c in binding.contacts
                            if binding.strips[c.strip_index].patch.id in members and c.sides[0].use.chain_id in joins)
-            candidates.append((outer, members, uses, (a.uses[0].id, b.uses[0].id), frozenset(rails), evidence))
+            candidates.append((outer, members, uses, frozenset(rails), evidence))
     if len(candidates) != 1:
         raise ValueError("BELT_CUT_AMBIGUOUS" if candidates else "BELT_CUT_UNSUPPORTED")
-    outer, members, uses, heads, rails, evidence = candidates[0]
+    outer, members, uses, rails, evidence = candidates[0]
     anchors = []
     for u in uses:
         run = plan.geometry_facts.chain_facts[u.chain_id].source_vertex_run
         anchors.append((u.patch_id, run[0], run[-1]))
-    added = outer - cuts
-    updated = []
-    for d in filters.directives:
-        if d.chain_id in added:
-            updated.append(replace(d, kind=SeamDirectiveKind.SPLIT, rule="Join Bevels: inclined belt support"))
-        elif d.chain_id == previous and previous not in outer:
-            updated.append(replace(d, kind=SeamDirectiveKind.JOIN, rule=RULE_BEVEL_WITH_ITS_SURFACES))
-    cut = next(u.chain_id for u in uses if u.chain_id in added)
-    belt = BeltCut(plan, cut, frozenset(members), tuple(anchors), previous, tuple(u.id for u in uses), heads,
-                   outer, rails, *evidence)
+    updated = [replace(d, kind=SeamDirectiveKind.SPLIT, rule="Join Bevels: inclined belt support")
+               for d in filters.directives if d.chain_id in outer]
+    cut = next(u.chain_id for u in uses if u.chain_id in outer - {previous})
+    belt = BeltCut(plan, cut, frozenset(members), tuple(anchors), previous, tuple(u.id for u in uses), outer,
+                   rails, *evidence)
     patches = {p for d in filters.directives if d.chain_id in rails for p in (d.first_patch_id, d.second_patch_id)}
     scope = proposal_scope(plan.topology_snapshot, "BELT_CUT", patches | members, rails)
     return SeamProposal(scope, tuple(updated), belt)
-
-
-def plan_belt_cut(plan: PipelineContext, binding: BevelBinding, *, opening=None, graph=None) -> BeltCut | None:
-    proposal = belt_proposal(plan, binding, opening=opening, graph=graph)
-    if proposal:
-        context, _ = resolve_seams(plan, (proposal,))
-        return replace(proposal.evidence, plan=context)
-    return None
-
-
-def _guide_sides(context, result, strip):
-    """Four directed sides of one simple owner loop, starting on a rail."""
-    topology, geometry = context.topology_snapshot, context.geometry_facts
-    owner = topology.patches[strip.patch_id]
-    uses = strip.patch_chain_ids
-    groups = strip.side_patch_chain_ids or tuple((u,) for u in uses)
-    if (strip.rail_pair not in (0, 1) or len(groups) != 4 or len(owner.loop_ids) != 1
-            or any(not g for g in groups) or tuple(u for g in groups for u in g) != uses):
-        raise ValueError("STRIP_GUIDE_LOOP")
-    loop = topology.loops[owner.loop_ids[0]].patch_chain_ids
-    if uses[0] not in loop or loop[loop.index(uses[0]):] + loop[:loop.index(uses[0])] != uses:
-        raise ValueError("STRIP_GUIDE_LOOP")
-    groups = groups[strip.rail_pair:] + groups[:strip.rail_pair]
-    sides, seen = [], set()
-    sites, side = set(), []
-    first = tail = None
-    for key in (u for g in groups for u in g):
-        use = topology.patch_chains[key]
-        chain = geometry.chain_facts[use.chain_id]
-        ids = chain.source_vertex_run
-        faces = geometry.patch_chain_facts[key].segment_side_face_ids
-        if (use.patch_id != owner.id or not chain.segments or len(faces) != len(chain.segments)
-                or len(ids) != len(faces) + 1 or None in faces):
-            raise ValueError("STRIP_GUIDE_SIDE")
-        steps = tuple(zip(faces, (s.source_edge_id for s in chain.segments)))
-        if topology.vertices[use.start_vertex_id].source_vertex_ids == (ids[-1],):
-            ids, steps = ids[::-1], steps[::-1]
-        if first is None:
-            first = ids[0]
-        if ((tail is not None and tail != ids[0]) or seen.intersection(ids[:-1])
-                or len(set(ids)) != len(ids)
-                or topology.vertices[use.start_vertex_id].source_vertex_ids != (ids[0],)
-                or topology.vertices[use.end_vertex_id].source_vertex_ids != (ids[-1],)):
-            raise ValueError("STRIP_GUIDE_LOOP")
-        seen.update(ids[:-1])
-        tail = ids[-1]
-        # Without a loop tessellation there is no proof that straightening
-        # three sites of the same polygon leaves its triangles nondegenerate.
-        sites.update(ids)
-        if any(len(sites.intersection(context.source_snapshot.faces[f].vertex_ids)) >= 3
-               for f in owner.source_face_ids):
-            raise ValueError("STRIP_GUIDE_FACE_COLLAPSE_RISK")
-        for (face, edge), a, b in zip(steps, ids, ids[1:]):
-            poly = context.source_snapshot.faces[face]
-            if (result.patch_by_source_face.get(face) != owner.id or edge not in poly.edge_ids
-                    or {a, b} != set(context.source_snapshot.edges[edge].vertex_ids)
-                    or a not in poly.vertex_ids
-                    or poly.vertex_ids[(poly.vertex_ids.index(a) + 1) % len(poly.vertex_ids)] != b):
-                raise ValueError("STRIP_GUIDE_SIDE")
-        side.extend(steps)
-        if key == groups[len(sides)][-1]:
-            sides.append(tuple(side))
-            sites, side = set(), []
-    if tail != first:
-        raise ValueError("STRIP_GUIDE_LOOP")
-    return tuple(sides)
-
-
-def joined_strip_guides(context: PipelineContext, binding: BevelBinding, result: SolveResult):
-    """Editable post-fill guides for a free quilt with one owner and bevel leaves.
-
-    A junction may hang from one attached strip by a single belt contact.
-    The ordinary shared-patch STRAIGHT_STRIP layout stays suppressed. These
-    (face, edge) pairs request marks on the owner's side of the existing UV.
-    """
-    if any(fact is None for fact in (context.feature_snapshot, context.filter_snapshot,
-                                     context.topology_snapshot, context.geometry_facts, context.source_snapshot)):
-        return {}, ("STRIP_GUIDE_CONTEXT",)
-    leaves = {s.patch.id: s for s in binding.strips}
-    roles = set(leaves) | {p.id for p in binding.junctions}
-    candidates = defaultdict(list)
-    for item in context.feature_snapshot.constraints:
-        if item.kind is FeatureConstraintKind.STRAIGHT_STRIP and item.patch_id not in roles:
-            if item.patch_id not in result.assembly.island_by_patch_id:
-                return {}, (f"STRIP_GUIDE_MISSING_FACT {item.patch_id}",)
-            candidates[result.assembly.island_by_patch_id[item.patch_id]].append(item)
-    joined = {d.chain_id for d in context.filter_snapshot.directives
-              if d.kind is SeamDirectiveKind.JOIN and d.rule in (RULE_BEVEL_WITH_ITS_SURFACES, RULE_PREFER_HORIZONTAL)}
-    belt = {d.chain_id for d in context.filter_snapshot.directives
-            if d.kind is SeamDirectiveKind.JOIN and d.rule == _BELT_RULE}
-    attached = defaultdict(list)
-    for contact in binding.contacts:
-        if (not contact.sides or not 0 <= contact.strip_index < len(binding.strips)
-                or not 0 <= contact.junction_index < len(binding.junctions)):
-            continue
-        leaf = binding.strips[contact.strip_index]
-        node = binding.junctions[contact.junction_index]
-        side = {"START": leaf.start, "END": leaf.end}.get(contact.end)
-        if side is contact.sides and side[0].use.chain_id in result.stitched_chain_ids:
-            attached[node.id].append((leaf, side))
-    skeletons = {s.island_id: s for s in result.skeletons}
-    pinned = {p.island_id for p in result.vertices if p.pinned}
-    unresolved = {s.island_id for s in result.constraints if any(r.issues for r in s.runs)}
-    guides, notes = {}, []
-    for island in sorted(result.assembly.islands, key=lambda x: x.id):
-        key = island.id
-        if key not in candidates or len(island.patch_ids) < 2:
-            continue
-        try:
-            if len(candidates[key]) != 1:
-                raise ValueError("STRIP_GUIDE_MULTIPLE_OWNERS")
-            strip = candidates[key][0]
-            other = set(island.patch_ids) - {strip.patch_id}
-            if strip.patch_id not in island.patch_ids or not other <= roles or strip.free_end_patch_chain_ids:
-                raise ValueError("STRIP_GUIDE_UNSUPPORTED_PROFILE")
-            sk = skeletons[key]
-            if sk.frame != FRAME_FREE or key in pinned or sk.ladder_pins or sk.ladder_ties:
-                raise ValueError("STRIP_GUIDE_FIXED")
-            if (key in unresolved or sk.node_frame_mismatches or sk.rail_frame_conflicts
-                    or sk.axis_a.contradiction_by_run or sk.axis_b.contradiction_by_run
-                    or result.axis_parallel_violations or result.seam_length_mismatches):
-                raise ValueError("STRIP_GUIDE_CONFLICT")
-            sewn = set(island.stitched_chain_ids)
-            if len(sewn) != len(other) or not sewn <= (joined | belt) & result.stitched_chain_ids:
-                raise ValueError("STRIP_GUIDE_NOT_JOINED")
-            remaining = sewn.copy()
-            for pid in sorted(other - leaves.keys()):
-                if len(attached[pid]) != 1:
-                    raise ValueError("STRIP_GUIDE_JUNCTION")
-                leaf, side = attached[pid][0]
-                chain = side[0].use.chain_id
-                edges = {s.edge_id for s in side}
-                if (leaf.patch.id not in other or chain not in remaining or chain not in belt
-                        or len(side) != len(edges) or edges & result.uv_cut_source_edge_ids
-                        or edges != set(context.topology_snapshot.chains[chain].source_edge_ids)
-                        or any(s.use is not side[0].use or s.use.patch_id != leaf.patch.id
-                               or s.opposite is None or s.opposite.patch_id != pid for s in side)):
-                    raise ValueError("STRIP_GUIDE_JUNCTION")
-                remaining.remove(chain)
-            for pid in sorted(other & leaves.keys()):
-                leaf = leaves[pid]
-                rails = [rail for rail in (leaf.rail_a, leaf.rail_b) if rail and rail[0].use.chain_id in sewn]
-                if len(rails) != 1:
-                    raise ValueError("STRIP_GUIDE_ATTACHMENT")
-                rail = rails[0]
-                chain = rail[0].use.chain_id
-                use = rail[0].opposite
-                edges = {s.edge_id for s in rail}
-                if (chain not in remaining or chain not in joined or use is None or use.id not in strip.patch_chain_ids
-                        or len(rail) != len(edges) or edges & result.uv_cut_source_edge_ids
-                        or edges != set(context.topology_snapshot.chains[chain].source_edge_ids)
-                        or any(s.opposite is not use or s.use.patch_id != pid for s in rail)):
-                    raise ValueError("STRIP_GUIDE_ATTACHMENT")
-                remaining.remove(chain)
-            guides[key] = _guide_sides(context, result, strip)
-        except KeyError:
-            notes.append(f"STRIP_GUIDE_MISSING_FACT {key}")
-        except ValueError as exc:
-            notes.append(f"{exc} {key}")
-    return guides, tuple(notes)

@@ -9,10 +9,8 @@ Rules:
 from __future__ import annotations
 
 import ast
-import json
 from pathlib import Path
 
-from scaffold_core.pipeline.inspection import graph_records
 from scaffold_core.ids import ChainId, SourceEdgeId, SourceVertexId
 from scaffold_core.layer_1_topology.build import build_topology_snapshot
 from scaffold_core.layer_2_geometry.build import build_geometry_facts
@@ -22,7 +20,6 @@ from scaffold_core.layer_3_relations.chain_refinement import (
     build_chain_directional_runs,
 )
 from scaffold_core.layer_3_relations.patch_chain_shape import build_patch_chain_shape_relations
-from scaffold_core.pipeline.inspection import inspect_pipeline_context
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.closed_shared_loop import make_closed_shared_boundary_loop_source
 from scaffold_core.tests.test_layer_5_runtime import DATA, _load_capture
@@ -36,8 +33,6 @@ FORBIDDEN_TOKENS = frozenset({
     "WALL",
     "FLOOR",
     "SLOPE",
-    "AlignmentClass",
-    "PatchAxes",
     "WorldOrientation",
     "WORLD_UP",
     "Feature",
@@ -75,7 +70,7 @@ def test_opposite_patch_chain_orientation_reverses_direction_and_endpoints() -> 
     snapshot = build_relation_snapshot(topology, geometry)
     parent_run = next(
         run
-        for run in graph_records(topology, geometry, snapshot).chain_directional_runs
+        for run in build_chain_directional_runs(topology, geometry, snapshot.patch_chain_shape_relations)
         if run.source_edge_ids == (SourceEdgeId("e10"),)
     )
 
@@ -127,29 +122,6 @@ def test_patch_chain_directional_evidences_do_not_change_layer_1_identity() -> N
     assert dict(topology.patch_chains) == original_patch_chains
     assert dict(topology.loops) == original_loops
     assert dict(topology.patches) == original_patches
-
-
-def test_inspection_json_includes_patch_chain_directional_evidence() -> None:
-    context = run_pass_1_relations(
-        run_pass_0(make_closed_shared_boundary_loop_source())
-    )
-
-    report = inspect_pipeline_context(context, detail="full")
-
-    json.dumps(report)
-    relations = report["relations"]
-    assert relations["chain_directional_run_count"] == 4
-    assert relations["patch_chain_directional_evidence_count"] == 8
-    first_directional_evidence = relations["patch_chain_directional_evidence"][0]
-    assert first_directional_evidence["id"].startswith("patch_chain_directional_evidence:")
-    assert first_directional_evidence["directional_run_id"].startswith("directional_run:chain:e10:e9:e6:e7:")
-    assert first_directional_evidence["parent_chain_id"] == "chain:e10:e9:e6:e7"
-    assert first_directional_evidence["source_edge_ids"] == ["e10"]
-    assert first_directional_evidence["segment_indices"] == [0]
-    assert first_directional_evidence["length"] == 1.0
-    assert first_directional_evidence["orientation_sign"] in (-1, 1)
-    assert "patch_id" in first_directional_evidence
-    assert "loop_id" in first_directional_evidence
 
 
 def test_chain_refinement_code_does_not_introduce_deferred_semantic_terms_for_directional_evidence_items() -> None:

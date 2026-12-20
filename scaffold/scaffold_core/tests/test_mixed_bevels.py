@@ -17,10 +17,10 @@ from scaffold_core.layer_4_features.bevel_boundaries import seam_network
 from scaffold_core.layer_4_features.model import BevelBoundary, BevelEvidenceSource, FeatureKind
 from scaffold_core.pipeline.bevel_binding import bevel_transitions, bind_bevels
 from scaffold_core.pipeline.bevel_joins import check_bevel_joins
-from scaffold_core.pipeline.bevel_profiles import bevel_profiles
 from scaffold_core.pipeline.passes import run_pass_2_features, run_pass_3_filters
-from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
+from scaffold_core.pipeline.quilt_plan import solve_quilts
 from scaffold_core.tests.fixtures.bevel_patches import make_corner_bevel_source, make_open_slab_source
+from scaffold_core.tests.fixtures.planning import plan_quilts
 from scaffold_core.tests.fixtures.quad_ladders import make_quad_grid_source, make_quad_ring_source
 from scaffold_core.tests.test_bevel_belt_loops import _cube
 from scaffold_core.tests.test_bevel_binding import REQUEST, _context
@@ -65,14 +65,12 @@ def test_closed_components_preserve_actual_owners_and_rails(mode):
     assert len(binding.strips) == 12 and len(binding.junctions) == 8 and len(binding.contacts) == 24
     assert {r.source for r in binding.feature_roles} == {BevelEvidenceSource.SEAM_NETWORK}
     assert all(t.supported and len(t.whole_slots) == 4 for t in bevel_transitions(context, binding))
-    profiles = bevel_profiles(context, binding)
-    assert len(profiles) == 24 and all(p.status == "MEASURED" for p in profiles)
     features, result = _plan(context, binding)
     _, before = _plan(original, explicit)
     assert result.stitched_chain_ids == before.stitched_chain_ids
     for record in features.bevels:
         if record.kind is FeatureKind.BEVEL_JUNCTION:
-            assert len(record.joined_strips) == 3 and all(c.strip_end for c in record.joined_strips)
+            assert len(record.joined_strips) == 3
         else:
             assert record.rail_a_patch_chain_ids and record.rail_b_patch_chain_ids
             assert record.end_a_patch_chain_ids and record.end_b_patch_chain_ids
@@ -108,7 +106,7 @@ def test_open_strip_needs_evidence_beyond_its_two_supports(mode):
     marked = _context(_split(make_corner_bevel_source(rows=3, marked=True), mode))
     marked_features = run_pass_2_features(marked).feature_snapshot
     role, = marked_features.bevels
-    assert role.rail_a_patch_chain_ids and role.rail_b_patch_chain_ids and not marked_features.constraints
+    assert role.rail_a_patch_chain_ids and role.rail_b_patch_chain_ids and not marked_features.forms
 
 
 def test_interior_diagonal_slit_and_broken_group_are_not_profile_evidence():
@@ -138,7 +136,6 @@ def test_ring_needs_both_whole_loops_and_an_unambiguous_phase():
         binding = bind_bevels(ctx, **kwargs, rails=(("RING", left, right, (), ()),))
         strip, = binding.strips
         assert strip.reading.is_closed and not strip.start and not strip.end
-        assert all(p.status == "RING" for p in bevel_profiles(ctx, binding))
     with pytest.raises(ValueError, match="BEVEL_BIND_BOUNDARY_MISMATCH"):
         bind_bevels(ctx, **kwargs, rails=(("RING", a, b[1:] + b[:1], (), ()),))
     assert not _infer(ctx).strips
@@ -158,20 +155,6 @@ def test_open_slab_without_existing_boundaries_is_not_a_network():
     slab = _split(make_open_slab_source())
     for marks in (slab.marks, ()):
         assert not _infer(_context(replace(slab, marks=marks))).strips
-
-
-def test_ambiguous_intrinsic_axis_preserves_evidence_and_ordinary_assembly():
-    original, _ = _cube()
-    context = _context(_split(original.source_snapshot))
-    binding = _infer(context)
-    features = run_pass_2_features(replace(context, bound_bevel_roles=binding.feature_roles))
-    classified = run_pass_3_filters(features, FilterOptions(intrinsic=True))
-    plan = plan_quilts(classified, binding)
-    assert plan.binding is None and plan.structure.bevel_binding is binding
-    assert len(plan.structure.bevel_transitions) == 12
-    result, notes = solve_quilts(plan, structural_rows=False)
-    assert "BEVEL_JOIN_AXIS_UNRESOLVED" in notes
-    assert result.uv_cut_source_edge_ids == plan_quilts(classified).topology.uv_cut_source_edge_ids
 
 
 def test_exact_contact_tie_is_independent_of_coordinate_basis():
@@ -203,13 +186,13 @@ def test_excluded_contact_anchors_identical_owners_after_edge_id_permutation(ang
                              for k, f in source.faces.items()},
                       marks=tuple(replace(m, target_id=rename[m.target_id]) for m in source.marks))
 
-    def owners(context):
+    def owners(context, up):
         binding = _infer(context)
         features = run_pass_2_features(replace(context, bound_bevel_roles=binding.feature_roles))
-        plan = plan_quilts(run_pass_3_filters(features, FilterOptions(intrinsic=True)), binding)
+        plan = plan_quilts(run_pass_3_filters(features, FilterOptions(world_up=up)), binding)
         result = {frozenset(context.source_snapshot.edges[s.edge_id].vertex_ids)
                   for c in binding.contacts for s in c.sides if s.use.chain_id in plan.topology.stitched_chain_ids}
         assert len(result) == 8
         return result
 
-    assert owners(original) == owners(_context(changed))
+    assert owners(original, (0., 0., 1.)) == owners(_context(changed), rotated(0., 0., 1.))

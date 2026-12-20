@@ -21,7 +21,7 @@ It must fail on:
 
 - future-phase directories during G1;
 - lower layers importing higher layers;
-- layer files importing `pipeline.passes` or `pipeline.validator`;
+- layer files importing `pipeline.passes`;
 - `model.py` files importing builders, pipeline, higher layers or Blender modules;
 - forbidden generic module names like `utils.py`, `helpers.py`, `manager.py`, `service.py`.
 
@@ -67,9 +67,9 @@ Tier 1 - Synthetic core tests
   small explicit fixtures
   pure Python only
 
-Tier 2 - Compact pipeline reports
-  inspection summaries
-  stable report fields
+Tier 2 - Pipeline records on recorded meshes
+  fields of the records, not a report
+  views of pipeline/display
   no Blender required
 
 Tier 3 - Headless Blender smoke
@@ -92,8 +92,8 @@ python dev/tools/blender_smoke/run_smoke.py <file.blend> --seamed --write-uv \
 
 An unchanged run prints two lines. Rewrite the baseline with
 `--update-baseline` only when a behavior change is intended, and record the
-diff in the plan. Hard Tier 3 invariants: `opposite_side_families`,
-`axis_violations`, `seam_mismatches` and `foreign_loops_changed` are 0.
+diff in the plan. Hard Tier 3 invariants: `axis_violations`,
+ `seam_mismatches` and `foreign_loops_changed` are 0.
 
 Real-mesh Tier 2 captures from `buildings.blend` live in
 `scaffold_core/tests/data/artist_walls_*.json`; dump new ones with

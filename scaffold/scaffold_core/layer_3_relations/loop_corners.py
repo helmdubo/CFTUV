@@ -4,18 +4,14 @@ Layer: 3 - Relations
 Rules:
 - Build patch-local LoopCorner records from final PatchChains.
 - Do not mutate Layer 1 topology.
-- Do not build ScaffoldNode, ScaffoldEdge, feature, runtime, solve or UV data.
+- Do not build feature, runtime, solve or UV data.
 """
 
 from __future__ import annotations
 
-from scaffold_core.core.evidence import Evidence
 from scaffold_core.layer_1_topology.model import SurfaceModel
 from scaffold_core.layer_1_topology.queries import patch_chain_vertices
 from scaffold_core.layer_3_relations.model import LoopCorner
-
-
-POLICY_NAME = "g3c6_loop_corners"
 
 
 def build_loop_corners(topology: SurfaceModel) -> tuple[LoopCorner, ...]:
@@ -30,22 +26,10 @@ def build_loop_corners(topology: SurfaceModel) -> tuple[LoopCorner, ...]:
             next_start, _next_end = patch_chain_vertices(topology, next_patch_chain_id)
             corners.append(
                 LoopCorner(
-                    id=f"loop_corner:{loop.id}:{position}",
                     patch_id=loop.patch_id,
-                    loop_id=loop.id,
                     vertex_id=next_start,
                     previous_patch_chain_id=previous_patch_chain_id,
                     next_patch_chain_id=next_patch_chain_id,
-                    position_in_loop=position,
-                    evidence=(_evidence(),),
                 )
             )
     return tuple(corners)
-
-
-def _evidence() -> Evidence:
-    return Evidence(
-        source="layer_3_relations.loop_corners",
-        summary="patch-local transition between adjacent PatchChains",
-        data={"policy": POLICY_NAME},
-    )

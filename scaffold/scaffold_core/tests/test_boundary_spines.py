@@ -6,16 +6,16 @@ Rules:
 - Prove that local evidence cannot turn a whole border into an axis.
 """
 
-from dataclasses import replace
 from math import cos, radians, sin
 
 import pytest
 
 from scaffold_core.layer_3_relations import roundoff
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
+from scaffold_core.pipeline.display.spines import surface_spines
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.strip_patches import _mesh
-from scaffold_core.tests.test_lattice_invariance import damaged
+from scaffold_core.tests.test_lattice_invariance import without_step
 
 
 def _panels(seam, reverse=False):
@@ -49,7 +49,7 @@ def test_compound_spines_and_local_ribs_keep_physical_witnesses(monkeypatch, sea
         ctx = run_pass_1_relations(run_pass_0(src))
         graph = inspect_chain_structure(ctx)
         topo = ctx.topology_snapshot
-        paths = [s for s in graph.spines if len(s.uses) > 1]
+        paths = [s for s in surface_spines(ctx, graph) if len(s.uses) > 1]
         assert len(paths) == 2
         assert all(s.straighten_candidate and s.plane.status == "COLLINEAR" for s in paths)
         by_edges = {tuple(_edges(topo, s)): _edges(topo, s, True) for s in paths}
@@ -60,29 +60,23 @@ def test_compound_spines_and_local_ribs_keep_physical_witnesses(monkeypatch, sea
             }
         else:
             assert by_edges["e_a_b", "e_b_c"] == ["e_c_d"]
-        ids = set()
-        for spine in paths:
-            for ribs, role in ((False, "Spine"), (True, "Rib")):
-                for use, part in spine.portions(ribs):
-                    if part:
-                        assert part.one_sided and part.endpoints and part.terminal_edges
-                        assert (part.key, role) in graph.span_roles[use.id]
-                        ids.add((use.id, role, part.key))
+        ids = {(use.id, ribs, part.key) for spine in paths for ribs in (False, True)
+               for use, part in spine.portions(ribs) if part and part.one_sided and part.endpoints and part.terminal_edges}
+        assert ids
         signatures.append((topo, by_edges, ids))
     assert signatures[0] == signatures[1] == signatures[2]
 
 
-@pytest.mark.parametrize("copies", [0, 2])
-def test_missing_or_duplicate_crossing_cannot_certify_a_local_continuation(copies):
+def test_a_line_that_stops_cannot_certify_a_local_continuation():
     ctx = run_pass_1_relations(run_pass_0(_panels("bc")))
     graph = inspect_chain_structure(ctx)
-    link, = (l for l in graph.links if l.local and l.status == "CONTINUES"
-             and l.crossing.kind == "IN_PATCH_GEODESIC")
-    rel = ctx.relation_snapshot
-    families = tuple(replace(f, crossing_records=tuple(
-        c for c in f.crossing_records for _ in range(copies if c is link.crossing else 1)))
-        for f in rel.connected_direction_families)
-    paths = inspect_chain_structure(damaged(ctx, connected_direction_families=families)).spines
+    link, = (l for l in graph.links if l.local and l.status == "CONTINUES" and l.hinge is None)
+    assert link.goes_on
+    following = ctx.relation_snapshot.line_lattice.following
+    pair = link.relation.first_run_id, link.relation.second_run_id
+    arriving = next(a for a in pair if following.get(a, (None,))[0] in pair)
+    stopped = without_step(ctx, arriving)
+    paths = surface_spines(stopped, inspect_chain_structure(stopped))
     assert [_edges(ctx.topology_snapshot, s) for s in paths if len(s.uses) > 1] == [["e_c_d", "e_c_i"]]
 
 
@@ -92,28 +86,28 @@ def test_features_and_solver_do_not_classify_from_a_parent_chain_hint():
 
     core = Path(__file__).resolve().parents[1]
     readers = set()
-    for layer in ("layer_4_features", "layer_5_runtime", "pipeline"):
+    for layer in ("layer_4_features", "user_filters", "pipeline", "layer_5_runtime"):
         for path in (core / layer).rglob("*.py"):
             tree = ast.parse(path.read_text(encoding="utf-8"))
             if any(isinstance(node, ast.Attribute) and node.attr == "shape_hint" for node in ast.walk(tree)):
                 readers.add(path.relative_to(core).as_posix())
-    assert readers <= {"pipeline/inspection.py"}  # Raw evidence shown in the inspector.
+    assert not readers
 
 
 def test_graph_keeps_local_contacts_separate_from_end_to_end_springs():
     from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
     from scaffold_core.pipeline.passes import run_pass_2_features
-    from scaffold_core.pipeline.uv_graph import build_uv_graph
+    from scaffold_core.pipeline.display.uv_graph import build_uv_graph
 
     ctx = run_pass_2_features(run_pass_1_relations(run_pass_0(_panels("be"))))
     graph = build_uv_graph(ctx, None, run_skeleton_solve(ctx))
     rows = [node["attrs"] for node in graph["nodes"] if node["kind"] == "pChain"]
-    # The 40 degree kink is a free slot between two local ribs.
+    # The side with the two 40 degree kinks is one curve piece: the lines beside it have a role, it has none.
     border, = (row for row in rows if "e_g_h" in row["source_edge_ids"])
     assert not border["structure_roles"]
     roles = {border["source_edge_ids"][i]: part["role"]
              for part in border["structure_intervals"] for i in part["segments"]}
-    assert roles == {"e_a_b": "Spine", "e_e_f": "Spine", "e_a_g": "Rib", "e_f_h": "Rib"}
+    assert roles == {"e_a_b": "Spine", "e_e_f": "Spine"}
     assert len(rows) == 4 and all(row["turn_to_next_intervals"] for row in rows)
     across = [node["attrs"] for node in graph["nodes"] if node["kind"] == "Relation"
               and node["attrs"].get("status") == "CONTINUES"]

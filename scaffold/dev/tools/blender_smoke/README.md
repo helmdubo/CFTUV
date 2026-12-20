@@ -38,9 +38,7 @@ Options:
                     outside the solved faces changed (foreign_loops_changed)
 --straighten-strips run Pass 2 with FeatureOptions(straighten_strips=True) and
                     add metric strip_islands; default off keeps baselines.
-                    Smoke runs Layer 4 only with this flag: without it, it
-                    does not exercise bevel strips at all, although
-                    Straighten Bevel Strips is on by default everywhere else
+                    Smoke runs Layer 4 only with this flag
 --world-up X,Y,Z    run Pass 2 and the Pass 3 user filter with this up axis and
                     add metrics filter_split / filter_join; default off keeps
                     baselines (the pipeline default is no filter). The axis is
@@ -115,7 +113,6 @@ about 3 s to the run.
   `scaffold_core/tests/data/bevel_cases/` with their Face Strength marks and
   ground truth; it never saves a .blend.
 - `probes/` holds capture replays for measuring open items:
-  `probes/cross_island.py DIR` (families across islands),
   `probes/diag_census.py DIR` (island diagnostics, OBLIQUE runs) and
   `probes/chain_shape.py DIR` (PatchChain shape pieces, law mismatches).
 
@@ -123,16 +120,13 @@ about 3 s to the run.
 
 ```text
 faces, shells, patches, chains       Layer 0/1 scope actually read
-families, family_max                 ConnectedDirectionFamily count and size
-opposite_side_families               FAMILY_SPANS_OPPOSITE_PATCH_SIDES diagnostics (must be 0)
 islands, pinned                      G5a assembly and pinned vertices
 solve_diagnostics, first_solve_...   Layer 5 degradation diagnostics
 axis_violations, seam_mismatches     G5a invariants (must be 0)
 residual_max / residual_ok           lstsq residual; only residual_ok is baselined
 written_loops, pinned_loops          UV write summary (--write-uv)
-strip_islands                        islands laid by a STRAIGHT_STRIP constraint (--straighten-strips)
-ladder_islands                       islands laid by a STRAIGHT_LADDER constraint, a marked bevel strip (--straighten-strips)
-bevel_ladder_constraints             STRAIGHT_LADDER constraints emitted by Layer 4 (--straighten-strips)
+strip_islands                        islands whose every patch has a declared form (--straighten-strips)
+forms_applied, forms_refused         declared forms laid, and not laid (--straighten-strips)
 foreign_loops_changed                loops outside the solved faces touched (must be 0)
 filter_split, filter_join            SeamDirectives of the user filter (--world-up)
 seam_flags_changed                   seam flags that differ after write_quilt_uvs (--unwrap-quilts, must be 0)
@@ -149,18 +143,16 @@ rigid_islands                        islands with a rigid unfolded frame
 island_lines                         families split at the seams each island cuts
 axis_runs, oblique_runs              runs with / without an island axis
 bipartition_conflicts                frame-free axis conflicts (curved islands)
-lines_not_straight                   island lines whose members disagree in the frame
 patches_outside_frame                warped n-gons and patches behind a bent hinge
 node_frame_mismatches                solve nodes whose occurrences sit apart in the frame (must be 0)
 ```
 
-Island rail metrics (plan Slice O) check the Layer 3 rails cut by each
-island (`cut_scaffold_rail`) against the island lines and the frame:
+Line metrics check the island lines (the lines of the lattice cut where the
+island does not stitch, G0 DD-47) against the frame:
 
 ```text
-island_rails                         island rail segments with two or more runs
-unordered_island_rails               of those, segments left unordered (branch or uncut loop)
-rail_frame_conflicts                 rails that split an island line or run against the frame (must be 0)
+closed_island_lines                  lines the island leaves without ends: unsigned
+line_frame_conflicts                 lines that run against the frame (must be 0)
 ```
 
 Corner turn metrics read the Layer 3 RIGHT run corners and bridged right

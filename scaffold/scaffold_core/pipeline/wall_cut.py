@@ -157,7 +157,7 @@ def _local_context(context, seam, patches, chains, cycle):
     if any(len(incidence[e]) > 2 for e in edges):
         raise ValueError("WALL_CUT_NOT_A_CLOSED_BELT")
     _check_rims(context, faces, cycle, len(vertices) - len(edges) + len(faces),
-                normalize(context.filter_snapshot.axis_for(seam.first_patch_id)))
+                normalize(context.filter_snapshot.options.world_up))
 
     # G5's overlap tolerance uses the extent of all source vertices.
     local = _structure(replace(
@@ -209,7 +209,7 @@ def _validate(result, chain, patches, chains):
             or result.uv_cut_source_edge_ids != set(chain.source_edge_ids)):
         raise ValueError("WALL_CUT_STITCH_REFUSED")
     if (result.axis_parallel_violations or result.seam_length_mismatches or result.node_frame_mismatches
-            or result.rail_frame_conflicts or not isfinite(result.residual_max)
+            or result.line_frame_conflicts or not isfinite(result.residual_max)
             or any(axis.contradiction_by_run for s in result.skeletons for axis in (s.axis_a, s.axis_b))
             or not result.vertices or any(not all(map(isfinite, v.uv)) for v in result.vertices)):
         raise ValueError("WALL_CUT_SOLVE_CONFLICT")

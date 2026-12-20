@@ -2,18 +2,14 @@
 
 from __future__ import annotations
 
-import sys
 from collections import Counter
-from pathlib import Path
 
 import bpy
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, PointerProperty, StringProperty
-from bpy_extras.io_utils import ExportHelper
 
 from .build_stamp import get_build_stamp, resolve_build_stamp, set_build_stamp
 from .overlay_v2 import GROUPS, LAYER_SPECS, LEGENDS
 from .session import (
-    active_mesh_object,
     clear_all,
     close,
     refresh_line_thickness,
@@ -39,17 +35,6 @@ GROUP_EXPAND_DEFAULTS = {
 }
 
 
-def _add_dev_tools_to_path() -> None:
-    tools_root = Path(__file__).resolve().parents[1]
-    tools_root_text = str(tools_root)
-    if tools_root_text not in sys.path:
-        sys.path.insert(0, tools_root_text)
-
-
-def _safe_filename(name: str) -> str:
-    return "".join(ch if ch.isalnum() or ch in {"-", "_"} else "_" for ch in name)
-
-
 def _on_visibility_changed(_settings, context) -> None:
     try:
         refresh_visibility(context)
@@ -72,16 +57,8 @@ class SCAFFOLDGRAPH_Settings(bpy.types.PropertyGroup):
     build_stamp: StringProperty(name="Build Stamp", default="")
     straighten_strips: BoolProperty(
         name="Straighten Strips",
-        description="Pass 2 option: lay accepted strip patches as rectangles (applies on Rebuild and Write UV)",
+        description="Pass 2 option: lay strips and bevel strips straight (applies on Rebuild and Write UV)",
         default=False,
-    )
-    straighten_bevel_strips: BoolProperty(
-        name="Straighten Bevel Strips",
-        description=(
-            "Pass 2 option: lay every bevel strip marked by Face Strength whose rails are not both straight "
-            "on its surface from its ladder as a straight strip (applies on Rebuild and Write UV)"
-        ),
-        default=True,
     )
     split_vertical_from_horizontal: BoolProperty(
         name="Split vertical from horizontal",
@@ -204,62 +181,6 @@ class SCAFFOLDGRAPH_OT_Refresh(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class SCAFFOLDGRAPH_OT_ExportJson(bpy.types.Operator, ExportHelper):
-    bl_idname = "scaffold_graph_debug.export_json"
-    bl_label = "SCAFFOLD JSON"
-    bl_description = "Export the active Scaffold Pass 0/1 graph payload for the external viewer"
-    filename_ext = ".json"
-    filter_glob: StringProperty(default="*.json", options={"HIDDEN"})
-
-    @classmethod
-    def poll(cls, context):
-        return _mesh_or_session_poll(context)
-
-    def invoke(self, context, event):
-        settings = getattr(context.scene, "scaffold_graph_debug_settings", None)
-        source_object = active_mesh_object(
-            context,
-            fallback_source_name=settings.source_object if settings and settings.active else "",
-        )
-        default_dir = Path(__file__).resolve().parents[1] / "scaffold_graph_viewer" / "reports"
-        self.filepath = str(default_dir / f"{_safe_filename(source_object.name)}.graph.json")
-        context.window_manager.fileselect_add(self)
-        return {"RUNNING_MODAL"}
-
-    def execute(self, context):
-        settings = getattr(context.scene, "scaffold_graph_debug_settings", None)
-        source_object = active_mesh_object(
-            context,
-            fallback_source_name=settings.source_object if settings and settings.active else "",
-        )
-        previous_active = context.view_layer.objects.active
-        previous_hide_viewport = bool(getattr(source_object, "hide_viewport", False))
-        hide_get = getattr(source_object, "hide_get", None)
-        previous_hide_set = bool(hide_get()) if callable(hide_get) else False
-        try:
-            _add_dev_tools_to_path()
-            from scaffold_graph_viewer.export_selected_graph import write_payload
-
-            source_object.hide_viewport = False
-            source_object.hide_set(False)
-            context.view_layer.objects.active = source_object
-            source_object.select_set(True)
-            out = write_payload(context, self.filepath)
-        except Exception as exc:  # noqa: BLE001 - report Blender operator failures
-            self.report({"ERROR"}, f"SCAFFOLD JSON export failed: {exc}")
-            return {"CANCELLED"}
-        finally:
-            source_object.hide_viewport = previous_hide_viewport
-            source_object.hide_set(previous_hide_set)
-            if previous_active is not None and previous_active.name in bpy.data.objects:
-                context.view_layer.objects.active = previous_active
-
-        summary = f"SCAFFOLD JSON wrote {out}"
-        print(f"[scaffold graph viewer] {summary}")
-        self.report({"INFO"}, summary)
-        return {"FINISHED"}
-
-
 class SCAFFOLDGRAPH_OT_WriteUV(bpy.types.Operator):
     bl_idname = "scaffold_graph_debug.write_uv_g5a"
     bl_label = "Write UV (G5a)"
@@ -293,7 +214,6 @@ class SCAFFOLDGRAPH_OT_WriteUV(bpy.types.Operator):
             settings = context.scene.scaffold_graph_debug_settings
             options = FeatureOptions(
                 straighten_strips=bool(settings.straighten_strips),
-                straighten_bevel_strips=bool(settings.straighten_bevel_strips),
             )
             world_up, angle = filter_from_settings(settings)
             world_up = object_space_up(getattr(context, "object", None), world_up)
@@ -396,7 +316,6 @@ class SCAFFOLDGRAPH_PT_Panel(bpy.types.Panel):
         )
         col.operator("scaffold_graph_debug.refresh", text="Rebuild", icon="FILE_REFRESH")
         col.prop(settings, "straighten_strips", toggle=True)
-        col.prop(settings, "straighten_bevel_strips", toggle=True)
         col.prop(settings, "split_vertical_from_horizontal", toggle=True)
         row = col.row(align=True)
         axis = row.row(align=True)
@@ -423,7 +342,6 @@ class SCAFFOLDGRAPH_PT_Panel(bpy.types.Panel):
             col.prop(settings, "uv_height_scale")
             col.label(text=f"Up {settings.world_up_axis}, shared zero, no packing")
         col.operator("scaffold_graph_debug.write_uv_quilts", icon="UV_DATA")
-        layout.operator("scaffold_graph_debug.export_json", text="SCAFFOLD JSON", icon="EXPORT")
 
     def _draw_group(self, layout, settings, group: str) -> None:
         expand_prop = GROUP_EXPAND_PROPS[group]
@@ -455,7 +373,6 @@ class SCAFFOLDGRAPH_PT_Panel(bpy.types.Panel):
 
 
 classes = (
-    SCAFFOLDGRAPH_OT_ExportJson,
     SCAFFOLDGRAPH_OT_WriteUV,
     SCAFFOLDGRAPH_OT_WriteUVQuilts,
     SCAFFOLDGRAPH_Settings,

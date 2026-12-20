@@ -24,7 +24,7 @@ def _case():
     seed = {"f0": ((0., 0.), (1., 0.), (2., 0.), (0., 1.))}
     a, b, c = (Record(patch_id="p", vertex_id=str(i)) for i in range(3))
     run = Record(run_id="r", kind="SHARED_B", start=a, end=c, stations=(b,))
-    snap = Record(island_id="i", frame="UNFOLDED", runs=(run,), rows_a=(), rows_b=(), ladder_ties=())
+    snap = Record(island_id="i", frame="UNFOLDED", runs=(run,), rows_a=(), rows_b=())
     result = Record(assembly=Record(island_by_patch_id={"p": "i"}), patch_by_source_face={"f0": "p"}, vertices=(),
                     constraints=(snap,), vertex_by_face_corner={("f0", f"v{i}"): str(i) for i in range(4)})
     return result, faces, points, tri, seed
@@ -56,10 +56,9 @@ def test_release_only_the_automatic_interior_station_then_apply_layout():
     assert seed["f0"][1] == (1., 0.)
 
 
-@pytest.mark.parametrize("frame", ["STRIP", "LADDER"])
-def test_profiles_remain_owned_by_their_layout(frame):
+def test_profiles_remain_owned_by_their_layout():
     result, faces, xyz, tris, seed = _case()
-    result.constraints[0].frame = frame
+    result.constraints[0].frame = "STRIP"
     assert fill.refine_quilts(result, faces, xyz, tris, seed, None) == (seed, {}, {})
 
 
@@ -124,6 +123,27 @@ def test_stretched_fill_protects_pins_guides_and_ambiguous_sites():
     assert fill.refine_quilts(result, faces, xyz, tris, seed, None) == (seed, {}, {})
 
 
+@pytest.mark.parametrize("role", ["AXIS_A", "OBLIQUE"])
+def test_a_run_that_leaves_its_axis_releases_its_flat_station_too(role):
+    """The solve divides the straight way between the ends of the run; its middle vertex stands .02 beside it. The seed
+    is sound, so only the released station asks for the fill. A bridge of no axis is measured, not divided."""
+    result, faces, _, tri, _ = _case()
+    points = ((0., 0., 0.), (1., -.02, 0.), (2., .001, 0.), (0., 1., 0.))
+    seed = {"f0": ((0., 0.), (1., .0005 - 1.e-5), (2., .001), (0., 1.))}
+    run, = result.constraints[0].runs
+    run.kind, run.axis_role = "BRIDGE", role
+    side = Record(run_id="s", kind="SHARED_A", start=run.start, end=Record(patch_id="p", vertex_id="3"), stations=())
+    result.constraints[0].runs += (side,)
+    before = fill._score(points, tri["f0"], seed["f0"])
+    assert before.valid and before.stretch_max > 100.
+    out, _, report = fill.refine_quilts(result, faces, points, tri, seed, None)
+    if role == "OBLIQUE":
+        assert out == seed and not report
+    else:
+        assert report == {"i": "SLIDING_RELEASED 1"}
+        assert fill._score(points, tri["f0"], out["f0"]).stretch_max < 1.1
+
+
 def test_local_stretch_win_must_survive_layout():
     *args, seed = _stretched()
     assert fill.refine_quilts(*args, seed, lambda data: (seed, {})) == (
@@ -140,7 +160,7 @@ def _station_chart():
     run, = result.constraints[0].runs
     run.stations[0].fraction = .5
     run.stations[0].bridge_offset = None
-    run.issues, run.unmeasured = (), False
+    run.issues = ()
     result.vertices = tuple(Record(island_id="i", pinned=True, patch_id="p", vertex_id=str(i),
                                    source="STATION" if i == 1 else "RUN_END") for i in range(4))
     return result, faces, points, tri, seed
@@ -387,7 +407,7 @@ def test_local_refusal_keeps_independent_chart(outcome):
     a, b, c = (Record(patch_id="q", vertex_id=str(i)) for i in range(3))
     run = Record(run_id="s", kind="SHARED_B", start=a, end=c, stations=(b,))
     result.constraints += (Record(island_id="j", frame="UNFOLDED", runs=(run,),
-                                  rows_a=(), rows_b=(), ladder_ties=()),)
+                                  rows_a=(), rows_b=()),)
 
     def layout(data):
         if data["f0"] != seed["f0"]:
@@ -486,7 +506,7 @@ def test_tip_development_does_not_transfer_collapse_to_an_adjacent_triangle():
     start = tuple(map(fill._stored, ((0., 0.), (1., 0.), (2., 0.), (0., 1.), (.5, -.10000001))))
     before = fill._score(xyz, triangles, start)
     assert before.collapsed == 1
-    fixed, measured = fill._best_orientation(xyz, triangles, start, before)
+    fixed, measured = fill._best_orientation(xyz, triangles, start, before, [1.] * 3)
     final = fill._score(xyz, triangles, fixed)
     assert measured == final
     assert final.valid and final.stretch_max < 4
@@ -510,7 +530,7 @@ def test_grid_rows_follow_only_the_proven_strip_side_and_survive_a_quarter_turn(
         return Record(run_id=label, kind=kind, start=first, end=last, stations=mid)
     runs = (run("bottom", "SHARED_B", a, c, (b,)), run("end", "FREE", c, f),
             run("top", "SHARED_B", f, d, (e,)), run("start", "FREE", d, a))
-    snap = Record(island_id="i", frame="STRIP", runs=runs, rows_a=(), rows_b=(), ladder_ties=())
+    snap = Record(island_id="i", frame="STRIP", runs=runs, rows_a=(), rows_b=())
     result = Record(assembly=Record(island_by_patch_id={"p": "i", "q": "j"}),
                     patch_by_source_face={"f0": "p", "f1": "p", "f2": "q"}, vertices=(),
                     constraints=(snap,), vertex_by_face_corner={
@@ -558,7 +578,7 @@ def _panel(taper=.15, rotate=False):
     runs = (run("base", 0, 2, 2., Record(patch_id="p", vertex_id="1", fraction=.5)),
             run("top", 5, 3, taper - 2., Record(patch_id="p", vertex_id="4", fraction=1. / (2. - taper))),
             run("middle", 1, 4, 2.), run("last", 2, 5, 2.))
-    snap = Record(island_id="i", frame="FRAME_FREE", runs=runs, rows_a=(), rows_b=(), ladder_ties=())
+    snap = Record(island_id="i", frame="FRAME_FREE", runs=runs, rows_a=(), rows_b=())
     result = Record(assembly=Record(island_by_patch_id={"p": "i"}), patch_by_source_face=dict.fromkeys(faces, "p"),
                     vertices=(Record(pinned=True, island_id="i"),), constraints=(snap,),
                     vertex_by_face_corner={(f, f"v{i}"): str(i) for f, vs in faces.items() for i in vs})
@@ -658,7 +678,7 @@ def test_release_requires_a_proven_reversal_on_the_same_surface_line():
     def step(key, start, end, delta):
         a, b = (RunEnd("p", v, v, v, 0., 1.) for v in (start, end))
         return RunConstraint(key, "rail", "pc", "ch", (key,), "SHARED_A", "AXIS_B",
-                             a, b, (), None, delta, False, ())
+                             a, b, (), None, delta, ())
 
     first = step("left", "a", "b", 1.)
     second = step("right", "b", "c", -.5)
@@ -672,7 +692,6 @@ def test_release_requires_a_proven_reversal_on_the_same_surface_line():
     assert not conflicts(replace(second, line_id="other"))
     assert not conflicts(replace(second, delta_b=.5))
     assert not conflicts(replace(second, issues=("CONTRADICTION_B",)))
-    assert not conflicts(replace(second, unmeasured=True))
     assert not conflicts(step("same", "b", "a", -1.))
     sites["p", "c"] = None
     assert not conflicts(second)
@@ -699,3 +718,48 @@ def test_full_strip_corrects_an_interior_fold_only_with_a_complete_grid():
     assert reason == "SLIDING_GRID 3 rows, 4 guides"
     assert fill._score(xyz, tris, after).valid
     assert all(after[i][0] == after[i + 4][0] for i in range(8))
+
+
+def _touching_slivers(width, scale=1.):
+    """A quad with a flat ear, and charts that touch it wherever one stored step could restore the ear."""
+    rise = 4.e-6
+    faces = {"f0": (0, 1, 2, 3), "f1": (4, 5, 6), "f2": (7, 8, 9), "f3": (10, 11, 12)}
+    flat = ((0., 0.), (1., -width), (2., 0.), (1., 0.), (0., 0.), (2., 0.), (1., 1.),
+            (0., 0.), (-1., -width), (1., -width), (2., 0.), (1., -width), (3., -width))
+    xyz = [(x, y + rise * (i == 3), float(i > 3)) for i, (x, y) in enumerate(flat)]
+    tri = {"f0": ((0, 1, 2), (0, 2, 3)), **{f: ((0, 1, 2),) for f in ("f1", "f2", "f3")}}
+    seed = {f: tuple(fill._stored((scale * flat[v][0], 36. + scale * flat[v][1])) for v in ring) for f, ring in faces.items()}
+    corners = {(f, f"v{v}"): str(v) for f, ring in faces.items() for v in ring}
+    snap = Record(island_id="i", frame="UNFOLDED", runs=(), rows_a=(), rows_b=(), ladder_ties=())
+    pin = Record(pinned=True, island_id="i", patch_id="p", vertex_id="6", source="RUN_END")
+    result = Record(assembly=Record(island_by_patch_id={"p": "i"}), patch_by_source_face=dict.fromkeys(faces, "p"),
+                    vertices=(pin,), constraints=(snap,), vertex_by_face_corner=corners)
+    return result, faces, xyz, tri, seed
+
+
+def _chart(faces, xyz, tri, uv):
+    rows = [("i", f, tuple(xyz[faces[f][k]] for k in t), tuple(uv[f][k] for k in t)) for f in faces for t in tri[f]]
+    return measure_uv_quality(rows, track_pairs=True)["i"]
+
+
+def test_a_repair_may_touch_a_neighbour_within_the_assembly_budget():
+    """The last stored step cannot leave a contact unbroken. The assembly sews such a contact, so the fill keeps it."""
+    result, faces, xyz, tri, seed = _touching_slivers(1.)
+    before = _chart(faces, xyz, tri, seed)
+    assert (before.collapsed, before.overlaps) == (1, 0)
+    after, _, reasons = fill.refine_quilts(result, faces, xyz, tri, seed, None)
+    quality = _chart(faces, xyz, tri, after)
+    assert reasons["i"].startswith("LOCAL_ORIENTATION")
+    assert not (quality.collapsed or quality.flipped) and quality.overlaps
+
+
+@pytest.mark.parametrize("width, scale", [(1.e-3, 1.), (1., 1.e-3)])
+def test_a_repair_may_not_touch_a_neighbour_beyond_the_budget(width, scale):
+    """On a face of a millimetre, or on a chart laid a thousand times smaller, one stored step is too much."""
+    result, faces, xyz, tri, seed = _touching_slivers(width, scale)
+    after, _, reasons = fill.refine_quilts(result, faces, xyz, tri, seed, None)
+    assert after == seed and reasons["i"] == "STORED_QUALITY"
+
+
+def test_the_budget_of_a_long_strip_is_taken_across_it():
+    assert fill._width(((0., 0., 0.), (9., 0., 0.), (9., .01, 0.), (0., .01, 0.))) == pytest.approx(.01)

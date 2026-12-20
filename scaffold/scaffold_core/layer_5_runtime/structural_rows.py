@@ -73,6 +73,8 @@ def _candidates(context, skeleton, runs, lookups, sites, corners, diagnostics):
         role = skeleton.axis_role_by_run[run.id]
         if role not in ("AXIS_A", "AXIS_B") or run.id not in skeleton.orientation_by_run or len(run.source_edge_ids) != 1:
             continue
+        if run.id in skeleton.bridge_vector_by_run:
+            continue  # it leaves its axis: a row would drop what the solve kept
         edge, = run.source_edge_ids
         sides = lookups.faces_of_edge[edge] & patch_faces[run.patch_id]
         for fid in sorted(sides):
@@ -200,7 +202,7 @@ def align_rows(context, skeleton, runs, lookups, frame, drift, stations, corners
                     pending.append((label, records))
             if not pending:
                 continue
-            if skeleton.node_frame_mismatches or skeleton.rail_frame_conflicts:
+            if skeleton.node_frame_mismatches or skeleton.line_frame_conflicts:
                 reason = "FRAME"
             else:
                 adjusted, reason = align_axis_rows(

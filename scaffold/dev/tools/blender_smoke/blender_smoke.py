@@ -128,13 +128,10 @@ def _run_object(obj, args: argparse.Namespace) -> dict:
         record.update(_solve_metrics(solve))
         record.update(_corner_turn_metrics(context, solve))
         if args.straighten_strips:
-            # Layer 4 STRAIGHT_STRIP constraints applied as strip islands (absent without the flag)
+            # islands whose every patch has a declared form, and the forms by what became of them (absent without the flag)
             record["strip_islands"] = sum(1 for skeleton in solve.skeletons if skeleton.frame == "STRIP")
-            # STRAIGHT_LADDER constraints (marked bevel strips, option on by default) laid as LADDER islands
-            record["ladder_islands"] = sum(1 for skeleton in solve.skeletons if skeleton.frame == "LADDER")
-            record["bevel_ladder_constraints"] = sum(
-                1 for constraint in context.feature_snapshot.constraints if constraint.kind.value == "STRAIGHT_LADDER"
-            )
+            record["forms_applied"] = sum(outcome.status == "APPLIED" for outcome in solve.form_outcomes)
+            record["forms_refused"] = sum(outcome.status != "APPLIED" for outcome in solve.form_outcomes)
         if args.write_uv:
             record.update(_write_uv_metrics(obj, solve, source, args.selection, args.unwrap_quilts))
     except Exception as error:  # report, never abort the batch
@@ -166,7 +163,6 @@ def _read_source(obj, selection: str):
 def _pipeline_metrics(source, context) -> dict:
     topology = context.topology_snapshot
     relations = context.relation_snapshot
-    family_sizes = [len(family.member_directional_evidence_ids) for family in relations.connected_direction_families]
     codes = Counter(diagnostic.code for diagnostic in context.diagnostics.diagnostics)
     shapes = Counter(relation.kind.value for relation in relations.patch_chain_shape_relations)
     return {
@@ -179,9 +175,6 @@ def _pipeline_metrics(source, context) -> dict:
         "shells": len(topology.shells),
         "patches": len(topology.patches),
         "chains": len(topology.chains),
-        "families": len(family_sizes),
-        "family_max": max(family_sizes, default=0),
-        "opposite_side_families": codes.get("FAMILY_SPANS_OPPOSITE_PATCH_SIDES", 0),
         "pipeline_codes": dict(sorted(codes.items())),
     }
 
@@ -207,25 +200,17 @@ def _structure_metrics(solve, roles: Counter) -> dict:
     def count(prefix: str) -> int:
         return sum(1 for diagnostic in solve.diagnostics if diagnostic.startswith(prefix))
 
-    island_rails = [
-        segment
-        for skeleton in solve.skeletons
-        for segment in skeleton.rail_segments
-        if len(segment.ordered_member_directional_evidence_ids) > 1
-    ]
     return {
         "rigid_islands": sum(1 for skeleton in solve.skeletons if skeleton.frame == "UNFOLDED"),
         "island_lines": sum(len(set(skeleton.line_by_run.values())) for skeleton in solve.skeletons),
         "axis_runs": roles.get("AXIS_A", 0) + roles.get("AXIS_B", 0),
         "oblique_runs": roles.get("OBLIQUE", 0),
         "bipartition_conflicts": count("axis bipartition conflict"),
-        "lines_not_straight": count("island line not straight"),
         "patches_outside_frame": count("patch outside the rigid island frame"),
         "node_frame_mismatches": len(solve.node_frame_mismatches),
-        # plan Slice O: Layer 3 rails cut by each island, checked against the island lines and frame
-        "island_rails": len(island_rails),
-        "unordered_island_rails": sum(1 for segment in island_rails if not segment.is_ordered),
-        "rail_frame_conflicts": len(solve.rail_frame_conflicts),
+        # island lines without ends, unsigned, and those that run against the frame
+        "closed_island_lines": count("closed island line"),
+        "line_frame_conflicts": len(solve.line_frame_conflicts),
     }
 
 

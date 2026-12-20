@@ -3,7 +3,7 @@ Layer: tests
 
 Rules:
 - Rebuild topology after permuting the source, without modifying either snapshot.
-- Check structural keys and side lookup independently of the generated IDs.
+- Check structural keys independently of the generated IDs.
 """
 
 from dataclasses import replace
@@ -32,71 +32,22 @@ def _index(source, ids=None):
     )
 
 
-def test_two_edge_shared_chain_resolves_each_direction_on_either_segment():
+def _keys(index, a, b):
+    """The final uses whose Chain holds the edge a-b, by use id: key = (patch, Chain edges, its least edge as walked)."""
+    return {uid: key for uid, key in index.patch_chains.items() if (min(a, b), max(a, b)) in key[1]}
+
+
+def test_the_two_uses_of_a_shared_chain_have_keys_of_opposite_direction():
     index = _index(make_two_patch_source_with_two_edge_seam_run())
-    left = index.resolve_side(2, 3)
-    right = index.resolve_side(3, 2)
-    assert left == index.resolve_side(3, 4)
-    assert right == index.resolve_side(4, 3)
     shared = ((2, 3), (3, 4))
-    assert index.patch_chains[left] == (((1, 2, 3, 4, 5),), shared, (2, 3))
-    assert index.patch_chains[right] == (((2, 6, 7, 4, 3),), shared, (3, 2))
-
-
-def test_span_distinguishes_parts_of_a_use_and_keeps_the_side_of_a_shared_chain():
-    index = _index(make_two_patch_source_with_two_edge_seam_run())
-    left, right = index.resolve_side(2, 3), index.resolve_side(3, 2)
-    shared = ((2, 3), (3, 4))
-    assert index.resolve_span(iter(shared)) == (left, shared)
-    assert index.resolve_span([(4, 3), (3, 2)]) == (right, shared)
-    assert index.resolve_span([(3, 2)]) == (right, ((2, 3),))
-    assert index.resolve_span([(4, 3)]) == (right, ((3, 4),))
-
-
-def test_span_crosses_cycle_start_in_both_directions_and_survives_reindexing():
-    source = make_closed_shared_boundary_loop_source()
-    before = _index(source)
-    after = _index(*_permuted(source, _ids(source)))
-    for index in (before, after):
-        a, b = index.resolve_side(1, 2), index.resolve_side(2, 1)
-        subset = ((1, 2), (1, 4))
-        assert index.resolve_span([(4, 1), (1, 2)]) == (a, subset)
-        assert index.resolve_span([(2, 1), (1, 4)]) == (b, subset)
-        assert index.resolve_span([(3, 4), (4, 1), (1, 2), (2, 3)]) == (a, index.patch_chains[a][1])
-
-
-@pytest.mark.parametrize(("pairs", "reason"), [
-    ([], "SPAN_EMPTY"),
-    ([(2, 3, 4)], "SPAN_INVALID"),
-    ([(2, 3), (3, 2)], "SPAN_REPEATED_EDGE"),
-    ([(1, 2), (2, 3)], "SPAN_MULTIPLE_USES"),
-    ([(3, 4), (2, 3)], "SPAN_DISCONNECTED"),
-    ([(2, 1)], "SIDE_MISSING"),
-])
-def test_span_refusals(pairs, reason):
-    index = _index(make_two_patch_source_with_two_edge_seam_run())
-    with pytest.raises(ValueError, match=reason):
-        index.resolve_span(pairs)
-
-
-def test_span_cannot_jump_at_a_revisited_source_vertex():
-    source = make_square_with_hole_source()
-
-    def pinch(row):
-        return replace(row, vertex_ids=tuple("g00" if v == "g33" else v for v in row.vertex_ids))
-
-    index = _index(replace(source, edges={e: pinch(row) for e, row in source.edges.items()},
-                           faces={f: pinch(row) for f, row in source.faces.items()}))
-    assert index.resolve_side(15, 1) == index.resolve_side(1, 5)
-    with pytest.raises(ValueError, match="SPAN_OUT_OF_ORDER"):
-        index.resolve_span([(15, 1), (1, 5)])
-    assert index.resolve_span([(15, 1), (1, 12)])[1] == ((1, 12), (1, 15))
+    assert _keys(index, 2, 3) == _keys(index, 3, 4)
+    assert sorted(_keys(index, 2, 3).values()) == [(((1, 2, 3, 4, 5),), shared, (2, 3)),
+                                                   (((2, 6, 7, 4, 3),), shared, (3, 2))]
 
 
 def test_self_seam_has_two_different_keys_on_one_patch_and_one_chain():
     index = _index(make_cylinder_tube_without_caps_with_one_seam_source())
-    a = index.patch_chains[index.resolve_side(1, 5)]
-    b = index.patch_chains[index.resolve_side(5, 1)]
+    a, b = sorted(_keys(index, 1, 5).values())
     assert a[:2] == b[:2]
     assert (a[2], b[2]) == ((1, 5), (5, 1))
 
@@ -107,7 +58,7 @@ def test_flipping_both_self_seam_signs_cannot_exchange_the_uses():
     ids = _ids(source)
     index = build_structural_identity(source, model, "mesh", ids)
     uses = dict(model.patch_chains)
-    for uid in (index.resolve_side(1, 5), index.resolve_side(5, 1)):
+    for uid in _keys(index, 1, 5):
         uses[uid] = replace(uses[uid], orientation_sign=-uses[uid].orientation_sign)
     with pytest.raises(ValueError, match="PATCH_CHAIN_ENDPOINT_MISMATCH"):
         build_structural_identity(source, replace(model, patch_chains=uses), "mesh", ids)
@@ -118,7 +69,7 @@ def test_closed_chain_use_may_rotate_only_to_a_vertex_on_that_chain():
     model = run_pass_0(source).topology_snapshot
     index = build_structural_identity(source, model, "mesh", _ids(source))
     uses = dict(model.patch_chains)
-    uid = index.resolve_side(2, 1)
+    uid, = (u for u, key in _keys(index, 1, 2).items() if key[2] == (2, 1))
     use = uses[uid]
     chain = model.chains[use.chain_id]
     assert use.start_vertex_id == use.end_vertex_id != chain.start_vertex_id
@@ -130,22 +81,18 @@ def test_closed_chain_use_may_rotate_only_to_a_vertex_on_that_chain():
 def test_hole_has_its_own_closed_chain_and_no_reverse_side():
     source = make_square_with_hole_source()
     index = _index(source)
-    outer = index.patch_chains[index.resolve_side(1, 5)]
-    inner = index.patch_chains[index.resolve_side(6, 7)]
+    (outer,), (inner,) = _keys(index, 1, 5).values(), _keys(index, 6, 7).values()
     assert outer[0] == inner[0] == tuple(sorted(index.faces.values()))
     assert (len(outer[1]), len(inner[1])) == (12, 4)
-    with pytest.raises(ValueError, match="SIDE_MISSING"):
-        index.resolve_side(7, 6)
-    with pytest.raises(ValueError, match="SIDE_MISSING"):
-        index.resolve_side(2, 6)  # Interior edge, no use in either loop.
+    assert (outer[2], inner[2]) == ((2, 1), (6, 7))
+    assert not _keys(index, 2, 6)  # Interior edge, no use in either loop.
 
 
 def test_selection_border_has_only_the_selected_side():
     source = replace(make_two_patch_source_with_two_edge_seam_run(), selected_face_ids=("f1",), marks=())
     index = _index(source)
-    assert index.patch_chains[index.resolve_side(3, 2)][0] == (index.faces["f1"],)
-    with pytest.raises(ValueError, match="SIDE_MISSING"):
-        index.resolve_side(2, 3)
+    key, = _keys(index, 2, 3).values()
+    assert key[0] == (index.faces["f1"],)
 
 
 def test_reversing_a_face_reverses_the_boundary_and_changes_its_key():
@@ -157,9 +104,8 @@ def test_reversing_a_face_reverses_the_boundary_and_changes_its_key():
     assert forward.edges == reverse.edges
     assert forward.faces["f0"] == (1, 2, 3, 4)
     assert reverse.faces["f0"] == (1, 4, 3, 2)
-    assert reverse.patch_chains[reverse.resolve_side(2, 1)][2] == (2, 1)
-    with pytest.raises(ValueError, match="SIDE_MISSING"):
-        reverse.resolve_side(1, 2)
+    assert [key[2] for key in _keys(forward, 1, 2).values()] == [(1, 2)]
+    assert [key[2] for key in _keys(reverse, 1, 2).values()] == [(2, 1)]
 
 
 def _permuted(source, ids):
@@ -202,17 +148,13 @@ def test_keys_survive_renaming_reindexing_face_rotation_and_edge_reversal(make):
     assert set(before.patch_chains).isdisjoint(after.patch_chains)
     for field in ("faces", "edges", "patches", "chains", "patch_chains"):
         assert sorted(getattr(before, field).values()) == sorted(getattr(after, field).values())
-    for key in before.patch_chains.values():
-        assert after.patch_chains[after.resolve_side(*key[2])] == key
 
 
-def test_non_manifold_ambiguous_direction_never_chooses_the_first_use():
+def test_every_use_of_a_non_manifold_edge_keeps_its_own_key():
     index = _index(make_three_quad_non_manifold_source())
-    with pytest.raises(ValueError, match="SIDE_AMBIGUOUS"):
-        index.resolve_side(1, 2)
-    with pytest.raises(ValueError, match="SIDE_AMBIGUOUS"):
-        index.resolve_span([(1, 2)])
-    assert index.patch_chains[index.resolve_side(2, 1)][0] == (index.faces["f1"],)
+    keys = _keys(index, 1, 2).values()
+    assert sorted((key[2], key[0]) for key in keys) == sorted(
+        (walk, (index.faces[f],)) for f, walk in (("f0", (1, 2)), ("f1", (2, 1)), ("f2", (1, 2))))
 
 
 def test_degraded_loops_are_refused_in_both_face_orders():
@@ -237,8 +179,6 @@ def test_identity_is_read_only_and_checks_namespace_and_vertex_coverage():
         build_structural_identity(source, model, "mesh", dict(ids, v0=2))
     with pytest.raises(ValueError, match="VERTEX_ID_INVALID"):
         build_structural_identity(source, model, "mesh", dict(ids, v0=True))
-    with pytest.raises(ValueError, match="SIDE_INVALID"):
-        index.resolve_side(True, 2)
 
 
 def test_duplicate_source_keys_and_incomplete_topology_are_refused():

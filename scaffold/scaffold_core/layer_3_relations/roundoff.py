@@ -15,12 +15,12 @@ Rules:
   (test_lattice_budget, the owners test).
 """
 
-from math import acos, atan2, pi, radians
+from math import acos, asin, atan2, pi, radians
 
 from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
 from scaffold_core.layer_2_geometry.measures import EPSILON, cross, direction_roundoff, dot, interval_chord, length
-from scaffold_core.layer_3_relations.model import DihedralKind, EndpointDirectionRelationKind, RunCornerKind
+from scaffold_core.layer_3_relations.model import DihedralKind, RunCornerKind
 
 # tau, equality: a residual in radians or a relative length that is zero. It never relaxes a winding or contact
 # certificate.
@@ -66,15 +66,23 @@ def relative_uncertain(difference, error, scale, reach=1):
     return uncertain_near(difference, error + (reach - 1) * tau / 2, (reach + 1) * tau / 2)
 
 
+def order_uncertain(difference, error, scale):
+    """The rule C mark of an order by tiers: two lengths this far apart may come in either order, since both may
+    cross a tier top and that top may move by tau (line_lattice._snap)."""
+    tau = STRUCTURAL_TOLERANCE * scale
+    return uncertain_near(difference, error + tau, tau)
+
+
 def keeps_projected_length(along_normal, step_length):
     """A step keeps its length in projection within tau, (1 - tau) of it at least: its component along the
     normal squared is at most tau (2 - tau) of its length squared (the lattice's flat patch, DD-56)."""
     return along_normal ** 2 <= STRUCTURAL_TOLERANCE * (2 - STRUCTURAL_TOLERANCE) * step_length ** 2
 
 
-def in_tau(residual):
-    """A residual in units of tau, for a report."""
-    return residual / STRUCTURAL_TOLERANCE
+def projection_measure(along_normal, step_length, error):
+    """The (residual, error, tolerance) measure of keeps_projected_length for uncertain_within: the angle of the
+    step to the plane against the one whose cosine is 1 - tau."""
+    return asin(min(1., abs(along_normal) / step_length)), error, acos(1. - STRUCTURAL_TOLERANCE)
 
 
 def classify_dihedral(signed_angle, error):
@@ -172,20 +180,6 @@ def is_perpendicular(u, v):
     """Two directions are at a right angle within tau_angle (a zero vector is perpendicular to every one)."""
     angle = vector_angle(u, v)
     return angle is None or angle_kind(angle) is RunCornerKind.RIGHT
-
-
-def direction_kind(direction_dot):
-    """The relation of two outward unit rays at a vertex by the angle predicate (formerly cos 0.996 and |cos| 0.2):
-    the angle between them STRAIGHT is OPPOSITE_COLLINEAR, RIGHT is ORTHOGONAL, within tau_angle of 0 SAME_RAY."""
-    angle = acos(max(-1., min(1., direction_dot)))
-    kind = angle_kind(angle)
-    if kind is RunCornerKind.STRAIGHT:
-        return EndpointDirectionRelationKind.OPPOSITE_COLLINEAR
-    if angle_match(angle):
-        return EndpointDirectionRelationKind.SAME_RAY_COLLINEAR
-    if kind is RunCornerKind.RIGHT:
-        return EndpointDirectionRelationKind.ORTHOGONAL
-    return EndpointDirectionRelationKind.OBLIQUE
 
 
 def is_surface_corner(turn):

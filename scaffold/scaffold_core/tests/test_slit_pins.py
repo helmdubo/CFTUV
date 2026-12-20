@@ -17,8 +17,9 @@ from scaffold_core.layer_5_runtime.slit_fill import slit_drift
 from scaffold_core.layer_5_runtime.uv_quality import storage_step, stored_uv
 from scaffold_core.layer_5_runtime.uv_transfer import _check_slit
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
-from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
+from scaffold_core.pipeline.quilt_plan import solve_quilts
 from scaffold_core.pipeline.relief_stations import StationPlan, _bank_pins
+from scaffold_core.tests.fixtures.planning import plan_quilts
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.user_filters.model import FilterOptions
 
@@ -33,7 +34,7 @@ def _grid_context(height, cut, triangles, straighten, transform=lambda x, y: (x,
     source = _mesh("slit", points, [tuple(f"v{i}" for i in cell) for cell in cells], seams)
     relations = run_pass_1_relations(run_pass_0(source))
     return run_pass_3_filters(run_pass_2_features(relations, FeatureOptions(straighten_strips=straighten)),
-                              FilterOptions(intrinsic=True))
+                              FilterOptions(world_up=(0., 0., 1.)))
 
 
 def _grid(*args):
@@ -84,8 +85,10 @@ def test_readback_checks_signed_aperture_only_for_anchored_banks_and_preserves_t
     first = {5: (0., 0.), 6: (1., 0.)}
     second = {6: (1., 0.), 5: (0., -.001)}
     _check_slit(result, edge, first, second, anchors)
-    for point in ((0., 0.), (0., -2.78e-17), (.001, 0.), (0., .001)):
-        with pytest.raises(ValueError, match=f"SLIT_CLOSED {edge.source_edge_id} v5"):
+    for point in ((0., 0.), (0., -2.78e-17), (0., 2.78e-17)):  # a slit that has no width is closed, not lost
+        _check_slit(result, edge, first, {**second, 5: point}, anchors)
+    for point in ((.001, 0.), (0., .001)):
+        with pytest.raises(ValueError, match=f"SLIT_CROSSED {edge.source_edge_id} v5"):
             _check_slit(result, edge, first, {**second, 5: point}, anchors)
     with pytest.raises(ValueError, match="SLIT_SPLIT_TIP"):
         _check_slit(result, edge, first, {**second, 6: (.999, 0.)}, set())

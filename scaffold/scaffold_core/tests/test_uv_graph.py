@@ -15,13 +15,12 @@ from math import pi
 import pytest
 
 from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
-from scaffold_core.pipeline.bevel_joins import plan_belt_cut, plan_bevel_joins
-from scaffold_core.pipeline.inspection import inspect_pipeline_context
+from scaffold_core.pipeline.display.chain_relations import patch_chain_roles
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
-from scaffold_core.pipeline.uv_graph import build_uv_graph, patch_chain_labels
-from scaffold_core.tests import test_layer_5_quilt_ladders as ladders
+from scaffold_core.pipeline.display.uv_graph import build_uv_graph, patch_chain_labels
 from scaffold_core.tests.fixtures.closed_shared_loop import make_closed_shared_boundary_loop_source
 from scaffold_core.tests.fixtures.cylinder_tube import make_segmented_cylinder_tube_without_caps_with_one_seam_source
+from scaffold_core.tests.fixtures.planning import plan_belt_cut, plan_bevel_joins
 from scaffold_core.tests.fixtures.run_corner_sheets import (
     _sheet, make_folded_cut_corner_source, make_folded_l_sheet_source, make_outline_face_source,
 )
@@ -272,15 +271,13 @@ def test_single_use_loops_close_on_their_own_occurrences():
     assert first["from"] == first["to"] != second["to"] == second["from"]
     assert first["twin"] == second["id"]
     reverse = nodes[second["id"]]["attrs"]
-    observed = inspect_pipeline_context(ctx, "structure")["structure"]["uses"]
-    assert list(observed[reverse["patch_chain_id"]]["edges"]) == reverse["source_edge_ids"]
     assert reverse["source_vertex_ids"] == ["v1", "v0", "v3", "v2", "v1"]
     assert reverse["source_edge_ids"] == ["e10", "e7", "e6", "e9"]
     assert reverse["source_face_ids"] == ["f1", "f4", "f3", "f2"]
     assert reverse["normals"] == [[0, 1, 0], [1, 0, 0], [0, -1, 0], [-1, 0, 0]]
 
 
-def test_folded_wall_keeps_orthogonal_ribs_crossings_and_sections_as_observations():
+def test_folded_wall_keeps_orthogonal_ribs_lines_and_sections_as_observations():
     ctx = _wall()
     result = run_skeleton_solve(ctx)
     graph = build_uv_graph(ctx, None, result)
@@ -293,7 +290,7 @@ def test_folded_wall_keeps_orthogonal_ribs_crossings_and_sections_as_observation
         assert sum(r["role"] == "Section" for r in spine["refs"]) == 3
     links = [n["attrs"] for n in nodes.values() if n["detail"] == "CONTINUES"]
     assert len(links) == 4
-    assert all(l["crossing"] == "SCAFFOLD_NODE" and l["hinge"] and l["angle_radians"] == pytest.approx(pi)
+    assert all(l["line_goes_on"] and l["hinge"] and l["angle_radians"] == pytest.approx(pi)
                for l in links)
     top = ctx.topology_snapshot
     reordered = replace(top, patch_chains=dict(reversed(top.patch_chains.items())))
@@ -311,18 +308,24 @@ def test_path_roles_and_run_transfers_are_independent_on_each_oriented_side(offs
     ribs = {e["source"] for e in graph["edges"] if e["role"] == "Rib"}
     assert members & ribs
     sides = {k: n["attrs"] for k, n in nodes.items() if n["kind"] == "pChain"}
+    # One answer for the overlay and the graph: the role of each piece by the lattice.
+    roles = patch_chain_roles(ctx.relation_snapshot).pieces
+    assert {role for pieces in roles.values() for role in pieces} == {"Spine", "Rib", None}
     for key, side in sides.items():
-        assert side["structure_roles"] == [role for role, group in (("Spine", members), ("Rib", ribs)) if key in group]
-    assert any(not s["structure_roles"] and c["status"] == "APPLIED" and c["scope"] == "RUN"
-               for s in sides.values() for c in s["constraint_status"])
+        pieces = roles[side["patch_chain_id"]]
+        told = [part["role"] for part in side.get("structure_intervals", ())] or side["structure_roles"]
+        assert told == [role for role in pieces if role]
+        # The planner's path is never longer than the line the lattice carries.
+        assert key not in members or side["structure_roles"] == ["Spine"]
+    assert any(not (s["structure_roles"] or s.get("structure_intervals")) and c["status"] == "APPLIED"
+               and c["scope"] == "RUN" for s in sides.values() for c in s["constraint_status"])
     statuses = {c["status"] for k in members & ribs for c in sides[k]["constraint_status"] if c["scope"] == "RUN"}
     assert "APPLIED" in statuses
-    if offset:
-        assert "SKIPPED" in statuses
+    assert "SKIPPED" in {c["status"] for s in sides.values() for c in s["constraint_status"] if c["scope"] == "RUN"}
 
 
 @pytest.mark.parametrize("recess", [True, False])
-def test_noisy_ribs_keep_their_measured_turns_and_the_semantic_crossing(recess):
+def test_noisy_ribs_keep_their_measured_turns_and_the_line_that_goes_on(recess):
     from scaffold_core.tests.test_wall_belts import _walls
 
     ctx = _walls(recess=recess)
@@ -331,16 +334,14 @@ def test_noisy_ribs_keep_their_measured_turns_and_the_semantic_crossing(recess):
     sides = [n["attrs"] for n in nodes.values() if n["attrs"].get("side_status") == "SIDE_TURNS"]
     assert len(sides) == 8 and all(s["surface_line"] for s in sides)
     ribs = [s for s in sides if "Rib" in s["structure_roles"]]
-    assert len(ribs) == (6 if recess else 8)
-    # On the recessed face the corner exceeds the local variation of the rail.
-    # Its twin can still be a rib of the adjacent wall.
-    for s in sides:
-        assert s["turn_to_next"] == ("ORTHOGONAL" if s in ribs else "TURN")
-        if s not in ribs:
-            assert any(t["chain_id"] == s["chain_id"] for t in ribs)
+    assert len(ribs) == 8
+    # On the recessed face the corner exceeds the local variation of the rail: no exact closure, so the planner
+    # turns there. The lattice still carries the right corner, so the side is a rib.
+    turns = Counter(s["turn_to_next"] for s in sides)
+    assert turns == ({"ORTHOGONAL": 6, "TURN": 2} if recess else {"ORTHOGONAL": 8})
     # A continuation through a node whose fan is off straight: the lattice closes it on the chords (LAT-6a).
     assert any(n["detail"] == "CONTINUES" and abs(n["attrs"]["angle_radians"] - pi) > 1e-3
-               and n["attrs"]["crossing"] == "SCAFFOLD_NODE" for n in nodes.values())
+               and n["attrs"]["line_goes_on"] for n in nodes.values())
     assert any(a["chain_id"] == b["chain_id"] and a["constraint_status"] != b["constraint_status"]
                for a in sides for b in sides)
 
@@ -382,8 +383,6 @@ def test_inclined_belt_traces_only_the_final_directive_and_cut_on_both_quilts():
     sides = [n["attrs"] for n in inputs if n["kind"] == "pChain" and n["attrs"]["chain_id"] == trial.cut]
     assert len(sides) == 2
     assert len(directive["attrs"]["wall_pairs"]) == 2
-    heads = [nodes[n["attrs"]["members"][0]]["attrs"]["patch_chain_id"] for n in inputs if n["kind"] == "Spine"]
-    assert tuple(heads) == trial.spine_heads and len(heads) == 2
     assert directive["attrs"]["previous_cut"] == trial.previous_cut
     assert directive["attrs"]["members"] == sorted(trial.members)
     assert [nodes[r["id"]]["attrs"]["patch_chain_id"] for r in directive["refs"]
@@ -396,16 +395,12 @@ def test_inclined_belt_traces_only_the_final_directive_and_cut_on_both_quilts():
         build_uv_graph(plan, binding, run_skeleton_solve(plan), belt=trial)
     assert any(r["role"] == "STRIP_SIDE" for s in sides for r in s.get("bevel_roles", []))
     assert not any(n["kind"] == "Opening" for n in nodes.values())
-    assert Counter(r["role"] for r in cut["refs"]) == {"Section": 2, "Spine": 2}
-    for ref in cut["refs"]:
-        if ref["role"] == "Spine":
-            attrs = nodes[ref["id"]]["attrs"]
-            assert attrs["status"] == "CLOSED" and attrs["deviations"]
+    assert Counter(r["role"] for r in cut["refs"])["Section"] == 2
 
 
 def test_requested_join_can_be_blocked_by_the_frame_inside_one_quilt():
     # A warped corner leaves the loop without a common rigid frame.
-    ctx, binding = _cross(profile=((1, 1, .4),))
+    ctx, binding = _cross(profile=((2, 2, .4),))
     plan = plan_bevel_joins(ctx, binding)
     result = run_skeleton_solve(plan)
     graph = build_uv_graph(plan, binding, result)
@@ -446,8 +441,9 @@ def test_submitted_bridge_needs_placed_coordinates(turns, state):
 
 
 def test_accepted_graph_reads_pins_after_profile_transfer_without_rediscovering_structure(monkeypatch):
-    from scaffold_core.pipeline import uv_graph
-    from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
+    from scaffold_core.pipeline.display import uv_graph
+    from scaffold_core.pipeline.quilt_plan import solve_quilts
+    from scaffold_core.tests.fixtures.planning import plan_quilts
     from scaffold_core.tests.test_profile_rails import _ring
 
     ctx = run_pass_2_features(run_pass_1_relations(run_pass_0(_ring())))
@@ -472,7 +468,8 @@ def test_accepted_graph_reads_pins_after_profile_transfer_without_rediscovering_
 
 
 def test_verified_closure_exposes_its_proof_and_original_requested_seam():
-    from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
+    from scaffold_core.pipeline.quilt_plan import solve_quilts
+    from scaffold_core.tests.fixtures.planning import plan_quilts
     from scaffold_core.tests.test_frame_closures import _facade
 
     ctx, binding = _facade(.0001, True)
@@ -486,17 +483,7 @@ def test_verified_closure_exposes_its_proof_and_original_requested_seam():
     assert any(a["changes"] and a["final"]["kind"] == "JOIN" for a in sewn)
 
 
-def test_only_confirmed_profile_ties_and_axis_rows_are_applied():
-    ctx, result, _ = ladders._synthetic(ladders.STRAIGHT_A, ladders.LIFTED_B, joins=("A",), splits=("B", "EB"))
-    nodes = _check(build_uv_graph(ctx, None, result), ctx, result)
-    assert any(n["attrs"].get("constraint_status") == [
-        dict(scope="FEATURE", kind="STRAIGHT_LADDER", status="REQUESTED"),
-        dict(scope="RUN", kind="SHARED_A", status="APPLIED"),
-    ] for n in nodes.values())
-    ties = [n for n in nodes.values() if "partner" in n["attrs"]]
-    assert Counter(n["state"] for n in ties) == {"APPLIED": 2, "REQUESTED": 2}
-    assert {tuple(n["attrs"]["key"]) for n in ties if n["state"] == "APPLIED"} == {
-        key for island in result.constraints for key in island.applied_ladder_keys}
+def test_only_confirmed_axis_rows_are_applied():
     ctx = _notch(stitched=True, skew=.0015)
     result = run_skeleton_solve(ctx, structural_rows=True)
     nodes = _check(build_uv_graph(ctx, None, result), ctx, result)

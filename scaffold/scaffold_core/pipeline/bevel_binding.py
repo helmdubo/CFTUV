@@ -277,7 +277,7 @@ def _whole_slot(top, incidence, sides, records, mirrors, slot, junction):
     return True
 
 
-def bevel_transitions(context: PipelineContext, binding: BevelBinding, *, roles=None) -> tuple[BevelTransition, ...]:
+def bevel_transitions(context: PipelineContext, binding: BevelBinding) -> tuple[BevelTransition, ...]:
     """Keep strip order and the caller's station direction, independent of role enumeration."""
     if not binding.strips:
         return ()
@@ -288,7 +288,7 @@ def bevel_transitions(context: PipelineContext, binding: BevelBinding, *, roles=
     junctions = _contact_slots(binding)
     bevels = {s.patch.id for s in binding.strips} | {p.id for p in binding.junctions}
     by_slot = defaultdict(list)
-    for role in bevel_chain_roles(context, binding) if roles is None else roles:
+    for role in bevel_chain_roles(context, binding):
         if role.role is not BevelChainKind.JUNCTION_BOUNDARY:
             by_slot[role.strip_index, role.slot, role.role is BevelChainKind.JUNCTION_CONTACT].append(role)
 

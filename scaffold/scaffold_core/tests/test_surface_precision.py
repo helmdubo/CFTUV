@@ -12,12 +12,12 @@ from struct import pack, unpack
 
 import pytest
 
-from scaffold_core.pipeline.chain_relations import chain_relations
-from scaffold_core.layer_5_runtime.islands import build_islands
+from scaffold_core.pipeline.display.chain_relations import chain_relations
+from scaffold_core.layer_5_runtime.islands import build_islands, seam_rigidity
 from scaffold_core.layer_3_relations.model import DihedralKind
-from scaffold_core.pipeline.inspection import inspect_chain_structure
+from scaffold_core.layer_3_relations.roundoff import structural_match
+from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
-from scaffold_core.layer_3_relations.surface_paths import paired_sections
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.test_lattice_invariance import clear_of_tau, envelope_ratio
 from scaffold_core.user_filters.model import FilterOptions, PatchClass
@@ -60,6 +60,12 @@ def _panels(scale, *, box=False, shear=0., offset=(30, 12, 4), tilt=30, midpoint
     return run_pass_1_relations(run_pass_0(_mesh("panels", points, faces, cuts)))
 
 
+def _straight_hinges(ctx):
+    """The hinges between two patches a rigid frame may turn about."""
+    straight = seam_rigidity(ctx).straight_chain_ids
+    return sum(str(a.chain_id) in straight for a in ctx.relation_snapshot.patch_adjacencies.values())
+
+
 @pytest.mark.parametrize("offset", [(30, 12, 4), (-30, 12, 4), (12, 30, 4)])
 def test_coplanar_segment_angles_are_resolved_on_their_own_faces(offset):
     ctx = _panels(.15, rows=True, offset=offset)
@@ -69,8 +75,7 @@ def test_coplanar_segment_angles_are_resolved_on_their_own_faces(offset):
                for a in relations.patch_adjacencies.values())
     assert any(1.e-6 < abs(s.signed_angle_radians) <= s.angle_error_radians
                for a in relations.patch_adjacencies.values() for s in a.segment_dihedrals)
-    assert sum(c.kind == "SHARED_CHAIN" for f in relations.connected_direction_families
-               for c in f.crossing_records) == 7
+    assert _straight_hinges(ctx) == 7
 
 
 @pytest.mark.parametrize("offset", [(0, 0, 0), (30, 12, 4)])
@@ -79,25 +84,23 @@ def test_midpoint_subdivision_preserves_intrinsic_sides_and_physical_hinges(offs
     graph = inspect_chain_structure(ctx)
     counts = Counter(link.status for link in graph.links)
     assert (counts["CONTINUES"], counts["ORTHOGONAL"], counts["TURN"]) == (20, 28, 0)  # LAT-6a: one status
-    assert sum(c.kind == "SHARED_CHAIN" for f in ctx.relation_snapshot.connected_direction_families
-               for c in f.crossing_records) == 10
+    assert _straight_hinges(ctx) == 10
     solved = run_pass_3_filters(run_pass_2_features(ctx), FilterOptions((0., 0., 1.)))
     assert Counter(d.outcome.value for d in build_islands(solved).decisions) == {"TREE": 7, "CLOSURE": 3}
     graph = inspect_chain_structure(_panels(.15, box=True, offset=offset, midpoint=0.))
-    assert [(a.status, len(rows)) for a, b, rows in paired_sections(graph)] == [("OPEN", 3)] * 2
+    assert [(b.closed, len(b.rows)) for b in graph.belts] == [(True, 8)]
 
 
 @pytest.mark.parametrize("offset,midpoint", [((30, 12, 4), .002), ((3000, 1200, 400), 0.)])
 def test_midpoint_kink_or_poor_resolution_cannot_create_a_hinge(offset, midpoint):
     ctx = _panels(.15, offset=offset, midpoint=midpoint)
-    assert sum(c.kind == "SHARED_CHAIN" for f in ctx.relation_snapshot.connected_direction_families
-               for c in f.crossing_records) < 10
+    assert _straight_hinges(ctx) < 10
     assert not any(s.rectangular for s in inspect_chain_structure(ctx).loops)
 
 
 @pytest.mark.parametrize("scale", [1., .15])
 @pytest.mark.parametrize("tilt", [0, 30])
-def test_placed_panels_retain_their_measured_angles_and_two_paired_box_sections(scale, tilt):
+def test_placed_panels_retain_their_measured_angles_and_one_closed_belt_around_the_box(scale, tilt):
     context = _panels(scale, tilt=tilt)
     graph = inspect_chain_structure(context)
     counts = Counter(l.status for l in graph.links)
@@ -107,17 +110,18 @@ def test_placed_panels_retain_their_measured_angles_and_two_paired_box_sections(
     assert sum(s.rectangular for s in graph.loops) == 4
     assert sum(bool(r.parallel) for r in chain_relations(context, graph).values()) == 16
     box = inspect_chain_structure(_panels(scale, box=True, tilt=tilt))
-    assert [(a.status, len(rows)) for a, b, rows in paired_sections(box)] == [("OPEN", 3)] * 2
+    # The eight panels around the box are one closed row: the lattice carries all eight joints.
+    assert [(b.closed, len(b.rows)) for b in box.belts] == [(True, 8)]
 
 
 def _links(graph):
-    return sorted((l.before.id, l.after.id, l.status, l.crossing is not None) for l in graph.links)
+    return sorted((l.before.id, l.after.id, l.status, l.goes_on) for l in graph.links)
 
 
 def test_real_shear_stays_a_turn_and_poor_resolution_cannot_authorize_a_correction():
     near_context = _panels(.15, shear=.002)
     near = inspect_chain_structure(near_context)
-    assert any(l.status == "TURN" and l.crossing for l in near.links)
+    assert any(l.status == "TURN" and l.goes_on for l in near.links)
     assert all(s.reason == "NOT_ALL_RIGHT" for s in near.loops if s.opposites)
     # LAT-3, rule C: the far case was at (3000, 1200, 400), R 14500, outside the envelope R <= 3000 of the
     # lattice programme, where the old rule answered UNCERTAIN links and made them ambiguous. It moved inside
@@ -163,7 +167,7 @@ def test_cove_has_conflicting_support_and_no_implicit_cut(segments, reverse):
     context = _extrude([(0., -2), *arc, (2, .1)], (1, segments + 1), reverse)
     filters = context.filter_snapshot
     record, = [r for r in filters.patch_classes if r.patch_class is PatchClass.UNRESOLVED]
-    assert abs(record.angle_degrees - 45) <= record.angle_error_degrees
+    assert structural_match(abs(radians(record.angle_degrees - 45)), 0.)
     assert len(record.supporting_patch_ids) == 2 and not filters.directives
     if segments > 1:
         low, high = record.face_angle_range_degrees
@@ -208,5 +212,4 @@ def test_vault_uses_the_actual_hinge_not_the_mean_normal_of_the_arc(arc, reverse
     relations = ctx.relation_snapshot
     adj, = relations.patch_adjacencies.values()
     assert abs(adj.signed_angle_radians) == pytest.approx(radians(arc)/24, abs=5e-5)
-    assert any(c.kind == "SHARED_CHAIN" and c.shared_chain_id == adj.chain_id
-               for family in relations.connected_direction_families for c in family.crossing_records)
+    assert _straight_hinges(ctx) == 1

@@ -17,11 +17,12 @@ from scaffold_core.layer_5_runtime.quilt_fill import _keeps_station
 from scaffold_core.pipeline.relief_stations import (
     _BANK, _CLEAN, _RULING, _bounded_stations, _integrate, apply_stations, plan_stations,
 )
+from scaffold_core.tests.fixtures.planning import plan_quilts
 from scaffold_core.tests.fixtures.strip_patches import _mesh
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features
 from scaffold_core.layer_4_features.model import FeatureOptions
-from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
-from scaffold_core.pipeline.uv_graph import build_uv_graph
+from scaffold_core.pipeline.quilt_plan import solve_quilts
+from scaffold_core.pipeline.display.uv_graph import build_uv_graph
 
 
 def wall(straighten=False, amplitude=.32, transform=lambda p: p, reverse=False):
@@ -161,6 +162,17 @@ def test_stale_or_conflicting_support_declines_entire_family(stale):
     unchanged, notes = apply_stations(plan.context, before, plan.station_plans)
     assert unchanged is before
     assert notes[0].startswith("RELIEF_REFUSED")
+
+
+def test_a_row_of_the_solve_gives_way_to_the_stations():
+    """The stations replace every pin of their quilts, the aligned ones too. One row once left the whole relief out."""
+    plan = plan_quilts(wall())
+    before = solve_quilt_topology(plan.context, plan.topology)
+    expected, _ = apply_stations(plan.context, before, plan.station_plans)
+    first, *rest = before.constraints
+    rowed = replace(before, constraints=(replace(first, rows_a=("row",), rows_b=("row",)), *rest))
+    result, notes = apply_stations(plan.context, rowed, plan.station_plans)
+    assert result == expected and result.constraints == expected.constraints and notes[0].startswith("RELIEF_STATIONS")
 
 
 def test_no_automatic_claim_over_explicit_guide_or_flat_wall():

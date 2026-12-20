@@ -8,7 +8,7 @@ Rules:
 
 from __future__ import annotations
 
-from math import cos, isclose, pi, sin
+from math import atan, cos, isclose, pi, radians, sin
 
 import pytest
 
@@ -43,10 +43,11 @@ from scaffold_core.layer_1_topology.model import (
     SurfaceModel,
     Vertex,
 )
+from scaffold_core.layer_2_geometry import build
 from scaffold_core.layer_2_geometry.build import build_geometry_facts
 from scaffold_core.layer_2_geometry.facts import ChainShapeHint
 from scaffold_core.layer_2_geometry.measures import polyline_chord_area_vector
-from scaffold_core.pipeline.inspection import geometry_summary_to_dict
+from scaffold_core.layer_3_relations.build import build_relation_snapshot
 from scaffold_core.tests.fixtures.capped_prism import make_capped_decagon_prism_odd_strips_source
 from scaffold_core.tests.fixtures.chain_shape_geometry import (
     make_chain_shape_source_and_topology,
@@ -54,7 +55,6 @@ from scaffold_core.tests.fixtures.chain_shape_geometry import (
 )
 from scaffold_core.tests.fixtures.chain_shape_surfaces import (
     make_cone_frustum_band_source,
-    make_single_pentagon_source,
 )
 from scaffold_core.tests.fixtures.closed_shared_loop import make_closed_shared_boundary_loop_source
 from scaffold_core.tests.fixtures.cylinder_tube import (
@@ -85,7 +85,6 @@ def test_single_quad_geometry_facts_are_measured() -> None:
     assert chain.chord_length == 0.0
     assert chain.chord_direction == (0.0, 0.0, 0.0)
     assert chain.straightness == 0.0
-    assert chain.detour_ratio == 0.0
     assert chain.shape_hint is ChainShapeHint.UNKNOWN
     assert chain.source_vertex_run == (
         SourceVertexId("v0"),
@@ -99,7 +98,6 @@ def test_single_quad_geometry_facts_are_measured() -> None:
 
 
 def test_each_face_is_measured_once_for_vertex_and_fan_angles(monkeypatch):
-    from scaffold_core.layer_2_geometry import build
     source = make_two_quad_l_source()
     topology = build_topology_snapshot(source)
     calls = []
@@ -189,7 +187,7 @@ def test_degenerate_geometry_emits_degraded_diagnostics() -> None:
     )
 
 
-def test_chain_shape_hints_measure_straightness_and_detour() -> None:
+def test_chain_shape_hints_measure_straightness_and_sawtooth() -> None:
     source, topology = make_chain_shape_source_and_topology()
 
     facts = build_geometry_facts(source, topology)
@@ -198,14 +196,12 @@ def test_chain_shape_hints_measure_straightness_and_detour() -> None:
     assert straight.length == 2.0
     assert straight.chord_length == 2.0
     assert straight.straightness == 1.0
-    assert straight.detour_ratio == 1.0
     assert straight.shape_hint is ChainShapeHint.UNKNOWN  # Layer 3 decides a straight Chain (LAT-4)
 
     sawtooth = facts.chain_facts[ChainId("chain:sawtooth")]
     assert sawtooth.chord_length == 3.0
     assert sawtooth.length > sawtooth.chord_length
     assert isclose(sawtooth.straightness, sawtooth.chord_length / sawtooth.length)
-    assert isclose(sawtooth.detour_ratio, sawtooth.length / sawtooth.chord_length)
     assert sawtooth.shape_hint is ChainShapeHint.SAWTOOTH_STRAIGHT
 
 
@@ -299,43 +295,33 @@ def test_l_corridor_tunnel_fold_vertex_angle_defects_are_zero() -> None:
         assert isclose(vertex.angle_defect, 0.0, abs_tol=1.0e-9)
 
 
-def test_full_geometry_inspection_includes_vertex_angle_facts() -> None:
+def test_a_flat_interior_vertex_has_a_full_turn_and_no_defect() -> None:
     source = _make_flat_interior_angle_source()
     topology = _topology_with_vertices("flat_interior_angle", (SourceVertexId("v11"),))
     facts = build_geometry_facts(source, topology)
 
-    report = geometry_summary_to_dict(facts, detail="full")
-
-    vertex = report["vertices"][0]
-    assert vertex["id"] == "vertex:v11"
-    assert isclose(vertex["interior_angle_sum"], 2.0 * pi)
-    assert isclose(vertex["angle_defect"], 0.0, abs_tol=1.0e-9)
-    assert vertex["is_boundary"] is False
+    vertex, = facts.vertex_facts.values()
+    assert vertex.vertex_id == "vertex:v11"
+    assert isclose(vertex.interior_angle_sum, 2.0 * pi)
+    assert isclose(vertex.angle_defect, 0.0, abs_tol=1.0e-9)
+    assert vertex.is_boundary is False
 
 
-def test_straight_chain_has_no_plane_and_no_chord_deviation() -> None:
+def test_straight_chain_has_no_chord_deviation() -> None:
     source, topology = make_chain_shape_source_and_topology()
 
     straight = build_geometry_facts(source, topology).chain_facts[ChainId("chain:straight")]
 
-    assert straight.plane_normal is None
-    assert straight.plane_deviation == 0.0
     assert isclose(straight.chord_deviation, 0.0, abs_tol=1.0e-12)
 
 
-def test_planar_zigzag_chain_measures_plane_and_chord_deviation() -> None:
+def test_zigzag_and_ring_chains_measure_their_chord_deviation() -> None:
     source, topology = make_chain_shape_source_and_topology()
 
     zigzag = build_geometry_facts(source, topology).chain_facts[ChainId("chain:sawtooth")]
 
-    # Turns alternate sign; each cross product is flipped to agree with the largest.
-    assert zigzag.plane_normal is not None
-    assert isclose(abs(zigzag.plane_normal[2]), 1.0)
-    assert isclose(zigzag.plane_deviation, 0.0, abs_tol=1.0e-12)
     assert isclose(zigzag.chord_deviation, 0.25)
 
-
-def test_planar_arc_chain_lies_in_its_plane() -> None:
     source = make_cone_frustum_band_source()
     topology = build_topology_snapshot(source)
 
@@ -346,33 +332,8 @@ def test_planar_arc_chain_lies_in_its_plane() -> None:
         for chain_fact in facts.chain_facts.values()
         if len(chain_fact.segments) == 16 and "e_t" in str(chain_fact.chain_id)
     )
-    assert ring.plane_normal is not None
-    assert isclose(abs(ring.plane_normal[2]), 1.0)
-    assert isclose(ring.plane_deviation, 0.0, abs_tol=1.0e-9)
     # A closed ring has no chord: the deviation is measured from its start, the diameter.
     assert isclose(ring.chord_deviation, 2.0, rel_tol=1.0e-6)
-
-
-def test_spatial_chain_reports_plane_deviation() -> None:
-    source = make_single_pentagon_source(lift=0.5)
-    topology = build_topology_snapshot(source)
-
-    (border,) = build_geometry_facts(source, topology).chain_facts.values()
-
-    assert border.plane_normal is not None
-    assert border.plane_deviation > 0.05
-    # A closed chain counts its first vertex once: deviation from the mean of the five corners.
-    corners = [vertex.position for vertex in source.vertices.values()]
-    center = tuple(sum(point[axis] for point in corners) / len(corners) for axis in range(3))
-    expected = max(
-        abs(sum((point[axis] - center[axis]) * border.plane_normal[axis] for axis in range(3)))
-        for point in corners
-    )
-    assert isclose(border.plane_deviation, expected, rel_tol=1.0e-9)
-
-    flat_source = make_single_pentagon_source(lift=0.0)
-    (flat_border,) = build_geometry_facts(flat_source, build_topology_snapshot(flat_source)).chain_facts.values()
-    assert isclose(flat_border.plane_deviation, 0.0, abs_tol=1.0e-12)
 
 
 def _quarter_arc(count=8, noise=0.0):
@@ -432,7 +393,7 @@ def test_chain_chord_area_vector_is_none_for_a_straight_chain_and_the_ring_area_
     assert isclose(abs(ring.chord_area_vector[2]), 8.0 * sin(pi / 8.0), rel_tol=1.0e-9)
 
 
-def test_tilt_is_measured_per_side_of_one_chain() -> None:
+def test_the_side_faces_are_those_of_each_side_of_one_chain() -> None:
     source = make_capped_decagon_prism_odd_strips_source()
     topology = build_topology_snapshot(source)
 
@@ -446,30 +407,8 @@ def test_tilt_is_measured_per_side_of_one_chain() -> None:
     }
     side = sides["patch:seed:f0"]
     cap = sides["patch:seed:f_cap_top"]
-    # The side band normal lies in the rim plane: the rim bends in depth there.
-    assert isclose(side.tilt_min, 0.0, abs_tol=1.0e-9)
-    assert isclose(side.tilt_max, 0.0, abs_tol=1.0e-9)
-    # The cap is the rim plane itself.
-    assert isclose(cap.tilt_min, pi / 2.0, abs_tol=1.0e-6)
-    assert isclose(cap.tilt_max, pi / 2.0, abs_tol=1.0e-6)
     assert all(face_id is not None for face_id in side.segment_side_face_ids)
     assert set(cap.segment_side_face_ids) == {SourceFaceId("f_cap_top")}
-
-
-def test_cone_ring_tilt_is_strictly_between_zero_and_right_angle() -> None:
-    source = make_cone_frustum_band_source()
-    topology = build_topology_snapshot(source)
-
-    facts = build_geometry_facts(source, topology)
-
-    tilts = [
-        (side.tilt_min, side.tilt_max)
-        for side in facts.patch_chain_facts.values()
-        if side.tilt_min is not None
-    ]
-    assert len(tilts) == 2
-    for tilt_min, tilt_max in tilts:
-        assert 0.7 < tilt_min <= tilt_max < 0.8  # about 44.4 degrees on the 45-degree band
 
 
 def test_seam_self_chain_takes_the_side_face_of_each_use() -> None:
@@ -482,8 +421,6 @@ def test_seam_self_chain_takes_the_side_face_of_each_use() -> None:
     assert len(seam_uses) == 2
     side_faces = [facts.patch_chain_facts[use.id].segment_side_face_ids for use in seam_uses]
     assert {face_ids[0] for face_ids in side_faces} == {SourceFaceId("f0"), SourceFaceId("f3")}
-    # A straight seam has no plane, so no tilt.
-    assert all(facts.patch_chain_facts[use.id].tilt_min is None for use in seam_uses)
 
 
 def test_open_chain_vertex_run_follows_the_chain_from_its_start_vertex() -> None:
@@ -541,6 +478,79 @@ def test_reflex_corner_of_an_n_gon_measures_its_full_interior_angle() -> None:
         expected = 1.5 * pi if name == "e" else 0.5 * pi
         assert isclose(fan_angle[name], expected), name
         assert isclose(vertex_facts[VertexId(f"vertex:{name}")].interior_angle_sum, expected), name
+
+
+@pytest.mark.parametrize("fold", (0.02, 0.5 * pi, 2.0, 2.5))
+@pytest.mark.parametrize("push", (-1.0e-6, 0.0, 1.0e-6))
+def test_a_fold_of_one_face_leaves_its_two_sides_straight(fold, push) -> None:
+    # A 2 x 1 strip, one hexagon, folded across its middle b-e. The plane of the corners b and e is square to the
+    # face: a push of one micrometre decides the sign of their winding, and no reading may follow it.
+    x, z = 1.0 + cos(fold), sin(fold)
+    points = {"a": (0.0, 0.0, 0.0), "b": (1.0, push, 0.0), "c": (x, 0.0, z),
+              "d": (x, 1.0, z), "e": (1.0, 1.0 - push, 0.0), "f": (0.0, 1.0, 0.0)}
+    angles = dict(zip(points, build._face_corner_angles(_mesh("folded", points, [tuple(points)]), "f0")[0]))
+    for name, angle in angles.items():
+        assert isclose(angle, pi if name in "be" else 0.5 * pi, abs_tol=1.0e-5), name
+
+
+def _flap_corners(lean, twist=0.0):
+    """A 2 x 4 rectangle whose flap a-b-c, 0.2 m high, is bent about a-c: its corner b turns by 22.6 degrees.
+    With d lifted by twist the rectangle is warped, and no diagonal folds the face into two flat parts."""
+    points = {"a": (0.0, 0.0, 0.0), "b": (1.0, -0.2 * cos(lean), 0.2 * sin(lean)), "c": (2.0, 0.0, 0.0),
+              "d": (2.0, 4.0, twist), "e": (0.0, 4.0, 0.0)}
+    source = _mesh("flap", points, [tuple(points)])
+    topology = build_topology_snapshot(source)
+    geometry = build_geometry_facts(source, topology)
+    fans = {str(f.source_vertex_id): f for f in geometry.local_face_fan_facts.values()}
+    return fans, build_relation_snapshot(topology, geometry, source).run_corner_relations
+
+
+def test_a_face_with_one_fold_has_the_angles_of_its_flat_parts() -> None:
+    # The lean of b passes 60 degrees, where the reading of a face without a fold jumps to 180.
+    half = atan(0.2)
+    for lean in (30, 59, 60, 61, 90, 110):
+        fans, corners = _flap_corners(radians(lean))
+        expected = {"a": 0.5 * pi + half, "b": pi - 2.0 * half, "c": 0.5 * pi + half, "d": 0.5 * pi, "e": 0.5 * pi}
+        assert {k: f.interior_angle_sum for k, f in fans.items()} == pytest.approx(expected, abs=1.0e-6), lean
+        assert all(f.angle_error_radians < 1.0e-5 for f in fans.values()) and not any(c.uncertain for c in corners)
+    for lean in range(0, 120, 5):  # nearly flat, the face bends along several diagonals: it is read, and b is the same
+        assert _flap_corners(radians(lean))[0]["b"].interior_angle_sum == pytest.approx(pi - 2.0 * half, abs=1.0e-6)
+
+
+def test_a_dent_is_no_fold() -> None:
+    # The corner b of this house is pushed far in, and only the diagonal a-c leaves two convex sides: a flap folded
+    # back over the face would have the same lengths. Flat or bent, b stays reflex.
+    for lift in (0.0, 0.3):
+        points = {"a": (-1.0, 0.0, 0.0), "b": (0.0, 3.0, lift), "c": (1.0, 0.0, 0.0), "d": (5.0, 4.0, 0.0),
+                  "e": (-5.0, 4.0, 0.0)}
+        angles = dict(zip(points, build._face_corner_angles(_mesh("house", points, [tuple(points)]), "f0")[0]))
+        assert isclose(angles["b"], 2.0 * pi - 2.0 * atan(1.0 / 3.0), abs_tol=0.01)
+
+
+def test_the_jump_of_a_face_without_a_fold_is_inside_the_error_of_both_sides() -> None:
+    # The bisection stops at the two nearest leans, far inside the float32 error.
+    turn = 2.0 * atan(0.2)
+    low, high = radians(30.0), radians(90.0)
+    for _ in range(40):
+        middle = 0.5 * (low + high)
+        straight = _flap_corners(middle, 1.5)[0]["b"].interior_angle_sum == pi
+        low, high = (low, middle) if straight else (middle, high)
+    before, after = _flap_corners(low, 1.5)[0]["b"], _flap_corners(high, 1.5)[0]["b"]
+    assert isclose(before.interior_angle_sum, pi - turn, abs_tol=1.0e-6) and after.interior_angle_sum == pi
+    assert before.angle_error_radians >= turn - 1.0e-6 and after.angle_error_radians >= turn - 1.0e-6
+    assert _flap_corners(0.0, 1.5)[0]["b"].angle_error_radians < 1.0e-5
+    fans, corners = _flap_corners(0.5 * pi, 1.5)
+    assert [(c.kind.value, c.uncertain) for c in corners
+            if c.interior_angle_sum == fans["b"].interior_angle_sum] == [("STRAIGHT", True)]
+
+
+@pytest.mark.parametrize("lift", (0.3, -0.3))
+def test_a_warped_reflex_corner_stays_reflex(lift) -> None:
+    # The L hexagon with its inner corner lifted: that corner is nearer to the face than to square to it.
+    points = {"a": (0.0, 0.0, 0.0), "b": (2.0, 0.0, 0.0), "d": (2.0, 1.0, 0.0),
+              "e": (1.0, 1.0, lift), "f": (1.0, 2.0, 0.0), "g": (0.0, 2.0, 0.0)}
+    angles = dict(zip(points, build._face_corner_angles(_mesh("warped", points, [tuple(points)]), "f0")[0]))
+    assert angles["e"] > 1.4 * pi and all(angle < 0.6 * pi for name, angle in angles.items() if name != "e")
 
 
 def test_self_crossing_face_keeps_the_plain_corner_angles() -> None:

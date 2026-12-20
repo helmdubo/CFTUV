@@ -9,10 +9,10 @@ Rules:
 
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import Counter
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Iterable, Mapping
+from typing import Mapping
 
 from scaffold_core.ids import ChainId, PatchChainId, PatchId, SourceEdgeId, SourceFaceId, SourceVertexId
 from scaffold_core.layer_0_source.snapshot import SourceMeshSnapshot
@@ -40,51 +40,6 @@ class StructuralIdentity:
     patches: Mapping[PatchId, PatchKey]
     chains: Mapping[ChainId, ChainKey]
     patch_chains: Mapping[PatchChainId, PatchChainKey]
-    _sides: Mapping[EdgeKey, tuple[tuple[PatchChainId, int], ...]]
-
-    def resolve_side(self, a: int, b: int) -> PatchChainId:
-        """Resolve an oriented boundary segment in this mesh namespace."""
-        return self._side_position(a, b)[0]
-
-    def _side_position(self, a: int, b: int) -> tuple[PatchChainId, int]:
-        if type(a) is not int or type(b) is not int or a <= 0 or b <= 0 or a == b:
-            raise ValueError("SIDE_INVALID")
-        matches = self._sides.get((a, b), ())
-        if not matches:
-            raise ValueError("SIDE_MISSING")
-        if len(matches) != 1:
-            raise ValueError("SIDE_AMBIGUOUS")
-        return matches[0]
-
-    def resolve_span(self, directed_edges: Iterable[EdgeKey]) -> tuple[PatchChainId, ChainKey]:
-        """Resolve consecutive edges of one existing use, retaining only the requested subset."""
-        uid = end = previous = None
-        keys = set()
-        try:
-            iterator = iter(directed_edges)
-        except TypeError as exc:
-            raise ValueError("SPAN_INVALID") from exc
-        for pair in iterator:
-            try:
-                a, b = pair
-            except (TypeError, ValueError) as exc:
-                raise ValueError("SPAN_INVALID") from exc
-            owner, position = self._side_position(a, b)
-            key = (min(a, b), max(a, b))
-            if key in keys:
-                raise ValueError("SPAN_REPEATED_EDGE")
-            if uid is not None:
-                if owner != uid:
-                    raise ValueError("SPAN_MULTIPLE_USES")
-                if a != end:
-                    raise ValueError("SPAN_DISCONNECTED")
-                if position != (previous + 1) % len(self.patch_chains[uid][1]):
-                    raise ValueError("SPAN_OUT_OF_ORDER")
-            uid, end, previous = owner, b, position
-            keys.add(key)
-        if uid is None:
-            raise ValueError("SPAN_EMPTY")
-        return uid, tuple(sorted(keys))
 
 
 def _source_keys(source, ids):
@@ -193,7 +148,6 @@ def _project(source, topology, ids, mesh_id):
     if seen != boundary:
         raise ValueError("CHAIN_COVERAGE_INCOMPLETE")
 
-    sides = defaultdict(list)
     uses = {}
     actual = Counter()
     seen_uses = set()
@@ -209,11 +163,9 @@ def _project(source, topology, ids, mesh_id):
         anchor = steps[cid][chains[cid][0]]
         if use.orientation_sign < 0:
             anchor = anchor[::-1]
-        for position, (a, b) in enumerate(steps[cid].values()):
+        for a, b in steps[cid].values():
             if use.orientation_sign < 0:
                 a, b = b, a
-                position = len(steps[cid]) - 1 - position
-            sides[a, b].append((uid, position))
             actual[pid, a, b] += 1
         if (pid, cid, anchor) in seen_uses:
             raise ValueError("PATCH_CHAIN_KEY_COLLISION")
@@ -224,7 +176,6 @@ def _project(source, topology, ids, mesh_id):
     return StructuralIdentity(
         mesh_id, MappingProxyType(edges), MappingProxyType(faces), MappingProxyType(patches),
         MappingProxyType(chains), MappingProxyType(uses),
-        MappingProxyType({pair: tuple(matches) for pair, matches in sides.items()}),
     )
 
 

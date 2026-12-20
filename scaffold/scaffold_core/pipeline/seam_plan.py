@@ -13,8 +13,9 @@ from math import acos, fsum
 
 from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
-from scaffold_core.layer_2_geometry.measures import dot, normalize, subtract
-from scaffold_core.layer_3_relations.alignment import source_order
+from scaffold_core.layer_2_geometry.measures import dot, normalize
+from scaffold_core.layer_3_relations.belts import Panels
+from scaffold_core.layer_3_relations.line_lattice import chain_order, source_order, walks
 from scaffold_core.layer_3_relations.roundoff import structural_match
 from scaffold_core.user_filters.build import rib_preference
 from scaffold_core.user_filters.model import (
@@ -49,11 +50,8 @@ class SeamProposal:
     refusal: Diagnostic | None = None
 
 
-RING_RULE = "closed wall ring: largest support turn, then local position"
-INCLINED_RULE = "closed wall ring: prefer upright supports, then turn"
 _STAGES = {
-    "JOIN_BEVELS": "bevel_joins", "SLOPE_BAND": "slope_bands", "WALL_BELT": "wall_belts",
-    "CYCLE_CUT": "cycle_cut", "BELT_CUT": "belt_cut",
+    "JOIN_BEVELS": "bevel_joins", "SLOPE_BAND": "slope_bands", "WALL_BELT": "wall_belts", "BELT_CUT": "belt_cut",
 }
 
 
@@ -65,9 +63,8 @@ def _can_replace(kind, prior, new):
             (RULE_VERTICAL_APART_FROM_HORIZONTAL, SeamDirectiveKind.SPLIT),
             (RULE_BEVEL_WITH_ITS_SURFACES, SeamDirectiveKind.JOIN),
         )
-    if kind in ("CYCLE_CUT", "BELT_CUT") and new.kind is SeamDirectiveKind.SPLIT:
-        return prior.kind is SeamDirectiveKind.JOIN and prior.rule == RULE_BEVEL_WITH_ITS_SURFACES
-    return kind == "BELT_CUT" and prior.kind is SeamDirectiveKind.SPLIT and prior.rule == INCLINED_RULE
+    return (kind == "BELT_CUT" and new.kind is SeamDirectiveKind.SPLIT
+            and prior.kind is SeamDirectiveKind.JOIN and prior.rule == RULE_BEVEL_WITH_ITS_SURFACES)
 
 
 def resolve_seams(context, proposals):
@@ -140,40 +137,11 @@ def resolve_seams(context, proposals):
 
 @dataclass(frozen=True)
 class CycleOpening:
-    support_patch_ids: frozenset[str]
-    rail_chain_ids: frozenset[str]
+    """The seam where a wall ring opens and why. The assembly sews it last: it stays cut if the ring is still whole."""
+
     cut: str
     alignment: float
-    turn_cosine: float
-    position: tuple[float, float, float]
-    default_by_position: bool
-    default_by_source: bool = False
-
-
-def _ring(top, steps, seams, lines):
-    """The seams around a ring. steps: each use with the one it goes on into, in the ring's order either way around.
-
-    Each step must share the same opposite rib on the next panel, so a ring with a step missing has none.
-    """
-    walk = [top.patch_chains[u] for u in steps]
-    if len(walk) < 3:
-        return ()
-    if steps[walk[0].id] != walk[1].id:
-        walk.reverse()
-    rails = []
-    for a, b in zip(walk[-1:] + walk[:-1], walk):
-        before, after = (top.loops[u.loop_id].patch_chain_ids for u in (a, b))
-        if len(before) < 4 or len(after) < 4:
-            return ()
-        left, right = before[(a.position_in_loop + 1) % len(before)], after[b.position_in_loop - 1]
-        u, v = top.patch_chains[left], top.patch_chains[right]
-        seam = seams.get(v.chain_id)
-        if (left not in lines or right not in lines or u.chain_id != v.chain_id
-                or u.orientation_sign == v.orientation_sign or seam is None
-                or {left, right} != {seam.first_patch_chain_id, seam.second_patch_chain_id}):
-            return ()
-        rails.append(v)
-    return tuple(rails)
+    default_by_source: bool
 
 
 def _support_normal(geo, seam, patch):
@@ -186,18 +154,6 @@ def _support_normal(geo, seam, patch):
     weighted = (tuple(s.length * x for x in n) for s, n in zip(segments, side.segment_side_normals))
     normal = normalize(tuple(map(fsum, zip(*weighted))))
     return normal if any(normal) else None
-
-
-def _support_anchor(a, b, x, y, cosine):
-    """Nearest point of the two support planes' intersection to the rail midpoint."""
-    if x == y:
-        return x
-    centre = tuple((p + q) / 2 for p, q in zip(x, y))
-    det = 1 - cosine * cosine
-    if det <= DEFAULT_FLOAT_EPSILON:
-        return centre
-    u, v = dot(a, subtract(x, centre)), dot(b, subtract(y, centre))
-    return tuple(p + ((u - cosine*v)*m + (v - cosine*u)*n) / det for p, m, n in zip(centre, a, b))
 
 
 def _support_opening(context, rails, bridges, rules, adjacent):
@@ -217,18 +173,7 @@ def _support_opening(context, rails, bridges, rules, adjacent):
     if any(d.kind is SeamDirectiveKind.SPLIT for u in rails if (d := rules.get(u.chain_id))):
         return None
 
-    # Canonicalise only the spatial tie break in units of the belt extent.
-    box = tuple(zip(*(starts + ends)))
-    span = max(max(c) - min(c) for c in box)
-    minima = tuple(map(min, box))
-    def spatial_key(point):
-        return tuple(round((x - lo) / span, 9) for x, lo in zip(point, minima))
-
-    points = {u.chain_id: tuple((x+y)/2 for x, y in zip(a, b)) for u, a, b in zip(rails, starts, ends)}
-    intrinsic = context.filter_snapshot and context.filter_snapshot.options.intrinsic
-    def witness(chain):
-        return tuple(sorted(geo.chain_facts[chain].source_vertex_run))
-
+    order = chain_order(context.topology_snapshot, context.source_snapshot)
     seams = [u.chain_id for u in rails]
     panels = [u.patch_id for u in rails]
     candidates = []
@@ -250,15 +195,9 @@ def _support_opening(context, rails, bridges, rules, adjacent):
         b = _support_normal(geo, adjacent[pair[-1]], other)
         if a is None or b is None:
             return None
-        cosine = dot(a, b)
-        position = _support_anchor(a, b, points[pair[0]], points[pair[-1]], cosine)
-        if intrinsic:
-            support = tuple(sorted(len(context.topology_snapshot.patches[p].loop_ids) for p in (patch, other)))
-            tie_key = min(map(witness, choices))
-        else:
-            support, tie_key = (), spatial_key(position)
-        rank = min(preference.values()), cosine, support, tie_key
-        candidates.append((rank, patch, other, pair, preference, position))
+        support = tuple(sorted(len(context.topology_snapshot.patches[p].loop_ids) for p in (patch, other)))
+        rank = min(preference.values()), dot(a, b), support, min(map(order.get, choices))
+        candidates.append((rank, preference))
     if not candidates:
         return None
     # Tie relative to the minimum at each priority. Rounding into buckets
@@ -272,58 +211,47 @@ def _support_opening(context, rails, bridges, rules, adjacent):
         best = min(c[0][i] for c in candidates)
         candidates = [c for c in candidates if tied(c[0][i], best)]
     support = min(c[0][2] for c in candidates)
-    peers = [c for c in candidates if c[0][2] == support]
-    key = min(c[0][3] for c in peers)
-    winners = [c for c in peers if c[0][3] == key]
-    if len(winners) != 1:
-        raise ValueError("CYCLE_CUT_AMBIGUOUS_SUPPORT")
-    (score, cosine, *_), a, b, pair, preference, position = winners[0]
+    peers = {rank[3]: (rank[0], preference) for rank, preference in candidates if rank[2] == support}
+    score, preference = peers[min(peers)]  # a tie: the first seam in source order
     weakest = [k for k, value in preference.items() if tied(value, score)]
-    if len({points[k] for k in weakest}) != len(weakest):
-        raise ValueError("CYCLE_CUT_AMBIGUOUS_RAIL")
-    by_default = len(weakest) > 1 or len(peers) > 1
-    cut = min(weakest, key=witness if intrinsic else points.get)
-    return CycleOpening(frozenset((a, b)), frozenset(pair), cut, score, cosine, position,
-                        by_default and not intrinsic, bool(by_default and intrinsic))
+    return CycleOpening(min(weakest, key=order.get), score, len(weakest) > 1 or len(peers) > 1)
+
+
+def _wall_rings(context, structure):
+    """The hinges around every wall ring, each ring once, in source order.
+
+    A ring is a line of the lattice that returns to itself (DD-56, MeshLattice.following) with one side on every
+    panel and a whole surface line at every hinge. How exactly the walls develop is not asked: a wall of faces that are
+    not quite planar turns its border by more than the structural tolerance and is a wall of the ring all the same.
+    """
+    top, relations = context.topology_snapshot, context.relation_snapshot
+    panels, evidence = Panels(top, relations), relations.patch_chain_directional_evidence
+    order, use_of = source_order(evidence, top, context.source_snapshot), {e.id: e.patch_chain_id for e in evidence}
+    lines = {u.id for loop in structure.loops for u, line in zip(loop.uses, loop.surface_lines)
+             if line and len(loop.uses) > 3}
+    following = {a: b for a, (b, _) in relations.line_lattice.following.items()}
+    rings = {}
+    for runs, closed in walks(sorted(use_of, key=order.get), following):
+        rim = [top.patch_chains[u] for u in dict.fromkeys(map(use_of.get, runs))]
+        if closed and len(rim) > 2 and all(
+                panels.over(a) is b and {panels.side(a, 1).id, panels.side(b, -1).id} <= lines
+                for a, b in zip(rim, rim[1:] + rim[:1])):
+            ribs = tuple(panels.side(u, -1) for u in rim)
+            rings.setdefault(frozenset(u.chain_id for u in ribs), ribs)  # the other rim crosses the same hinges
+    return rings
 
 
 def cycle_proposals(context, structure):
-    """Open each wall ring once, even when both its rims return.
-
-    A ring is a line of the lattice that returns to itself (DD-56) as one line of one family (DD-43): a contact
-    of the family leads over every hinge. How exactly the walls develop is not asked: a wall of faces that are
-    not quite planar turns its border by more than the structural tolerance and is a wall of the ring all the same.
-    The rings come in source order, not in the order the lattice names them.
-    """
-    top, lattice = context.topology_snapshot, context.relation_snapshot.line_lattice
-    order = source_order(context.relation_snapshot.patch_chain_directional_evidence, top, context.source_snapshot)
-
-    def place(ring):
-        return sorted(order[run] for r in ring.relations for run in (r.first_run_id, r.second_run_id))
-
-    lines = {u.id for loop in structure.loops for u, line in zip(loop.uses, loop.surface_lines) if line}
+    """Choose where each wall ring opens, once, even when both its rims return. It asks for no directive."""
+    top = context.topology_snapshot
     seams = {a.chain_id: a for a in context.relation_snapshot.patch_adjacencies.values()}
     rules = {d.chain_id: d for d in context.filter_snapshot.directives} if context.filter_snapshot else {}
     bridges = {t.patch_id: {top.patch_chains[k].chain_id for k in t.patch_chain_ids}
                for t in structure.transitions if t.origin == "BEVEL"}
     bridges.update({t.strip.patch.id: {r.use.chain_id for r in t.rail_a + t.rail_b}
                     for t in structure.bevel_transitions if t.supported})
-    contacts = {frozenset((a.id, b.id)): (a.patch_chain_id, b.patch_chain_id) for a, b, _ in lattice.contacts}
-    seen = set()
-    for ring in sorted(lattice.rings, key=place):
-        pairs = [frozenset((r.first_run_id, r.second_run_id)) for r in ring.relations]
-        rails = _ring(top, dict(contacts[p] for p in pairs if p in contacts), seams, lines)
-        keys = frozenset(u.chain_id for u in rails)
-        if not rails or keys in seen:
-            continue
-        seen.add(keys)
+    for keys, rails in _wall_rings(context, structure).items():
         opening = _support_opening(context, rails, bridges, rules, seams)
         if opening is None:
             continue
-        a = seams[opening.cut]
-        rule = INCLINED_RULE if opening.alignment < 1 else RING_RULE
-        if rule == RING_RULE and context.filter_snapshot and context.filter_snapshot.options.intrinsic:
-            rule = "closed wall ring: support turn and neighbourhood"
-        split = SeamDirective(a.chain_id, a.first_patch_id, a.second_patch_id, SeamDirectiveKind.SPLIT, rule)
-        scope = proposal_scope(top, "CYCLE_CUT", (u.patch_id for u in rails), keys)
-        yield SeamProposal(scope, (split,), opening)
+        yield SeamProposal(proposal_scope(top, "CYCLE_CUT", (u.patch_id for u in rails), keys), (), opening)

@@ -12,11 +12,14 @@ from math import dist
 
 import pytest
 
+from scaffold_core.layer_5_runtime.transition_frame import develop_transition
 from scaffold_core.layer_5_runtime.islands import STITCH_TRANSITION_INVALID, StitchOutcome, build_islands
-from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
+from scaffold_core.pipeline.quilt_plan import solve_quilts
+from scaffold_core.tests.fixtures.planning import plan_quilts
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.test_fillet_order import _corner
 from scaffold_core.tests.test_frame_closures import _facade
+from scaffold_core.tests.test_lattice_invariance import moved
 from scaffold_core.tests.test_transition_constraints import _context, _rename
 from scaffold_core.user_filters.model import SeamDirective, SeamDirectiveKind
 
@@ -57,6 +60,16 @@ def test_stale_candidate_must_still_pass_all_face_metrics_under_join():
                for d in assembly.decisions)
 
 
+@pytest.mark.parametrize("twist,kept", [(5e-5, True), (5e-4, False)])
+def test_a_development_is_judged_by_its_budget_at_every_place(twist, kept):
+    # The shortest side of a quad is 0.13 m, so its budget is 0.13 mm at any distance from the origin.
+    transition, = _corner(3.).feature_snapshot.transitions
+    context = _corner(3., twist=twist)
+    for degrees, offset in ((0., 0.), (13., 0.), (0., 30.), (77., 140.)):
+        source = moved(context.source_snapshot, degrees, offset)
+        assert (develop_transition(source, context.topology_snapshot, transition) is not None) is kept
+
+
 def test_a_rail_requires_one_host_per_supplied_occurrence():
     context = _with_requests(_corner(3.))
     transition, = context.feature_snapshot.transitions
@@ -77,7 +90,7 @@ def test_unsupported_twist_keeps_the_same_contact_under_edge_renaming(straighten
         plan = plan_quilts(context)
         result, _ = solve_quilts(plan, structural_rows=True)
         accepted, = result.stitched_chain_ids
-        assert set(context.geometry_facts.chain_facts[accepted].source_vertex_run) == {"b1", "t1"}
+        assert set(context.geometry_facts.chain_facts[accepted].source_vertex_run) == {"b7", "t7"}  # of two equal seams the first in the source is sewn last
         refused, = (d for d in result.assembly.decisions if not d.accepted)
         assert refused.outcome is StitchOutcome.FRAME_BARRIER and not refused.gate_bypassed
 
@@ -94,7 +107,7 @@ def test_warped_fringe_preserves_the_certified_frame_and_both_hosts():
     skeleton, = result.skeletons
     assert skeleton.frame == "UNFOLDED"
     assert not any(axis.contradiction_by_run for axis in (skeleton.axis_a, skeleton.axis_b))
-    assert not result.node_frame_mismatches and not result.rail_frame_conflicts
+    assert not result.node_frame_mismatches and not result.line_frame_conflicts
     assert not result.seam_length_mismatches and not result.axis_parallel_violations
     pins = {(p.patch_id, p.source_vertex_id): p.uv for p in result.vertices if p.pinned}
     for fid, face in source.faces.items():

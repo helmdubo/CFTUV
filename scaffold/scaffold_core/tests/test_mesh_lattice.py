@@ -2,8 +2,8 @@
 Layer: tests
 
 Rules:
-- G0 DD-56, slice LAT-2: the lattice of a mesh. Every pair of run ends at a node (a ScaffoldNode, or a bend
-  of a Chain) has a relation: a corner of a patch, the two sides of one source edge (≡, of a Chain or of a
+- G0 DD-56, slice LAT-2: the lattice of a mesh. Every pair of run ends at a node (a corner of a
+  loop, or a bend of a Chain) has a relation: a corner of a patch, the two sides of one source edge (≡, of a Chain or of a
   slit), a pair read across straight hinge runs, or a pair at the node only. The skeleton joins supports
   across straight hinge runs; odd cycles and rings are named, not cut; every vertex on a patch boundary
   inside the mesh has an angle defect, present by the corner tolerance alone (rule C).
@@ -17,19 +17,22 @@ Rules:
 from collections import defaultdict
 from dataclasses import replace
 from math import degrees, isclose, pi
+from pathlib import Path
 
 import pytest
 
-from scaffold_core.layer_2_geometry.measures import angle_between
+from dev.tools.scaffold_graph_debug.snapshot_io import load_source_snapshot
+from scaffold_core.layer_2_geometry.measures import angle_between, subtract
 from scaffold_core.layer_3_relations import line_lattice
 from scaffold_core.layer_3_relations.roundoff import ANGLE_TOLERANCE
 from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind as Kind
-from scaffold_core.layer_3_relations.line_lattice import NodeDefect
+from scaffold_core.layer_3_relations.line_lattice import NodeDefect, boundary_normals
 from scaffold_core.layer_3_relations.model import DihedralKind, RunCornerKind
-from scaffold_core.pipeline.inspection import LatticeView
+from scaffold_core.pipeline.display.inspection import LatticeView
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features
 from scaffold_core.tests.fixtures.capped_cylinder import make_capped_cylinder_source
 from scaffold_core.tests.fixtures.chain_shape_surfaces import make_folded_strip_with_cap_source
+from scaffold_core.tests.fixtures.strip_patches import _mesh
 from scaffold_core.tests.fixtures.lattice_meshes import (
     make_arc_band_source,
     make_bent_seam_wall_source,
@@ -42,7 +45,9 @@ from scaffold_core.tests.fixtures.lattice_meshes import (
     make_turned_holes_row_source,
     make_window_reveal_source,
 )
-from scaffold_core.tests.test_lattice_invariance import _exact_ring, lattice_of, moved, relation_signature
+from scaffold_core.tests.test_lattice_invariance import (
+    _exact_ring, damaged, lattice_of, moved, relation_signature,
+)
 from scaffold_core.tests.test_surface_precision import _panels
 
 RIGHT, STRAIGHT, OTHER = RunCornerKind.RIGHT, RunCornerKind.STRAIGHT, RunCornerKind.OTHER
@@ -66,12 +71,14 @@ class _Mesh:
     def line(self, patch, start, end):
         return self.line_of[self.run_by_name[patch, start, end]]
 
+    def corner_vertices(self):
+        """The source vertices where a loop of a patch has a corner."""
+        vertices = self.context.topology_snapshot.vertices
+        return {v for c in self.context.relation_snapshot.loop_corners for v in vertices[c.vertex_id].source_vertex_ids}
+
     def node(self, vertex):
-        """The node at a source vertex: its ScaffoldNode, else the junction of a Chain's bend."""
-        for key in (f"scaffold_node:source:{vertex}", f"run_endpoint_junction:source:{vertex}"):
-            if key in self.lattice.node_relations:
-                return key
-        raise KeyError(vertex)
+        """The node at a source vertex."""
+        return f"run_endpoint_junction:source:{vertex}"
 
     def relation(self, vertex, first, second):
         """The relation of two run ends at a node, named (patch, start, end)."""
@@ -107,6 +114,10 @@ def _right(relation, kind, carries=True):
 
 def _present(mesh):
     return {d.source_vertex_id: round(degrees(d.defect), 4) for d in mesh.lattice.defects if d.present}
+
+
+def _patch(mesh, patch_id):
+    return next(p for p in mesh.lattice.patches if p.patch_id == patch_id)
 
 
 def _rotate_face(source, face, k):
@@ -163,7 +174,7 @@ def test_the_relations_at_a_box_corner_cut_into_three_patches():
     assert (same.kind, same.carries, same.dihedral_kind) == (Kind.SAME_CHAIN, True, DihedralKind.CONVEX)
     assert isclose(same.angle, pi / 2, abs_tol=1e-6) and same.parity == 0
     # Fifteen pairs of six run ends at 0; every one is read across a hinge or is a corner or a Chain.
-    assert len(mesh.lattice.node_relations["scaffold_node:source:0"]) == 15
+    assert len(mesh.lattice.node_relations[mesh.node("0")]) == 15
     # Three supports joined across three straight hinges: an odd cycle, named with its witness.
     region, = mesh.lattice.regions
     assert len(region.supports) == 3 and region.odd_cycle is not None
@@ -176,15 +187,15 @@ def test_the_relations_at_a_box_corner_cut_into_three_patches():
     assert all(mesh.lattice.group_by_line[line.id] == line.group for p in mesh.lattice.patches for line in p.lines)
     # Every other vertex of the three seams lies on the border of the mesh: 0 alone has a defect.
     defect, = mesh.lattice.defects
-    assert defect.node_id == "scaffold_node:source:0" and isclose(degrees(defect.defect), 90., abs_tol=1e-4)
+    assert defect.node_id == mesh.node("0") and isclose(degrees(defect.defect), 90., abs_tol=1e-4)
     assert defect.present and not defect.uncertain
 
 
 def test_a_box_corner_whose_seam_bends_at_the_corner_has_a_node_there():
-    # Seams 0-a and 0-c only: X is one patch, Y and Z another; the Chain c-0-a bends at 0, no ScaffoldNode.
+    # Seams 0-a and 0-c only: X is one patch, Y and Z another; the Chain c-0-a bends at 0, no loop has a corner there.
     mesh = _Mesh(make_box_corner_source(seams=("a", "c")))
-    assert "scaffold_node:source:0" not in mesh.lattice.node_relations
-    assert mesh.node("0") == "run_endpoint_junction:source:0"
+    assert "0" not in mesh.corner_vertices()
+    assert mesh.node("0") in mesh.lattice.node_relations
     a1, b1, a2, b2 = ("X", "a", "0"), ("X", "0", "c"), ("Y", "0", "a"), ("Y", "c", "0")
     _right(mesh.relation("0", a1, b1), Kind.CORNER)
     for x, y in ((a1, a2), (b1, b2)):
@@ -217,9 +228,27 @@ def test_a_slit_is_two_sides_of_one_edge_inside_one_patch():
     assert mesh.relation("a", down, up).kind is Kind.SAME_CHAIN
     # In the patch the two sides meet at a right corner (270 degrees), so their groups differ: an odd cycle.
     assert mesh.line(*down) != mesh.line(*up)
-    region, = mesh.lattice.regions
-    assert set(mesh.names(region.odd_cycle.line_ids)) == {down, up}
     assert _present(mesh) == {"0": 90.}
+    # Where the slit opens, b-a is at a right angle to 0-a across it, yet one group holds both: a second odd cycle.
+    before, group = ("X", "b", "a"), mesh.lattice.group_by_line
+    assert mesh.relation("a", before, up).parity == 1 and group[mesh.line(*before).id] == group[mesh.line(*up).id]
+    # The witness is the first in source order (G0 DD-56): the edge a-b comes before 0-a, then 0-a before all.
+    source = mesh.context.source_snapshot
+    first = replace(source, edges={"e_0_a": source.edges["e_0_a"], **source.edges})
+    for found, witness in ((mesh, {before, up}), (_Mesh(first), {down, up})):
+        region, = found.lattice.regions
+        assert set(found.names(region.odd_cycle.line_ids)) == witness and len(region.odd_cycle.relations) == 1
+
+
+@pytest.mark.parametrize("seams", (False, ("a",), True))
+def test_the_witness_of_an_odd_cycle_does_not_depend_on_the_order_of_the_records(seams):
+    context = run_pass_1_relations(run_pass_0(make_box_corner_source(seams=seams)))
+    rel = context.relation_snapshot
+    again = damaged(context, run_corner_relations=rel.run_corner_relations[::-1],
+                    run_endpoint_junctions=rel.run_endpoint_junctions[::-1])
+    cycles = [[cycle.line_ids, [{r.first_run_id, r.second_run_id} for r in cycle.relations]]
+              for lattice in (rel.line_lattice, again.relation_snapshot.line_lattice) for cycle in lattice.odd_cycles]
+    assert len(cycles) == 2 and cycles[0] == cycles[1]
 
 
 # ------------------------------------------------------------------ the capped cylinder
@@ -267,15 +296,14 @@ def test_a_closed_rim_side_starts_at_the_seam_node(cap_shift):
     # A cap's rim is one closed Chain whose tube side has ends at the seam: the cap's side starts there too,
     # wherever the cap's face cycle starts (the bottom cap's starts at b15 when it is not shifted).
     mesh = _Mesh(make_capped_cylinder_source(cap_shift=cap_shift))
-    nodes = {node.id for node in mesh.context.relation_snapshot.scaffold_nodes}
-    assert nodes == {"scaffold_node:source:t0", "scaffold_node:source:b0"}
+    assert mesh.corner_vertices() == {"t0", "b0"}
     starts = {use.patch_id: use.start_vertex_id for use in mesh.context.topology_snapshot.patch_chains.values()}
     assert starts["patch:seed:top"] == "vertex:t0" and starts["patch:seed:bot"] == "vertex:b0"
     assert relation_signature(mesh.context) == relation_signature(_Mesh(make_capped_cylinder_source()).context)
 
 
 def test_a_tube_without_a_seam_has_its_defect_on_the_whole_of_both_rims():
-    # No vertical seam: the tube is one patch with two closed rims and no ScaffoldNode on them. Every rim
+    # No vertical seam: the tube is one patch with two closed rims and no corner on them. Every rim
     # vertex has 2 pi / 12, whatever vertex the cap's face cycle starts at.
     reference = _present(_Mesh(make_capped_cylinder_source(segments=12, seams=())))
     assert reference == {f"{rim}{i}": 30. for rim in "tb" for i in range(12)}
@@ -365,7 +393,7 @@ def test_a_window_reveal_corner_has_a_defect_of_minus_ninety_degrees():
 
 
 def test_a_reveal_in_one_patch_has_its_defect_on_the_whole_rim():
-    # The reveal is one patch, its rim one closed Chain with a ScaffoldNode at one corner at most.
+    # The reveal is one patch, its rim one closed Chain with a loop corner at one corner at most.
     mesh = _Mesh(make_window_reveal_source(corner_seams=False))
     assert _present(mesh) == {vertex: -90. for vertex in ("w11", "w12", "w21", "w22")}
     assert all(d.node_id for d in mesh.lattice.defects if d.present)
@@ -415,9 +443,9 @@ def test_a_slab_with_a_hole_is_one_support_without_rejected_corners(turn):
 @pytest.mark.parametrize("far_quad", (None, (8., "a0"), (8., "zz"), (-2., "a0")))
 def test_parallels_are_measured_in_their_patch_alone(far_quad):
     # The hole is turned by 4 degrees, within the corner tolerance of the outline: one support. A quad
-    # elsewhere, turned or named in any way, changes nothing (no AlignmentClass of the mesh is read).
+    # elsewhere, turned or named in any way, changes nothing (no direction of another patch is read).
     mesh = _Mesh(make_turned_hole_slab_source(4., far_quad))
-    slab = mesh.lattice.patch("patch:seed:f0")
+    slab = _patch(mesh, "patch:seed:f0")
     support, = slab.supports
     assert len(support.line_ids) == 8 and support.odd_cycle is None
     outline = {mesh.line("f0", f"o{i}", f"o{(i + 1) % 4}").id for i in range(4)}
@@ -428,7 +456,7 @@ def test_parallels_are_measured_in_their_patch_alone(far_quad):
 def _parallel_lines(mesh, patch):
     """The lines of each parallel class of a patch: its relations are stars about the anchor."""
     classes = defaultdict(set)
-    for r in mesh.lattice.patch(patch).relations:
+    for r in _patch(mesh, patch).relations:
         if r.kind is Kind.PARALLEL:
             classes[r.first_run_id].update((mesh.line_of[r.first_run_id].id, mesh.line_of[r.second_run_id].id))
     return list(classes.values())
@@ -438,7 +466,7 @@ def test_a_parallel_class_is_held_by_its_anchor_not_by_a_chain_of_neighbours():
     # Holes turned by 3 degrees more each, through 21 degrees: each is within the corner tolerance of the next,
     # but a class takes only lines within it of its anchor, the longest run (the outline's 24 m side).
     mesh = _Mesh(make_turned_holes_row_source())
-    patch = mesh.lattice.patch("patch:seed:f0_0")
+    patch = _patch(mesh, "patch:seed:f0_0")
     for r in patch.relations:
         if r.kind is Kind.PARALLEL:
             turn = angle_between(mesh.runs[r.first_run_id].direction, mesh.runs[r.second_run_id].direction)
@@ -460,7 +488,7 @@ def test_a_parallel_class_is_held_by_its_anchor_not_by_a_chain_of_neighbours():
 def test_a_hole_turned_beyond_the_corner_tolerance_is_its_own_support():
     assert degrees(ANGLE_TOLERANCE) < 30.
     mesh = _Mesh(make_turned_hole_slab_source(30.))
-    slab = mesh.lattice.patch("patch:seed:f0")
+    slab = _patch(mesh, "patch:seed:f0")
     assert len(slab.supports) == 2
     # Opposite sides of each loop are parallel; no parallel joins the hole to the outline.
     support = {run: line.support for line in slab.lines for run in line.run_ids}
@@ -495,7 +523,7 @@ def test_a_hinge_whose_sides_are_cut_into_different_runs_carries_nothing():
     assert _present(mesh) == {"p1_0": -90., "p2_0": 90.}
     # The strip is folded: only its runs along the fold are tangent to all its faces, and they are its one
     # parallel class; the cross run is not compared with the far edge in the plane of one face.
-    strip = mesh.lattice.patch("patch:seed:f_strip0")
+    strip = _patch(mesh, "patch:seed:f_strip0")
     parallels = {frozenset((mesh.name(r.first_run_id), mesh.name(r.second_run_id)))
                  for r in strip.relations if r.kind is Kind.PARALLEL}
     assert parallels == {frozenset((("f_strip0", "p3_0", "p3_2"), ("f_strip0", "p0_2", "p0_0")))}
@@ -541,12 +569,13 @@ def test_the_pairs_at_a_node_do_not_depend_on_the_order_of_face_vertices(name):
 
 def test_a_corner_pair_at_a_node_joins_no_supports():
     # The skeleton joins supports across hinges only: a corner of a patch is that patch's own relation.
-    first = line_lattice.LatticeLine("a", "f", ("ra",), 1., 0, 0)
-    second = line_lattice.LatticeLine("b", "g", ("rb",), 1., 0, 0)
+    first = line_lattice.LatticeLine("a", ("ra",), 1., 0, 0)
+    second = line_lattice.LatticeLine("b", ("rb",), 1., 0, 0)
     patches = tuple(line_lattice.PatchLattice(patch, (line,), (line_lattice.LatticeSupport(line.id, (line.id,)),), ())
                     for patch, line in (("P", first), ("Q", second)))
     corner = line_lattice.LatticeRelation(Kind.CORNER, "ra", "rb", pi / 2, RIGHT, True, None, "n")
-    regions, groups = line_lattice._skeleton(patches, {"n": (corner,)}, {"ra": "a", "rb": "b"}, {"a": (0,), "b": (1,)})
+    regions, groups = line_lattice._skeleton(patches, {"n": (corner,)}, {"ra": "a", "rb": "b"}, {"a": (0,), "b": (1,)},
+                                             {"ra": (0,), "rb": (1,)})
     assert len(regions) == 2 and groups == {"a": 0, "b": 0}
 
 
@@ -598,14 +627,37 @@ def test_rule_c_marks_a_pair_whose_development_lies_within_its_error_of_the_corn
 def test_rule_c_marks_a_parallel_within_its_error_of_the_corner_tolerance(turn, joined, marked):
     # The hole is turned by the corner tolerance plus `turn` degrees: the tolerance alone decides whether it
     # joins the outline's parallel classes. A turn within the error of the run directions only marks its
-    # parallels; a hole that does not join is in no relation with the outline, so nothing is marked.
+    # parallels. A hole that does not join by less than that error could join: its own parallels are marked, since
+    # the class of the outline would take their lines one by one. The parallels of the outline never are.
     mesh = _Mesh(make_turned_hole_slab_source(degrees(ANGLE_TOLERANCE) + turn))
-    slab = mesh.lattice.patch("patch:seed:f0")
+    slab = _patch(mesh, "patch:seed:f0")
     parallels = [r for r in slab.relations if r.kind is Kind.PARALLEL]
     across = [r for r in parallels if mesh.name(r.first_run_id)[1][0] != mesh.name(r.second_run_id)[1][0]]
     assert len(slab.supports) == (1 if joined else 2) and len(across) == (4 if joined else 0)
     assert all(r.uncertain is marked for r in across)
-    assert not any(r.uncertain for r in slab.relations if r not in across)
+    own = [r for r in parallels if r not in across and mesh.name(r.first_run_id)[1][0] == "i"]
+    assert len(own) == (0 if joined else 2) and all(r.uncertain for r in own)
+    assert not any(r.uncertain for r in slab.relations if r not in across and r not in own)
+
+
+def test_rule_c_marks_the_parallels_of_a_patch_at_the_edge_of_flat():
+    # A tent over a 3 x 1 m outline whose corner c is lifted. While the outline is flat within tau its opposite
+    # sides are parallel; past tau no side is tangent to every face and no pair is left. The corner is bisected
+    # to 10 nm, under the float32 error of the positions: the pairs that would go are marked, 10 um away none is.
+    def tent(lift):
+        points = {"a": (0., 0., 0.), "b": (3., 0., 0.), "c": (3., 1., lift), "d": (0., 1., 0.), "top": (1.5, .5, .3)}
+        mesh = _Mesh(_mesh("tent", points, {side: (*side, "top") for side in ("ab", "bc", "cd", "da")}, ()))
+        patch, = mesh.lattice.patches
+        flat = patch.patch_id in boundary_normals(mesh.context.relation_snapshot.patch_chain_directional_evidence,
+                                                  mesh.context.geometry_facts)
+        return flat, [r.uncertain for r in patch.relations if r.kind is Kind.PARALLEL]
+
+    low, high = 0., .04
+    while high - low > 1e-8:
+        middle = (low + high) / 2
+        low, high = (middle, high) if tent(middle)[0] else (low, middle)
+    assert (tent(low), tent(high)) == ((True, [True, True]), (False, []))
+    assert tent(low - 1e-5) == (True, [False, False])
 
 
 def test_rule_c_marks_the_coplanar_seams_far_from_the_origin_and_keeps_their_kind():
@@ -662,8 +714,11 @@ def test_a_kink_out_of_the_face_plane_turns_no_chord():
     straight = [r for r in noisy if r.closure is not None and r.angle_kind is STRAIGHT]
     bent = [r for r in straight if abs(r.angle - pi) > 1e-3]
     assert bent and all(r.closure.exact for r in noisy if r.closure is not None)
-    # Negative control: their internal development turns by more than tau, the fans alone are not exact.
-    assert all(internal(r) > 1e-3 and not line_lattice.structural_match(abs(r.angle - pi), 0.) for r in bent)
+    # Negative control: the fans alone are not exact, and the six sides kinked within their own face turn by more than
+    # tau inside. The kink of the cross panel is square to its faces: their sides stay straight.
+    assert all(not line_lattice.structural_match(abs(r.angle - pi), 0.) for r in bent)
+    turned = [r for r in bent if internal(r) > 1e-3]
+    assert len(turned) == 6 and len(bent) == 10 and all(internal(r) < 1e-4 for r in bent if r not in turned)
     assert len(clean) == len(noisy) and all(r.closure.exact for r in clean if r.closure is not None)
 
 
@@ -706,3 +761,35 @@ def test_a_side_face_without_a_normal_leaves_its_pairs_unmeasured_and_named():
     # The other pairs still close (negative control).
     assert all(r.closure is not None and r.closure.exact for r in pairs
                if r.carries and r.kind is Kind.CORNER and not {r.first_run_id, r.second_run_id} & runs)
+
+
+def _capture(name):
+    return load_source_snapshot(Path(__file__).parent / "data" / name)
+
+
+@pytest.mark.parametrize("make", [
+    make_seamed_flat_wall_source, make_saddle_source,
+    lambda: _capture("bevel_cases/u_rounded_wall_noise_top.capture.json"),  # runs whose first and last segments differ in direction
+])
+def test_a_pair_met_at_the_node_only_shows_the_angle_between_its_edges(make):
+    # No hinge at the node develops the pair: the record shows the 3D angle between the two edges as they leave it.
+    mesh = _Mesh(make())
+    source = mesh.context.source_snapshot
+    position = {v: x.position for v, x in source.vertices.items()}
+    patch = {run: e.patch_id for run, e in mesh.runs.items()}
+    seen = set()
+    for node, pairs in mesh.lattice.node_relations.items():
+        vertex = node.rpartition(":")[2]
+        hinged = {frozenset((patch[r.first_run_id], patch[r.second_run_id])) for r in pairs if r.kind is Kind.SAME_CHAIN}
+        for pair in pairs:
+            if pair.kind is not Kind.AT_NODE or frozenset((patch[pair.first_run_id], patch[pair.second_run_id])) in hinged:
+                continue
+            away = []
+            for run in (mesh.runs[pair.first_run_id], mesh.runs[pair.second_run_id]):
+                far = [w for key in run.source_edge_ids for w in source.edges[key].vertex_ids
+                       if vertex in source.edges[key].vertex_ids and w != vertex]
+                away.append([subtract(position[w], position[vertex]) for w in far])
+            assert any(isclose(pair.angle, angle_between(a, b), abs_tol=1e-6) for a in away[0] for b in away[1])
+            assert not pair.carries
+            seen.add(round(pair.angle, 3))
+    assert len(seen) > 1

@@ -39,7 +39,7 @@ from scaffold_core.tests.test_window_transitions import _wall
 
 CORE = Path(__file__).resolve().parents[1]
 OWNER = "layer_3_relations/roundoff.py"
-REPORTS = {"pipeline/inspection.py", "pipeline/uv_graph.py"}  # they show the mark, they decide nothing
+REPORTS = {"pipeline/display/inspection.py", "pipeline/display/uv_graph.py"}  # they show the mark, they decide nothing
 # A file that declares a mark and fills it may read only these mark fields of its own records. The lattice
 # (LAT-3) copies the mark of a corner it relates into its relation and marks a ring by the relations that close it;
 # a spine link shows the marks of its lattice relation and of its closure.
@@ -247,7 +247,7 @@ BYPASSES = {
     "set_difference": "bad = {r for r in rs if r.uncertain}\n",
     "set_difference2": "bad = set(map(lambda r: r.id, filter(lambda r: r.uncertain, rs)))\n",
     "helper_of_another_module": "def is_sure(r):\n    return not r.uncertain\n",
-    "parallel_field": "if rows[k].parallel_uncertain:\n    pass\n",
+    "corner_field": "if turns[k].uncertain_corner:\n    pass\n",
     "the_counter_code": "from scaffold_core.layer_3_relations.roundoff import UNCERTAIN_CODE\nx = UNCERTAIN_CODE\n",
     # The LAT-4 review: a wrapper of the rule and a producer under another name.
     "angle_uncertain_branch": "for r in rs:\n    if angle_uncertain(r.residual, r.error):\n        continue\n",
@@ -274,8 +274,8 @@ def test_every_known_way_to_read_a_mark_is_caught(name):
      "if getattr(pieces, 'uncer' + 'tain', False): continue"),
     ("layer_3_relations/surface_paths.py", "relation = _relation(pairs, node_of, arriving, leaving, hinge)",
      "relation = None if relation is not None and relation.closure.uncertain else relation"),
-    ("layer_3_relations/line_lattice.py", "residual = development_residual(angle, kind) * lever",
-     "residual = residual if not uncertain_near(residual, error * lever) else 0."),
+    ("layer_3_relations/line_lattice.py", "residual = development_residual(angle, kind)",
+     "residual = residual if not uncertain_near(residual, error) else 0."),
     ("layer_3_relations/patch_chain_shape.py", "corners = {i for i, t in enumerate(turns) if t and t.corner}",
      "corners = {i for i in corners if not turns[i].uncertain_corner}"),
 ])
@@ -298,7 +298,6 @@ KNOWN_ERROR_DECISIONS = {
     ("layer_4_features/transitions.py", "_boundary_roles"): (1, "CERTIFICATE", "the sign of a winding, +-2 pi"),
     ("layer_5_runtime/islands.py", "_same_corner_support"): (3, "LAT-7", "roundoff_match joins corner supports"),
     ("layer_5_runtime/islands.py", "_station_proof"): (1, "LAT-6", "a normal error gates a stitch proof"),
-    ("layer_5_runtime/islands.py", "_overlaps"): (1, "LAT-6", "a contact error widens the overlap limit"),
     ("layer_5_runtime/quilt_fill.py", "_uncertain_tip"): (1, "CERTIFICATE", "the sign of a tip triangle"),
     ("layer_5_runtime/relief_fill.py", "_free_tips"): (2, "LAT-10", "a storage step decides a free tip"),
     ("layer_5_runtime/skeleton.py", "_island_skeleton"): (2, "LAT-7", "run errors decide straight solver lines"),
@@ -307,11 +306,8 @@ KNOWN_ERROR_DECISIONS = {
     ("pipeline/height_layout.py", "_band_placement"): (1, "LAT-6", "roundoff_match picks a band direction"),
     ("pipeline/height_layout.py", "_reverse_tied_supports"): (1, "LAT-6", "roundoff_match ties supports"),
     ("pipeline/height_layout.py", "measure"): (1, "RESIDUAL", "a height residual, a diagnostic"),
-    ("pipeline/patch_traits.py", "_profile"): (1, "LAT-6", "a fit error decides a profile trait"),
+    ("pipeline/display/patch_traits.py", "_profile"): (1, "LAT-6", "a fit error decides a profile trait"),
     ("pipeline/profile_rails.py", "_matches"): (1, "LAT-6", "errors separate rail points"),
-    ("user_filters/build.py", "_swaps_wall_axes"): (2, "LAT-6", "a hinge angle error gates a wall swap"),
-    ("user_filters/build.py", "_structural_axis"): (2, "LAT-6", "an uncertainty ties the filter axis"),
-    ("user_filters/build.py", "near_limit"): (1, "LAT-6", "an error marks a patch near the filter limit"),
 }
 ERROR_NAME = re.compile(r"(^|_)(error|errors|uncertainty|roundoff)(_|$)", re.I)
 ERROR_MEASURES = {"float32_radius", "direction_roundoff", "straight_chord_error", "radius", "float32_half_widths",

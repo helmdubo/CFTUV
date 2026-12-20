@@ -2,18 +2,13 @@
 Layer: 4 - Features
 
 Rules:
-- The bevel kinds BEVEL_STRIP / BEVEL_JUNCTION (G0 DD-54) and the
-  STRAIGHT_LADDER constraint of a marked bevel strip, as plain functions;
+- The bevel kinds BEVEL_STRIP / BEVEL_JUNCTION (G0 DD-54), as plain functions;
   build.py assembles them into the FeatureSnapshot.
 - Read Layers 0-3 read-only; never write Layer 3 (G0 DD-25) and never import
   Layer 5.
 - The bevel rule reads Layer 0 face marks and face/edge incidence, Layer 1
   patches, chains and uses, and Layer 3 quad ladders and PatchAdjacency;
   no position, length, normal, world axis, UV or island.
-- The ladder constraint reads the chosen ladder reading, the Layer 3 shape
-  of its rail uses (PatchChainShapeRelation), the Layer 2 edge lengths and
-  face fans; no Layer 0 position. It carries every number Layer 5 needs
-  (DD-26).
 """
 
 from __future__ import annotations
@@ -26,11 +21,8 @@ from scaffold_core.layer_0_source.marks import SourceFaceStrength
 from scaffold_core.layer_0_source.snapshot import SourceMeshSnapshot
 from scaffold_core.layer_1_topology.model import SurfaceModel
 from scaffold_core.layer_1_topology.queries import patch_chains_in_loop
-from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot
-from scaffold_core.layer_2_geometry.measures import EPSILON
 from scaffold_core.layer_3_relations.model import (
     DihedralKind,
-    PatchChainShapeKind,
     PatchQuadLadderReading,
     RelationSnapshot,
 )
@@ -40,194 +32,11 @@ from scaffold_core.layer_4_features.model import (
     BevelEvidenceSource,
     BevelInstance,
     BevelJunctionContact,
-    BevelStripEnd,
     BoundBevelRole,
-    FeatureConstraint,
-    FeatureConstraintKind,
     FeatureInstanceStatus,
     FeatureKind,
-    FeatureOptions,
     FeatureSuppressionReason,
-    LadderProfileLine,
-    LadderVertex,
-    StraightLadder,
 )
-
-
-# ---------------------------------------------------------------- LADDER constraint
-#
-# A bevel strip confirmed by the mark is laid from its chosen ladder reading
-# (Layer 3) as a straight strip of its own: rails straight and parallel,
-# profile lines across, true width. The constraint carries every number the
-# layout needs (DD-26): Layer 5 opens neither the ladder nor the bevel record.
-# A strip whose two rails are straight on its surface unfolds straight as it
-# is and is not straightened (plan Slice AI): it is laid like any other patch.
-
-LADDER_NOT_LAID_CODE = "FEATURE_BEVEL_STRIP_NOT_LAID"
-NOT_LAID_NO_READING = "no chosen ladder reading"
-NOT_LAID_CLOSED = "the reading is a closed ring"
-NOT_LAID_SHARED_USE = "a use lies on more than one side"
-NOT_LAID_DEGENERATE = "a profile line has no length"
-NOT_LAID_DEVELOPS = "both rails are straight on its surface: it unfolds straight as it is"
-
-
-def ladder_constraints(
-    bevels: tuple[BevelInstance, ...],
-    relations: RelationSnapshot,
-    geometry: GeometryFactSnapshot,
-    options: FeatureOptions,
-    straight_sides=frozenset(),
-) -> tuple[tuple[FeatureConstraint, ...], tuple[Diagnostic, ...]]:
-    """One STRAIGHT_LADDER per accepted bevel strip by mark with an open reading and no shared use.
-
-    Only with the option straighten_bevel_strips. A strip by structure
-    (a candidate) never emits one. A strip by mark that cannot be laid gets
-    a diagnostic naming the patch and the reason (a WARNING).
-
-    A strip that already unfolds straight is not straightened
-    (the principle of DD-50, plan Slice AI): when each of its two rails is
-    one use whose shape on the strip's own side (DD-48) is exactly one
-    SURFACE_LINE, it emits no constraint and gets an INFO diagnostic with
-    the same code and the reason NOT_LAID_DEVELOPS. A planar mitred strip
-    and a strip that is a piece of a cylinder are such strips. With one rail
-    straight and the other not, the strip still emits its constraint.
-
-    Known limit: SURFACE_LINE is decided per vertex (a turn under 0.1 rad at
-    each vertex), so a finely tessellated curved rail can read as one
-    surface line, and such a strip is then left unstraightened. On the
-    present captures every strip let through turns at most 0.1 degree in
-    total, and every strip kept turns 18 to 167 degrees.
-    """
-
-    if not options.straighten_bevel_strips:
-        return (), ()
-    ladders = {relation.patch_id: relation for relation in relations.patch_quad_ladder_relations}
-    shapes_by_use: dict = defaultdict(list)
-    for shape in relations.patch_chain_shape_relations:
-        shapes_by_use[shape.patch_chain_id].append(shape.kind)
-    occurrence = {
-        (face_id, fan.source_vertex_id): fan.vertex_id
-        for fan in geometry.local_face_fan_facts.values()
-        for face_id in fan.source_face_ids
-    }
-    constraints = []
-    diagnostics = []
-    for record in bevels:
-        if (
-            record.kind is not FeatureKind.BEVEL_STRIP
-            or record.status is not FeatureInstanceStatus.ACCEPTED
-            or record.source is not BevelEvidenceSource.SOURCE_MARK
-        ):
-            continue
-        if record.reading_index is None:
-            ladder, note = None, NOT_LAID_NO_READING
-        else:
-            reading = ladders[record.patch_id].readings[record.reading_index]
-            if reading.is_closed:
-                ladder, note = None, NOT_LAID_CLOSED
-            elif reading.shared_patch_chain_ids:
-                ladder, note = None, NOT_LAID_SHARED_USE
-            elif all(
-                frozenset(uses) in straight_sides
-                or len(uses) == 1 and shapes_by_use.get(uses[0]) == [PatchChainShapeKind.SURFACE_LINE]
-                for uses in (reading.rail_a_patch_chain_ids, reading.rail_b_patch_chain_ids)
-            ):
-                ladder, note = None, NOT_LAID_DEVELOPS
-            else:
-                ladder, note = straight_ladder(reading, occurrence, geometry.edge_length_by_source_edge)
-        if ladder is None:
-            diagnostics.append(
-                Diagnostic(
-                    code=LADDER_NOT_LAID_CODE,
-                    severity=DiagnosticSeverity.INFO if note == NOT_LAID_DEVELOPS else DiagnosticSeverity.WARNING,
-                    message=f"Bevel strip {record.patch_id}: not laid from its ladder ({note}).",
-                    source="layer_4_features.ladder_constraints",
-                    entity_ids=(str(record.patch_id),),
-                    evidence={"reason": note},
-                )
-            )
-            continue
-        constraints.append(
-            FeatureConstraint(
-                id=f"feature_constraint:straight_ladder:{record.patch_id}",
-                kind=FeatureConstraintKind.STRAIGHT_LADDER,
-                instance_id=record.id,
-                patch_id=record.patch_id,
-                patch_chain_ids=(
-                    ladder.rail_a_patch_chain_ids + ladder.rail_b_patch_chain_ids
-                    + ladder.end_a_patch_chain_ids + ladder.end_b_patch_chain_ids
-                ),
-                target_lengths=(ladder.length, ladder.width),
-                ladder=ladder,
-            )
-        )
-    return tuple(constraints), tuple(diagnostics)
-
-
-def straight_ladder(
-    reading: PatchQuadLadderReading,
-    occurrence: dict,
-    edge_length_by_source_edge: dict,
-) -> tuple[StraightLadder | None, str | None]:
-    """The straight layout of an open reading, or None and the reason.
-
-    u of profile line i is the mean of the two rails' cumulative 3D arc
-    lengths from end A to line i, so the strip's length is the mean of its
-    rails' lengths. The width is the mean 3D length of the profile lines
-    (each a polyline across). An end line's vertices between the rails sit
-    at their cumulative fraction of that line's length. A vertex is named by
-    its occurrence on the strip's side: the face fan (Layer 2) holding a
-    column face at that vertex. Every edge length, on a Chain or inside the
-    patch, is the Layer 2 fact edge_length_by_source_edge.
-
-    Every place has an occurrence and no occurrence has two places: the face
-    named for a place is a column face with that vertex as a corner, Layer 2
-    builds a fan for every corner of every patch face, and a fan joins faces
-    only across patch-interior edges, which in an open reading join grid
-    neighbours that name the vertex at the same place.
-    """
-
-    columns = reading.columns
-    lines = reading.profile_vertex_ids
-    last_column, last_face = len(columns) - 1, reading.faces_per_column - 1
-
-    def vertex(line_index: int, step: int) -> LadderVertex:
-        face_id = columns[min(line_index, last_column)][min(step, last_face)]
-        source_vertex = lines[line_index][step]
-        return LadderVertex(occurrence[(face_id, source_vertex)], source_vertex)
-
-    def cumulative(edge_ids) -> list[float]:
-        walked = [0.0]
-        for edge_id in edge_ids:
-            walked.append(walked[-1] + edge_length_by_source_edge[edge_id])
-        return walked
-
-    rail_a, rail_b = cumulative(reading.rail_a_source_edge_ids), cumulative(reading.rail_b_source_edge_ids)
-    across_by_line = [cumulative(edge_ids) for edge_ids in reading.profile_edge_ids]
-    if any(walked[-1] <= EPSILON for walked in across_by_line):
-        return None, NOT_LAID_DEGENERATE
-    width = sum(walked[-1] for walked in across_by_line) / len(across_by_line)
-    profile_lines = []
-    for index, line in enumerate(lines):
-        u = (rail_a[index] + rail_b[index]) / 2.0
-        across = []
-        if index in (0, len(lines) - 1):
-            walked = across_by_line[index]
-            for step in range(1, len(line) - 1):
-                across.append((vertex(index, step), walked[step] / walked[-1]))
-        profile_lines.append(LadderProfileLine(u, vertex(index, 0), vertex(index, len(line) - 1), tuple(across)))
-    return (
-        StraightLadder(
-            width=width,
-            length=profile_lines[-1].u,
-            profile_lines=tuple(profile_lines),
-            rail_a_patch_chain_ids=reading.rail_a_patch_chain_ids,
-            rail_b_patch_chain_ids=reading.rail_b_patch_chain_ids,
-            end_a_patch_chain_ids=reading.end_a_patch_chain_ids,
-            end_b_patch_chain_ids=reading.end_b_patch_chain_ids,
-        ),
-        None,
-    )
 
 
 # ---------------------------------------------------------------- BEVEL rule
@@ -531,8 +340,7 @@ def _with_junction_contacts(mesh, record: BevelInstance, accepted_strips: dict) 
 
     A junction never lies across a rail edge of a strip's chosen reading: by
     mark a rail has no bevel-marked face across, by structure a rail edge
-    breaks a junction. So a contact is on an end of the strip's reading, and
-    strip_end is None only when the strip has no chosen reading (by mark).
+    breaks a junction. So a contact is on an end of the strip's reading.
     """
 
     contacts: list[BevelJunctionContact] = []
@@ -545,7 +353,7 @@ def _with_junction_contacts(mesh, record: BevelInstance, accepted_strips: dict) 
             if kind == ACROSS_BORDER:
                 border = True
             elif kind == ACROSS_PATCH and other in accepted_strips:
-                contact = BevelJunctionContact(other, _strip_end(mesh, accepted_strips[other], edge_id))
+                contact = BevelJunctionContact(other)
                 if not loop_contacts or loop_contacts[-1] != contact:
                     loop_contacts.append(contact)
             elif kind == ACROSS_PATCH and other not in others:
@@ -563,22 +371,6 @@ def _with_junction_contacts(mesh, record: BevelInstance, accepted_strips: dict) 
         other_neighbour_patch_ids=tuple(others),
         touches_mesh_border=border,
     )
-
-
-def _strip_end(mesh, strip: BevelInstance, edge_id: SourceEdgeId) -> BevelStripEnd | None:
-    if strip.reading_index is None:
-        for end, uses in ((BevelStripEnd.A, strip.end_a_patch_chain_ids),
-                          (BevelStripEnd.B, strip.end_b_patch_chain_ids)):
-            if any(edge_id in mesh.topology.chains[mesh.topology.patch_chains[u].chain_id].source_edge_ids
-                   for u in uses):
-                return end
-        return None
-    reading = mesh.ladders[strip.patch_id].readings[strip.reading_index]
-    if edge_id in reading.end_a_source_edge_ids:
-        return BevelStripEnd.A
-    if edge_id in reading.end_b_source_edge_ids:
-        return BevelStripEnd.B
-    return None
 
 
 class _BevelMesh:

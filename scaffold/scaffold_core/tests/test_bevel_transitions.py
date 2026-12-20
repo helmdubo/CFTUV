@@ -10,17 +10,18 @@ from dataclasses import replace
 
 import pytest
 
+from scaffold_core.pipeline import bevel_binding
 from scaffold_core.pipeline.bevel_binding import bevel_chain_roles, bevel_transitions, bind_bevels
-from scaffold_core.pipeline.chain_relations import chain_relations, patch_chain_roles
+from scaffold_core.pipeline.display.chain_relations import chain_relations, patch_chain_roles
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
-from scaffold_core.pipeline.inspection import inspect_semantics
+from scaffold_core.pipeline.display.inspection import inspect_semantics
 from scaffold_core.tests.test_bevel_belt_loops import _cube
 from scaffold_core.tests.test_bevel_binding import REQUEST, _grid
 from scaffold_core.tests.test_bevel_joins import _corner, _cross, _curved_belt
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-def test_staggered_t_splits_only_relate_facing_uses_in_station_order(reverse):
+def test_staggered_t_splits_only_relate_facing_uses_in_station_order(monkeypatch, reverse):
     ctx, binding = _corner(cuts=("e1", "e16"))
     if reverse:
         binding = bind_bevels(ctx, strips=(frozenset(("f1", "f4", "f7")),), junctions=(), contacts=(),
@@ -29,7 +30,10 @@ def test_staggered_t_splits_only_relate_facing_uses_in_station_order(reverse):
     t, = graph.bevel_transitions
     assert t.strip is binding.strips[0] and t.supported
     assert t.whole_slots == {"RAIL_A", "RAIL_B", "START", "END"}
-    assert bevel_transitions(ctx, binding, roles=reversed(graph.bevel_roles)) == (t,)
+    backwards = bevel_chain_roles(ctx, binding)[::-1]
+    with monkeypatch.context() as patched:
+        patched.setattr(bevel_binding, "bevel_chain_roles", lambda *_: backwards)
+        assert bevel_transitions(ctx, binding) == (t,)
     assert len(t.stations) == 3
     assert all(a is t.strip.rail_a[i] and b is t.strip.rail_b[i] for i, (a, b) in enumerate(t.stations))
     rows = chain_relations(ctx, graph)
@@ -75,16 +79,13 @@ def test_an_ambiguous_chain_cannot_supply_a_transition():
     assert not t.whole("RAIL_A") and not t.stations
 
 
-def test_misordered_whole_rail_cannot_complete_a_belt():
+def test_misordered_whole_rail_supports_no_transition():
     ctx, binding = _curved_belt()
     strip = next(s for s in binding.strips if len(s.rail_a) > 1)
     strips = tuple(replace(s, rail_a=s.rail_a[::-1]) if s is strip else s for s in binding.strips)
     graph = inspect_chain_structure(ctx, replace(binding, strips=strips))
-    profiles = [step.profile for pair in graph.belts for belt in pair.belts for step in belt.steps
-                if step.profile.strip_id == strip.patch.id]
-    assert {p.slot for p in profiles} == {"START", "END"}
-    assert all(p.status == "RAIL_UNRESOLVED" and not p.ports for p in profiles)
-    assert sum(pair.status == "PAIRED" for pair in graph.belts) == 2
+    t, = (t for t in graph.bevel_transitions if t.strip.patch.id == strip.patch.id)
+    assert not t.supported
 
 
 def test_partial_contact_stays_visible_without_granting_whole_use_membership():
@@ -103,28 +104,29 @@ def test_partial_contact_stays_visible_without_granting_whole_use_membership():
     assert rows[strip.end[0].use.id].bevel_contacts == (strip.end[0].opposite.id,)
 
 
-def test_contact_must_reference_the_original_junction_occurrence():
+def test_contact_must_reference_the_original_junction_occurrence(monkeypatch):
     ctx, binding = _cross()
     roles = bevel_chain_roles(ctx, binding)
     first = binding.contacts[0].sides[0]
     changed = tuple(replace(r, use=replace(r.use)) if r.use is first.opposite else r for r in roles)
-    t = bevel_transitions(ctx, binding, roles=changed)[0]
+    monkeypatch.setattr(bevel_binding, "bevel_chain_roles", lambda *_: changed)
+    t = bevel_transitions(ctx, binding)[0]
     assert not t.whole(binding.contacts[0].end)
     assert t.supported
 
 
-@pytest.mark.parametrize("fixture,expected", [(_cross, ("Spine", "Rib")), (_cube, ())])
-def test_contacts_join_the_common_structure_only_with_independent_path_evidence(fixture, expected):
+@pytest.mark.parametrize("fixture,free", [(_cross, 0), (_cube, 1)])
+def test_contacts_relate_the_two_sides_and_give_them_no_role(fixture, free):
     ctx, binding = fixture()
-    plain = patch_chain_roles(inspect_chain_structure(ctx))
     graph = inspect_chain_structure(ctx, binding)
     rows, _, groups = inspect_semantics(ctx, graph)
-    roles = patch_chain_roles(graph)
+    roles = patch_chain_roles(ctx.relation_snapshot).pieces  # by the lattice alone, whatever the binding says
     for t in graph.bevel_transitions:
         for r in t.contacts:
             a, b = r.use.id, r.opposite.id
             assert rows[a].bevel_contacts == (b,) and rows[b].bevel_contacts == (a,)
-            assert roles.get(a, ()) == plain.get(a, ()) == expected
+            # The triangle between three bevels of the cube has no right corner, so its side stays free.
+            assert (roles[a] + roles[b]).count(None) == free
             if fixture is _cube:
                 group, = [g for g in groups if g.kind == "BEVEL_TRANSITION" and a in g.members]
                 assert b in group.members

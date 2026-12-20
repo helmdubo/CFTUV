@@ -14,7 +14,6 @@ from pathlib import Path
 
 import pytest
 
-from scaffold_core.pipeline.inspection import graph_records
 from scaffold_core.ids import (
     BoundaryLoopId,
     ChainId,
@@ -34,7 +33,9 @@ from scaffold_core.layer_2_geometry.facts import (
     LocalFaceFanGeometryFacts,
     PatchChainGeometryFacts,
 )
-from scaffold_core.layer_3_relations import build as relations_build
+from scaffold_core.layer_3_relations import build as relations_build, roundoff
+from scaffold_core.layer_3_relations.chain_refinement import build_chain_directional_runs
+from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind
 from scaffold_core.layer_3_relations.patch_chain_shape import (
     LAW_MISMATCH_CODE,
@@ -57,6 +58,7 @@ from scaffold_core.tests.fixtures.cylinder_tube import (
 )
 from scaffold_core.tests.fixtures.extruded_cross import make_extruded_cross_source
 from scaffold_core.tests.fixtures.l_corridor_tunnel import make_l_corridor_tunnel_seamed_folds_source
+from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.fixtures.l_shape import make_two_quad_l_source_with_seam_on_shared_edge
 from scaffold_core.tests.fixtures.single_patch import make_single_quad_source
 from scaffold_core.tests.fixtures.tube_with_cap import make_tube_with_cap_source
@@ -87,7 +89,7 @@ def _uses_of_chain(relations, chain_id: str) -> dict[str, list]:
 
 
 def _turns_degrees(piece) -> list[float]:
-    return [abs(degrees(turn)) for turn in piece.evidence[0].data["surface_turns"]]
+    return [abs(degrees(turn)) for turn, _ in piece.measured_turns]
 
 
 def _shape_codes(relations) -> list[str]:
@@ -126,7 +128,6 @@ def test_arch_rim_arcs_are_one_surface_line_per_rim_side(arch_relations) -> None
         assert piece.segment_indices == tuple(range(segment_count))
         assert piece.surface_turn_max < 1.0e-3
         assert piece.tilt_max < 1.0e-3  # the rim normal lies in the arc plane
-        assert piece.is_planar
 
 
 def test_arch_front_face_arcs_are_one_surface_curve_each(arch_relations) -> None:
@@ -138,7 +139,6 @@ def test_arch_front_face_arcs_are_one_surface_curve_each(arch_relations) -> None
         turns = _turns_degrees(piece)
         assert low - 0.1 <= min(turns) and max(turns) <= high + 0.1
         assert abs(degrees(piece.tilt_min) - 90.0) < 0.5
-        assert piece.is_planar
 
 
 def test_arch_foot_chain_is_a_line_on_the_front_and_cornered_on_the_cap(arch_relations) -> None:
@@ -157,7 +157,6 @@ def test_arch_foot_chain_is_a_line_on_the_front_and_cornered_on_the_cap(arch_rel
 def test_arch_has_no_unresolved_piece_and_no_law_mismatch(arch_relations) -> None:
     assert all(piece.kind is not UNRESOLVED for piece in arch_relations.patch_chain_shape_relations)
     assert _shape_codes(arch_relations) == []
-    assert max(piece.law_error_max for piece in arch_relations.patch_chain_shape_relations) < 0.06
 
 
 # --- canonical fixtures -------------------------------------------------------------------
@@ -214,7 +213,7 @@ def test_flat_quad_is_cut_at_its_right_angle_corners() -> None:
     pieces = relations.patch_chain_shape_relations
     assert [piece.segment_indices for piece in pieces] == [(0,), (1,), (2,), (3,)]
     assert all(piece.kind is LINE for piece in pieces)
-    assert all(piece.tilt_min is None and piece.is_planar for piece in pieces)
+    assert all(piece.tilt_min is None for piece in pieces)
 
 
 def test_flat_l_border_is_cut_at_corners_and_the_straight_seam_is_one_line() -> None:
@@ -237,9 +236,9 @@ def test_cone_ring_is_a_surface_curve_following_the_turn_law() -> None:
     for ring in rings:
         assert ring.kind is CURVE
         assert 0.0 < ring.tilt_min <= ring.tilt_max < pi / 2.0
-        for turn in ring.evidence[0].data["surface_turns"]:
+        assert len(ring.measured_turns) == 15
+        for turn, _ in ring.measured_turns:
             assert abs(abs(turn) - turn_3d * sin(ring.tilt_min)) < 0.005
-        assert ring.law_error_max < 0.005
 
 
 def test_cylinder_band_ring_is_a_surface_line() -> None:
@@ -277,20 +276,24 @@ def test_straight_seam_is_one_line_on_both_sides() -> None:
 
 
 def test_warped_single_face_is_unresolved_with_a_law_mismatch_diagnostic() -> None:
-    relations = _relations(make_single_pentagon_source(lift=0.5))
+    relations = _relations(make_single_pentagon_source(lift=0.5, bend=0.15))
 
     first = _pieces(relations, "patch_chain:patch:seed:f0:0:0")[0]
     assert first.kind is UNRESOLVED
     assert first.segment_indices == (0, 1)
-    assert first.law_error_max > 0.4
     (diagnostic,) = [d for d in relations.diagnostics if d.code == LAW_MISMATCH_CODE]
     assert diagnostic.severity.value == "DEGRADED"
     assert "patch_chain:patch:seed:f0:0:0" in diagnostic.entity_ids
     assert "v1" in diagnostic.entity_ids
 
 
-def test_flat_single_face_has_no_law_mismatch() -> None:
-    relations = _relations(make_single_pentagon_source(lift=0.0))
+@pytest.mark.parametrize("lift", (0.0, 0.5))
+def test_a_side_straight_on_its_face_has_no_law_mismatch(lift) -> None:
+    # Lifted, the face folds across the side: the side turns in depth only, as the law of DD-48 says.
+    # The fold runs from v1 to v4. (The single pentagon has its fold from v0 to v2: its corner v1 turns in the surface.)
+    points = {"v0": (0.0, 0.0, 0.0), "v1": (1.0, 0.0, 0.0), "v2": (2.0, 0.0, lift),
+              "v3": (2.0, 2.0, lift), "v4": (1.0, 2.0, 0.0), "v5": (0.0, 2.0, 0.0)}
+    relations = _relations(_mesh("folded", points, [tuple(points)]))
 
     first = _pieces(relations, "patch_chain:patch:seed:f0:0:0")[0]
     assert first.kind is LINE and first.segment_indices == (0, 1)
@@ -306,7 +309,7 @@ def test_closed_rim_on_the_box_is_one_line_and_cornered_on_the_lid() -> None:
     # the Chain's closing vertex v0 is judged as an interior vertex.
     assert rim.kind is LINE and rim.segment_indices == (1, 2, 3, 0)
     assert rim.start_source_vertex_id == "v1" and rim.end_source_vertex_id == "v1"
-    assert "v0" in rim.evidence[0].data["interior_source_vertex_ids"]
+    assert len(rim.measured_turns) == 3
 
 
 def test_cross_band_pinch_use_is_one_line_read_from_its_own_start() -> None:
@@ -350,7 +353,6 @@ def _fan(name, vertex_name, face_names, angle, normal):
         vertex_id=VertexId(f"vertex:{vertex_name}"),
         source_vertex_id=SourceVertexId(vertex_name),
         source_face_ids=tuple(SourceFaceId(face) for face in face_names),
-        area=1.0,
         normal=normal,
         interior_angle_sum=angle,
     )
@@ -396,7 +398,6 @@ def _hand_built(points, fans, side_faces, start_vertex="v0", side_normals=None):
                 chord_length=0.0,
                 chord_direction=(0.0, 0.0, 0.0),
                 straightness=0.0,
-                detour_ratio=0.0,
                 segments=segments,
             )
         },
@@ -466,24 +467,6 @@ def test_side_faces_split_over_two_fans_leave_the_piece_unresolved() -> None:
     assert "v1" in diagnostic.entity_ids
 
 
-@pytest.mark.parametrize(("lift", "planar"), ((0.0, True), (0.6, False)))
-def test_is_planar_tells_a_spatial_piece_from_a_planar_one(lift: float, planar: bool) -> None:
-    points = ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (2.0, 0.3, 0.0), (3.0, 0.3, lift))
-    fans = []
-    for index in (1, 2):
-        before = tuple(b - a for a, b in zip(points[index - 1], points[index]))
-        after = tuple(b - a for a, b in zip(points[index], points[index + 1]))
-        # A fan normal inside the local plane: the chain bends in depth, surface turn 0.
-        normal = tuple(a / (sum(v * v for v in after) ** 0.5) - b / (sum(v * v for v in before) ** 0.5)
-                       for a, b in zip(after, before))
-        fans.append(_fan(f"n{index}", f"v{index}", ("f",), pi, normal))
-    records, diagnostics = _hand_built(points, fans, ("f",) * 3)
-
-    (record,) = records
-    assert record.is_planar is planar
-    assert record.kind is LINE and diagnostics == ()
-
-
 def test_surface_turning_total_is_signed() -> None:
     line = ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (2.0, 0.0, 0.0), (3.0, 0.0, 0.0), (4.0, 0.0, 0.0))
     fans = [
@@ -524,7 +507,7 @@ def test_a_surface_line_is_also_straight_in_total(vertex_turns_deg, kind) -> Non
     (record,) = records
     assert record.kind is kind
     assert record.surface_turn_max < 0.1
-    accumulated = record.evidence[0].data["accumulated_turn"]
+    accumulated = roundoff.accumulated_turn(tuple(turn for turn, _ in record.measured_turns))
     partial, largest = 0.0, 0.0
     for turn in vertex_turns_deg:
         partial += turn
@@ -556,8 +539,8 @@ def test_every_directional_occurrence_belongs_to_its_own_shape_piece() -> None:
         context = run_pass_1_relations(run_pass_0(source))
         relations = context.relation_snapshot
         pieces = {piece.id: piece for piece in relations.patch_chain_shape_relations}
-        records = graph_records(context.topology_snapshot, context.geometry_facts, relations)
-        runs = {run.id: run for run in records.chain_directional_runs}
+        runs = {run.id: run for run in build_chain_directional_runs(
+            context.topology_snapshot, context.geometry_facts, relations.patch_chain_shape_relations)}
         occurrences = {e.id: e for e in relations.patch_chain_directional_evidence}
         for uid, spans in relations.patch_chain_spans.items():
             for span in spans:
@@ -584,7 +567,8 @@ def test_missing_shape_proof_cannot_create_a_hinge_or_stations(monkeypatch) -> N
     ctx = run_pass_1_relations(run_pass_0(source))
     relations = ctx.relation_snapshot
     assert all(e.shape_kind == UNRESOLVED for e in relations.patch_chain_directional_evidence)
-    assert not any(c.kind == "SHARED_CHAIN" for f in relations.connected_direction_families for c in f.crossing_records)
+    assert not any(r.carries for found in relations.line_lattice.node_relations.values() for r in found
+                   if r.kind is LatticeRelationKind.SAME_CHAIN)
     assert not run_skeleton_solve(ctx).vertices
 
 
@@ -604,10 +588,10 @@ def test_quantized_turn_keeps_the_boundary_by_its_threshold_and_only_marks_the_u
     # LAT-3, rule C: the 42 degree polygon corner threshold decides a piece boundary; the angular error only
     # marks it (uncertain_corner). Before LAT-3 a turn 3 urad short of the threshold with an error of 70 urad
     # (an error within tau) was a corner, so the error decided: that boundary is gone and the mark stays.
-    from scaffold_core.layer_3_relations.patch_chain_shape import _VertexTurn, SURFACE_CORNER_MIN_TURN
+    from scaffold_core.layer_3_relations.patch_chain_shape import _VertexTurn
     for sign in (-1, 1):
         def turn(delta, error):
-            item = _VertexTurn("v", sign * (SURFACE_CORNER_MIN_TURN + delta), None, error)
+            item = _VertexTurn("v", sign * (roundoff.SURFACE_CORNER_MIN_TURN + delta), None, error)
             return item.corner, item.uncertain_corner
         assert turn(.00009, .00007) == (True, False)
         assert turn(.000003, .00007) == (True, True)

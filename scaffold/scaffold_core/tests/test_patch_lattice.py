@@ -19,12 +19,14 @@ import pytest
 
 from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind
 from scaffold_core.layer_3_relations.model import RunCornerKind
-from scaffold_core.pipeline.inspection import (
+from scaffold_core.pipeline.display.spines import surface_spines
+from scaffold_core.pipeline.display.inspection import (
     UncertainView, inspect_lattice, inspect_nodes, inspect_uncertain,
 )
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
-from scaffold_core.pipeline.quilt_plan import plan_quilts, prepare_quilts, solve_quilts
+from scaffold_core.pipeline.quilt_plan import prepare_quilts, solve_quilts
 from scaffold_core.tests.fixtures.lattice_meshes import make_box_corner_source
+from scaffold_core.tests.fixtures.planning import plan_quilts
 from scaffold_core.tests.fixtures.run_corner_sheets import make_notched_sheet_source
 from scaffold_core.tests.fixtures.strip_patches import _mesh
 from scaffold_core.tests.test_lattice_invariance import _exact_ring, _stair, lattice_of, moved
@@ -34,7 +36,7 @@ from scaffold_core.user_filters.model import FilterOptions
 
 AXES = {"AXIS_A": "AXIS_B", "AXIS_B": "AXIS_A"}
 PARALLEL = LatticeRelationKind.PARALLEL
-INTRINSIC = FilterOptions(intrinsic=True)
+NO_UP = FilterOptions()
 
 
 def _floor_and_wall(bump=.2):
@@ -111,7 +113,7 @@ def _lattices(context):
     return {p.patch_id: p for p in lattice_of(context).patches}
 
 
-def _solve(base, filters=INTRINSIC):
+def _solve(base, filters=NO_UP):
     plan = plan_quilts(run_pass_3_filters(base, filters))
     result, _ = solve_quilts(plan, structural_rows=True)
     return plan, result
@@ -149,7 +151,7 @@ def test_the_patch_lattice_is_the_same_in_a_frame_free_quilt_and_in_a_rigid_isla
     floor = "patch:seed:F00"
     frames = {}
     lattices = {}
-    for name, filters in (("quilt", INTRINSIC), ("split", FilterOptions(world_up=(0., 0., 1.)))):
+    for name, filters in (("quilt", NO_UP), ("split", FilterOptions(world_up=(0., 0., 1.)))):
         plan, result = _solve(base, filters)
         island = result.assembly.island_by_patch_id[floor]
         frames[name] = next(s.frame for s in result.skeletons if s.island_id == island)
@@ -198,15 +200,13 @@ def test_a_patch_with_two_right_corner_components_gets_two_supports():
         (bottom, (bottom, right)), (diagonal, (diagonal, back))]
     assert [(line.group, line.support) for line in lattice.lines] == [(0, 0), (1, 0), (0, 1), (1, 1), (None, None)]
     assert lattice.ungrouped_line_ids == (close,)
-    # The display identity of each line is its own family; no group crosses to another patch.
-    assert all(line.id.startswith(line.direction_family_id + "@") for line in lattice.lines)
     # Layer 5 lays only the component of its longest line; it agrees with the lattice there.
     plan, result = _solve(context)
     assert _divergences(plan.context, result) == (2, [])
     # The back line ends a gentle curve piece: the overlay draws that piece as Turns (its DD-48 piece), the
     # lattice groups it. Both are shown; nothing compares them (LAT-6a: the divergence marks are gone).
     prepared, view = _view(_two_components())
-    run = back.split("@")[1]
+    run = back.removeprefix("line:")
     assert _piece_kinds(prepared)[run] == "SURFACE_CURVE" and view.mesh.group_by_run[run] is not None
 
 
@@ -230,16 +230,17 @@ def test_the_patch_lattice_agrees_with_the_layer_5_island_where_both_decide(name
 
 
 def _view(source):
-    prepared = prepare_quilts(run_pass_3_filters(_relations(source), INTRINSIC))
+    prepared = prepare_quilts(run_pass_3_filters(_relations(source), NO_UP))
     return prepared, inspect_lattice(prepared.context, prepared.structure)
 
 
 @pytest.mark.parametrize("make,inner", [
     (lambda: make_notched_sheet_source(False), {}),
     (make_box_corner_source, {"0": pi / 2}),
+    (lambda: make_box_corner_source(seams=("a", "c")), {"0": pi / 2}),  # the Chain bends there: no corner of a loop
 ])
 def test_the_nodes_layer_marks_every_node_and_the_border_by_its_turn(make, inner):
-    # LAT-6a: every ScaffoldNode and bend is a marker. A node inside the mesh carries the defect the lattice shows
+    # LAT-6a: every corner and bend is a marker. A node inside the mesh carries the defect the lattice shows
     # (2 pi minus its face angles); a node on the border of the mesh carries the turn of the border, pi minus its
     # face angles, where a corner of the open side had no star. On a disc the turns and the defects sum to 2 pi.
     prepared, view = _view(make())
@@ -249,11 +250,13 @@ def test_the_nodes_layer_marks_every_node_and_the_border_by_its_turn(make, inner
     assert border and all(m.defect is None and m.turn is not None for m in border.values())
     assert all(m.turn is None for v, m in markers.items() if v not in border)
     assert fsum(m.turn for m in border.values()) + fsum(inner.values()) == pytest.approx(2 * pi, abs=1e-9)
-    # The records of the lattice are the source: no ScaffoldNode or bend is missing.
+    # The records of the lattice are the source: no corner or bend is missing.
     relations = prepared.context.relation_snapshot
-    nodes = {v for n in relations.scaffold_nodes for v in n.source_vertex_ids}
-    nodes |= {j.source_vertex_id for j in relations.run_endpoint_junctions if j.anchor_scaffold_node_id is None}
-    assert markers.keys() == nodes
+    vertices = prepared.context.topology_snapshot.vertices
+    corners = {v for c in relations.loop_corners for v in vertices[c.vertex_id].source_vertex_ids}
+    bends = {j.source_vertex_id for j in relations.run_endpoint_junctions} - corners
+    assert markers.keys() == corners | bends
+    assert {v for v, m in markers.items() if m.kind == "BEND"} == bends - border.keys()
 
 
 def _piece_kinds(prepared):
@@ -281,8 +284,8 @@ def test_a_spine_run_on_a_patch_without_supports_has_no_group():
     prepared, view = _view(_spine_pair(top=1.6))
     runs = {e.id: e for e in prepared.context.relation_snapshot.patch_chain_directional_evidence}
     spine = {(runs[run].patch_id, runs[run].start_source_vertex_id, runs[run].end_source_vertex_id):
-             view.mesh.group_by_run.get(run) for row in prepared.structure.span_roles.values()
-             for (_, role), span in row.items() if role == "Spine" for run in span.directional_evidence_ids}
+             view.mesh.group_by_run.get(run) for path in surface_spines(prepared.context, prepared.structure) if len(path.uses) > 1
+             for _, span in path.portions() if span for run in span.directional_evidence_ids}
     assert spine == {("patch:seed:A", "a", "b"): 0, ("patch:seed:B", "b", "e"): None}
     lattices = {lattice.patch_id: lattice for lattice in view.mesh.patches}
     assert lattices["patch:seed:B"].supports == () and len(lattices["patch:seed:A"].supports) == 1

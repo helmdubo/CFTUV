@@ -12,18 +12,8 @@ Rules:
   frame reaches every patch it can; longest seam first in each group.
 - A transition constraint can carry the frame across both its rails.
   Two placed parts need a common transform and a successful overlap test.
-- A straightened strip leaves its island (G0 DD-50): a patch with a
-  STRAIGHT_STRIP constraint whose stitch candidates are all straight hinges
-  stitches to nothing, because straightening keeps a straight side straight
-  but would deform a neighbour stitched along a bent side. A strip with a
-  bent stitch candidate stays stitched. Layer 4 is read only through
-  FeatureConstraint.
-- A bevel strip laid from its ladder (a STRAIGHT_LADDER constraint) is an
-  island by itself: no seam of it is stitched, unless the over filter joins
-  one of its seams; then it lies in its quilt and its layout comes from it
-  (the quilt keeps the strip's two rails together where it can,
-  quilt_ladders.py). A marked strip without the constraint (both rails
-  straight on its surface) is an ordinary patch here.
+- A strip with a declared form (layer_4_features/form.py, G0 DD-50) leaves the end seams its straight rails
+  cannot carry (_leaving_ends): nothing ties the neighbour to the rails, or the ends measure two widths.
 - An island is a quilt: the patches that lie together in UV, known as data
   before any unwrap. The over filter of user options (scaffold_core
   user_filters, plan Slice AH) reaches it only through SeamDirectives: a
@@ -47,20 +37,20 @@ from typing import Any, Mapping
 
 from scaffold_core.layer_3_relations.relief import relief_crossings, returning_relief_chains
 from scaffold_core.layer_2_geometry.measures import (
-    EPSILON, cross, direction_roundoff, dot, float32_radius, length, normalize, scale, subtract,
+    EPSILON, RESIDUAL_TOLERANCE_PER_SPAN, cross, direction_roundoff, dot, float32_radius, length, normalize, scale, subtract,
 )
-from scaffold_core.layer_3_relations.direction_families import is_straight_hinge
-from scaffold_core.layer_3_relations.model import DihedralKind, PatchChainShapeKind
+from scaffold_core.layer_3_relations.line_lattice import chain_order, is_straight_hinge
+from scaffold_core.layer_3_relations.model import DihedralKind, PatchChainShapeKind, RunCornerKind
 from scaffold_core.layer_3_relations.roundoff import (
     angle_match, is_same_direction, relative_match, roundoff_match, straight_chord_error, vector_angle,
 )
-from scaffold_core.layer_4_features.model import FeatureConstraintKind, WindowProfile
-from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE_PER_SPAN
-from scaffold_core.layer_5_runtime.transition_frame import TransportFrame, develop_transition
+from scaffold_core.layer_3_relations.run_corners import turns
+from scaffold_core.layer_4_features.form import sheet_relations
+from scaffold_core.layer_4_features.model import WindowProfile
+from scaffold_core.layer_5_runtime.transition_frame import TransportFrame, develop_fold, develop_transition
 from scaffold_core.user_filters.model import SeamDirective, SeamDirectiveChange, SeamDirectiveKind
 
 STITCH_LEAVING_STRIP_REASON = "a straightened strip leaves its island"
-STITCH_BEVEL_LADDER_REASON = "a bevel strip is laid by itself"
 STITCH_SPLIT_BY_FILTER_PREFIX = "split by a user filter: "
 STITCH_JOIN_BY_FILTER_PREFIX = "joined by a user filter: "
 STITCH_NON_TREE_REASON = "non-tree seam stays cut"
@@ -68,7 +58,6 @@ STITCH_FRAME_BARRIER = "frame cannot cross between rigid parts"
 STITCH_TRANSITION_INVALID = "transition failed metric or winding proof"
 STITCH_DEFECT_REASON = "angle defect exceeds stitch limit"
 STITCH_PAIRED_LINE_REASON = "paired surface lines agree within angle uncertainty and station budget"
-OVERLAP_TOLERANCE = 1e-6  # relative to the smaller of the two interacting triangles
 
 
 class StitchOutcome(str, Enum):
@@ -81,7 +70,6 @@ class StitchOutcome(str, Enum):
     GATE = "GATE"
     PARTIAL_CORNER = "PARTIAL_CORNER"
     SELF_SEAM = "SELF_SEAM"
-    LADDER = "LADDER"
     LEAVING_STRIP = "LEAVING_STRIP"
 
 
@@ -119,7 +107,6 @@ class StitchDecision:
     measured_defects: tuple[tuple[str, float], ...]
     overlap_checked: bool = False
     overlap_patch_ids: tuple[str, ...] = ()
-    contact_roundoff: float = 0.
     blocked_by: tuple[str, ...] = ()
     closure: FrameClosure | None = None
     # Local evidence survives an explicit directive. It does not imply a cut.
@@ -249,8 +236,11 @@ def unfold_rotation(rigidity: SeamRigidity, geometry, chain_id: str, parent_id: 
     return compose(parent_rotation, rotation_about(axis, angle))
 
 
-def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
-    """Choose a transport tree, then prove its compatible closures without UVs."""
+def build_islands(context: Any, *, transitions=(), openings=()) -> IslandAssembly:
+    """Choose a transport tree, then prove its compatible closures without UVs.
+
+    openings: the seams where the plan would open a ring. They are sewn last, so a ring cut elsewhere keeps them.
+    """
 
     topology = context.topology_snapshot
     relations = context.relation_snapshot
@@ -272,13 +262,13 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
     placements, invalid_transitions, refusals = _initial_placements(context, rigidity, transitions)
     directive_by_adjacency = _directives_by_adjacency(context, relations.patch_adjacencies.values())
     adjacencies, ties = _ordered_contacts(context, rigidity, directive_by_adjacency)
+    adjacencies.sort(key=lambda a: a.chain_id in openings)
     history = defaultdict(list)
     for change in getattr(getattr(context, "filter_snapshot", None), "directive_changes", ()):
         history[(change.before or change.after).seam].append(change)
     gate_by_adjacency = {}
     ordinary = set()
-    strips = _constrained_patch_ids(context, FeatureConstraintKind.STRAIGHT_STRIP)
-    straight, bent = set(), set()
+    leaving = _leaving_ends(context)
     lines = {uid: spans[0] for uid, spans in relations.patch_chain_spans.items()
              if len(spans) == 1 and spans[0].kind is PatchChainShapeKind.SURFACE_LINE
              and not spans[0].one_sided}
@@ -293,17 +283,6 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
         if key in directive_by_adjacency or adjacency.first_patch_id == adjacency.second_patch_id:
             continue
         ordinary.add(chain_id)
-        if strips and gate[0]:
-            # A seam to a ladder still counts here, before the ladder veto.
-            contacts = straight if chain_id in rigidity.straight_chain_ids else bent
-            contacts.update((adjacency.first_patch_id, adjacency.second_patch_id))
-    leaving_patch_ids = (strips & straight) - bent
-    # A ladder patch is laid by itself unless the filter joins it to its quilt.
-    joined_patch_ids = {
-        str(patch_id) for d in directive_by_adjacency.values() if d.kind is SeamDirectiveKind.JOIN
-        for patch_id in (d.first_patch_id, d.second_patch_id)
-    }
-    ladder_patch_ids = _constrained_patch_ids(context, FeatureConstraintKind.STRAIGHT_LADDER) - joined_patch_ids
     supports = _partial_corners(context, adjacencies, gate_by_adjacency, rigidity)
     partial = {k: pair for k, pair in supports.items() if k in ordinary and ordinary.issuperset(pair)}
     if partial:
@@ -323,19 +302,16 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
         first_root, second_root = find(first), find(second)
         a, b = placements[first_root], placements[second_root]
         flexible_join = directive is not None and (a is None or b is None)
-        roundoff = []
         blocked_by = ()
         if first == second:
             outcome, reason = StitchOutcome.SELF_SEAM, "SEAM_SELF always splits"
         elif directive and directive.kind is SeamDirectiveKind.SPLIT:
             outcome, reason = StitchOutcome.SPLIT, STITCH_SPLIT_BY_FILTER_PREFIX + directive.rule
-        elif not directive and (first in ladder_patch_ids or second in ladder_patch_ids):
-            outcome, reason = StitchOutcome.LADDER, STITCH_BEVEL_LADDER_REASON
         elif first in invalid_transitions or second in invalid_transitions:
             outcome, reason = StitchOutcome.FRAME_BARRIER, STITCH_TRANSITION_INVALID
         elif not passed and not (directive and (flexible_join or first_root == second_root)):
             outcome, reason = StitchOutcome.GATE, gate_reason
-        elif not directive and (first in leaving_patch_ids or second in leaving_patch_ids):
+        elif not directive and chain_id in leaving:
             outcome, reason = StitchOutcome.LEAVING_STRIP, STITCH_LEAVING_STRIP_REASON
         elif chain_id in partial and partial[chain_id][1] in sewn:
             blocked_by = partial[chain_id]
@@ -345,14 +321,13 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
             outcome, reason = StitchOutcome.CYCLE, STITCH_NON_TREE_REASON
         else:
             placement, reason, checked, overlap = _join_placements(
-                a, b, adjacency, rigidity, context, roundoff,
+                a, b, adjacency, rigidity, context,
             )
             if reason:
                 outcome = StitchOutcome.OVERLAP if overlap else StitchOutcome.FRAME_BARRIER
             else:
-                root, child = sorted((first_root, second_root))
-                parents[child] = root
-                placements[root] = placement
+                parents[second_root] = first_root
+                placements[first_root] = placement
                 sewn.add(chain_id)
                 outcome = StitchOutcome.TREE
                 reason = STITCH_JOIN_BY_FILTER_PREFIX + directive.rule if directive else gate_reason
@@ -364,15 +339,15 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
             shared_length=adjacency.shared_length, signed_angle_radians=adjacency.signed_angle_radians,
             directive=directive, directive_history=tuple(history.get((chain_id, frozenset((first, second))), ())),
             gate_accepted=passed, gate_reason=gate_reason, gate_vertex_ids=tested,
-            gate_bypassed=flexible_join or outcome in (StitchOutcome.SELF_SEAM, StitchOutcome.LADDER, StitchOutcome.SPLIT),
+            gate_bypassed=flexible_join or outcome in (StitchOutcome.SELF_SEAM, StitchOutcome.SPLIT),
             measured_defects=defects, overlap_checked=checked, overlap_patch_ids=overlap,
-            contact_roundoff=max(roundoff, default=0.), blocked_by=blocked_by,
+            blocked_by=blocked_by,
             corner_support=supports.get(chain_id, ()),
             priority_tie=chain_id in ties,
         ))
 
     members: dict[str, list[str]] = {}
-    for patch_id in sorted(parents, key=str):
+    for patch_id in parents:  # in source order: so come the islands, each by its first patch
         members.setdefault(find(patch_id), []).append(patch_id)
     tree = defaultdict(list)
     banks = {}
@@ -413,9 +388,47 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
     islands = tuple(
         Island(f"island:{index}", tuple(members[root]), tuple(sorted(stitched_by_root[root])),
                tuple(sorted(closures[root])), _freeze_frame(placements[root], members[root]))
-        for index, root in enumerate(sorted(members))
+        for index, root in enumerate(members)
     )
     return IslandAssembly(islands, tuple(decisions), tuple(sorted(refusals.items())))
+
+
+def _leaving_ends(context) -> set[str]:
+    """The end seams a declared form leaves (layer_4_features/form.py). Its rails carry their lines on and stay.
+
+    Either nothing in the lattice of the sheet ties the neighbour behind an end to the rails (a junction without a
+    right corner), so the strip has no direction there; or both ends are square to the rails and measure two
+    widths: one sheet cannot hold both neighbours, and the strip keeps neither.
+    """
+    forms = context.feature_snapshot.forms if context.feature_snapshot else ()
+    if not forms:
+        return set()
+    sheet, topology = sheet_relations(context), context.topology_snapshot
+    region_of = {support: i for i, region in enumerate(sheet.line_lattice.regions) for support in region.supports}
+    regions, runs = defaultdict(set), defaultdict(list)
+    region_by_run = {run: region_of.get((p.patch_id, line.support))
+                     for p in sheet.line_lattice.patches for line in p.lines for run in line.run_ids}
+    for e in sheet.patch_chain_directional_evidence:
+        regions[e.patch_id].add(region_by_run.get(e.id))
+        runs[e.patch_chain_id].append(e)
+    square = {pair for pair, corner in turns(sheet.run_corner_relations).items() if corner.kind is RunCornerKind.RIGHT}
+    behind = {}
+    for seam in sheet.patch_adjacencies.values():
+        behind[seam.first_patch_chain_id], behind[seam.second_patch_chain_id] = seam.second_patch_id, seam.first_patch_id
+    formed, found = {form.patch_id for form in forms}, set()
+    for form in forms:
+        rails = [[e for use in rail for e in runs[use]] for rail in form.rails]
+        loop = topology.loops[topology.patch_chains[form.rails[0][0]].loop_id].patch_chain_ids
+        ends = [use for use in loop if use not in form.rails[0] + form.rails[1] and behind.get(use, form.patch_id) != form.patch_id]
+        chains = {use: topology.patch_chains[use].chain_id for use in ends}
+        found.update(chains[use] for use in ends if region_by_run.get(rails[0][0].id) not in regions[behind[use]])
+        widths = [runs[use][0].length for use in ends if len(runs[use]) == 1 and behind[use] not in formed
+                  and any({(rail[-1].id, runs[use][0].id), (runs[use][0].id, other[0].id)} <= square
+                          for rail, other in (rails, rails[::-1]))]
+        longest = max(fsum(e.length for e in rail) for rail in rails)
+        if len(widths) == len(ends) == 2 and abs(widths[0] - widths[1]) > RESIDUAL_TOLERANCE_PER_SPAN * longest:
+            found.update(chains.values())
+    return found
 
 
 def _partial_corners(context, adjacencies, candidates, rigidity):
@@ -539,26 +552,15 @@ def _tree_path(parents, first, second):
     return (*left, *reversed(right))
 
 
-def _constrained_patch_ids(context, kind: FeatureConstraintKind) -> set[str]:
-    features = getattr(context, "feature_snapshot", None)
-    if features is None:
-        return set()
-    return {str(constraint.patch_id) for constraint in features.constraints if constraint.kind is kind}
-
-
 def _ordered_contacts(context, rigidity, directives):
     """Resolve indistinguishable lengths by the two boundary neighbourhoods.
 
     Compare to the first contact of the group, never chain near-equalities.
     Keep a witness of any remaining symmetry before choosing a representative.
     """
-    topology, geometry = context.topology_snapshot, context.geometry_facts
+    topology = context.topology_snapshot
     rows = context.relation_snapshot.patch_adjacencies.values()
-    options = getattr(getattr(context, "filter_snapshot", None), "options", None)
-    if not getattr(options, "intrinsic", False):
-        return sorted(rows, key=lambda a: _tree_edge_priority(a, rigidity, geometry, directives)), set()
-
-    priorities = {a.id: _tree_edge_priority(a, rigidity, geometry, directives, True) for a in rows}
+    priorities = {a.id: _tree_edge_priority(a, rigidity, directives) for a in rows}
     rows = sorted(rows, key=lambda a: priorities[a.id])
 
     def neighbours(row):
@@ -568,7 +570,7 @@ def _ordered_contacts(context, rigidity, directives):
                             for u in (topology.patch_chains[k] for k in sides)))
 
     tied = set()
-    start = 0
+    start, order = 0, chain_order(topology, context.source_snapshot)
     for i in range(len(rows) + 1):
         if i < len(rows):
             row = rows[i]
@@ -584,40 +586,24 @@ def _ordered_contacts(context, rigidity, directives):
             for peers in pairs.values():
                 if len(peers) > 1:
                     tied.update(a.chain_id for a in peers)
-                    # The last JOIN closes the cycle and is cut. Reserve
-                    # the same lowest physical witness as the belt opening.
-                    peers.sort(key=lambda a: sorted(geometry.chain_facts[a.chain_id].source_vertex_run), reverse=True)
+                    # The last JOIN closes the cycle and is cut: the first
+                    # in source order, as the belt opening cuts (seam_plan).
+                    peers.sort(key=lambda a: order[a.chain_id], reverse=True)
             rows[start:i] = [a for key in sorted(pairs) for a in pairs[key]]
         if i < len(rows):
             first, anchor, start = group, neg, i
     return rows, tied
 
 
-def _tree_edge_priority(adjacency, rigidity: SeamRigidity, geometry, directive_by_adjacency=None, intrinsic=False) -> tuple:
-    """Rigid, other, requested. Explicit spatial filters keep the existing placement policy."""
+def _tree_edge_priority(adjacency, rigidity: SeamRigidity, directive_by_adjacency=None) -> tuple:
+    """Rigid, other, requested; the longer seam first. Equal lengths are settled by _ordered_contacts."""
 
     directive = (directive_by_adjacency or {}).get(str(adjacency.id))
     rigid = is_rigid_seam(
         rigidity, str(adjacency.chain_id), str(adjacency.first_patch_id), str(adjacency.second_patch_id)
     )
     group = JOIN_SEAM_GROUP if directive and directive.kind is SeamDirectiveKind.JOIN else (0 if rigid else 1)
-    if intrinsic:
-        return group, -adjacency.shared_length
-    segments = geometry.chain_facts[adjacency.chain_id].segments
-    # Arc-length centroid is independent of the direction and of splitting a
-    # straight edge. An id matters only for geometrically coincident keys.
-    size = adjacency.shared_length
-    centre = tuple(fsum((s.start_position[i] + s.end_position[i]) * s.length for s in segments)
-                   / (2 * size) for i in range(3)) if size > EPSILON else ()
-    ends = tuple(sorted((segments[0].start_position, segments[-1].end_position))) if segments else ()
-    return (group, -float(f"{size:.{JOIN_LENGTH_DIGITS}g}"), centre, ends, str(adjacency.id))
-
-
-# Significant digits of a joined seam's 3D length in its sort key, so the key
-# does not depend on the mesh's scale. Rounding is not a tolerance: two
-# lengths on either side of a rounding step still order apart, and the
-# lengths are only as exact as the mesh's float32 vertex positions.
-JOIN_LENGTH_DIGITS = 9
+    return group, -adjacency.shared_length
 
 
 JOIN_SEAM_GROUP = 2  # after the rigid (0) and the other (1) seams
@@ -914,6 +900,7 @@ class _Placement:
     triangles: list
     triangle_patches: list[str] = field(default_factory=list)
     source_sites: list = field(default_factory=list)
+    widths: list = field(default_factory=list)  # of the source face of each triangle
     developments: dict = field(default_factory=dict)
     station_bounds: dict = field(default_factory=dict)
 
@@ -950,6 +937,9 @@ def _initial_placements(context, rigidity: SeamRigidity, transitions):
     topology = context.topology_snapshot
     position = {str(vertex_id): vertex.position for vertex_id, vertex in source.vertices.items()}
     transitions = {t.patch_id: t for t in transitions}
+    neighbours = defaultdict(dict)
+    for a in context.relation_snapshot.patch_adjacencies.values():
+        neighbours[a.first_patch_id][a.chain_id], neighbours[a.second_patch_id][a.chain_id] = a.second_patch_id, a.first_patch_id
     placements, invalid, refusals = {}, set(), {}
     for patch_id, patch in topology.patches.items():
         key = str(patch_id)
@@ -969,21 +959,26 @@ def _initial_placements(context, rigidity: SeamRigidity, transitions):
                     invalid.add(key)
                 placements[key] = None
                 continue
-        elif not rigid:
+        elif not rigid and not (chart := develop_fold([source.faces[f].vertex_ids for f in patch.source_face_ids],
+                                                      position, neighbours[key])):
             placements[key] = None
             continue
         normal = (0., 0., 1.) if chart else normalize(rigidity.normal_by_patch[key])
         u, v = _plane_basis(normal)
-        triangles, sites = [], []
+        triangles, sites, widths = [], [], []
         for face_id in patch.source_face_ids:
             vertices = source.faces[face_id].vertex_ids
             points = [(chart.points if chart else position)[v] for v in vertices]
+            rim = [position[v] for v in vertices]
+            width = min((station_depth(source, face_id, a, b) for a, b in zip(rim, rim[1:] + rim[:1])
+                         if dist(a, b) > EPSILON), default=0.)
             for i0, i1, i2 in _ear_clip([(dot(point, u), dot(point, v)) for point in points]):
                 triangles.append((points[i0], points[i1], points[i2]))
-                sites.append(tuple((vertices[i], position[vertices[i]]) for i in (i0, i1, i2)))
+                widths.append(width)
+                sites.append((vertices[i0], vertices[i1], vertices[i2]))
         placements[key] = _Placement({key: identity()}, {key: (0.0, 0.0, 0.0)}, normal, triangles,
-                                     [key] * len(triangles), sites, {key: chart} if chart else {})
-        if window and chart and _overlaps(placements[key], triangles, internal=True):
+                                     [key] * len(triangles), sites, widths, {key: chart} if chart else {})
+        if window and chart and _overlaps(placements[key], triangles, widths=widths, internal=True):
             refusals[key] = "SELF_OVERLAP"
             placements[key] = None
     return placements, invalid, refusals
@@ -1019,7 +1014,7 @@ def _seam_turn(a, b, first, second, chain, context, rigidity):
     return None
 
 
-def _join_placements(first_part, second_part, adjacency, rigidity, context, roundoff):
+def _join_placements(first_part, second_part, adjacency, rigidity, context):
     """Free patches carry no transform. Never discard a transform to force a JOIN."""
     if first_part is None or second_part is None:
         return first_part if second_part is None else second_part, "", False, ()
@@ -1056,16 +1051,19 @@ def _join_placements(first_part, second_part, adjacency, rigidity, context, roun
     ]
     if fixed:
         for i, (patch, sites) in enumerate(zip(second_part.triangle_patches, second_part.source_sites)):
-            if patch != second or not any(v in fixed for v, _ in sites):
+            if patch != second or not any(v in fixed for v in sites):
                 continue
             before = moved_triangles[i]
-            after = tuple(fixed.get(v, p) for (v, _), p in zip(sites, before))
-            a, b = (dot(first_part.normal, cross(subtract(q, p), subtract(r, p))) for p, q, r in (before, after))
-            if not a * b > 0.:
+            after = tuple(fixed.get(v, p) for v, p in zip(sites, before))
+            # A turned triangle is a fold only where it is deeper than the assembly budget of its face (as in _overlaps):
+            # a corner cut off at a vertex that lies on a straight side has no winding of its own.
+            limit = RESIDUAL_TOLERANCE_PER_SPAN * second_part.widths[i] * max(map(dist, after, after[1:] + after[:1]))
+            areas = [dot(first_part.normal, cross(subtract(q, p), subtract(r, p))) for p, q, r in (before, after)]
+            if min(areas) < -limit and max(areas) > limit:
                 return None, "station projection reverses winding", False, ()
             moved_triangles[i] = after
     witness = []
-    if _overlaps(first_part, moved_triangles, witness=witness, sites=second_part.source_sites, bounds=roundoff):
+    if _overlaps(first_part, moved_triangles, witness=witness, widths=second_part.widths):
         a, b = witness
         pair = first_part.triangle_patches[a], second_part.triangle_patches[b]
         return None, "would overlap the island", True, pair
@@ -1075,6 +1073,7 @@ def _join_placements(first_part, second_part, adjacency, rigidity, context, roun
     first_part.triangles.extend(moved_triangles)
     first_part.triangle_patches.extend(second_part.triangle_patches)
     first_part.source_sites.extend(second_part.source_sites)
+    first_part.widths.extend(second_part.widths)
     first_part.developments.update(second_part.developments)
     for v, bound in second_part.station_bounds.items():
         first_part.station_bounds[v] = max(first_part.station_bounds.get(v, 0.), bound)
@@ -1083,21 +1082,7 @@ def _join_placements(first_part, second_part, adjacency, rigidity, context, roun
     return first_part, "", True, ()
 
 
-def _contact_error(a, b):
-    """Bound two vectors from one source station, in mesh units.
-
-    Each vector subtracts the station and one endpoint. Rigid placement
-    preserves the radius. Unrelated triangles have no shared support.
-    """
-    shared = set(a).intersection(b)
-    if not shared:
-        return 0.
-    pivot = min(float32_radius(xyz) for _, xyz in shared)
-    return sum(pivot + max(float32_radius(xyz) for _, xyz in tri) for tri in (a, b))
-
-
-def _overlaps(part: _Placement, moved_triangles, tolerance=None, witness=None, sites=None, bounds=None,
-              *, internal=False) -> bool:
+def _overlaps(part: _Placement, moved_triangles, tolerance=None, witness=None, widths=(), *, internal=False) -> bool:
     u, v = _plane_basis(part.normal)
 
     def flat(triangle):
@@ -1145,16 +1130,9 @@ def _overlaps(part: _Placement, moved_triangles, tolerance=None, witness=None, s
                     seen.add(index)
                     first_triangle = placed[index][1]
                     limit = tolerance
-                    span = min(max(dist(t[i-1], t[i]) for i in range(3)) for t in (first_triangle, triangle))
-                    if limit is None:
-                        limit = OVERLAP_TOLERANCE * span
+                    if limit is None:  # the assembly budget on the narrower of the two faces
+                        limit = RESIDUAL_TOLERANCE_PER_SPAN * min(part.widths[placed[index][0]], widths[other])
                     if _triangles_overlap(first_triangle, triangle, limit):
-                        if sites and bounds is not None:
-                            error = _contact_error(part.source_sites[placed[index][0]], sites[other])
-                            if (0 < error <= RESIDUAL_TOLERANCE_PER_SPAN * span
-                                    and not _triangles_overlap(first_triangle, triangle, limit + error)):
-                                bounds.append(error)
-                                continue
                         if witness is not None:
                             witness.extend((placed[index][0], other))
                         return True

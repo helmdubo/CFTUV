@@ -14,7 +14,6 @@ from enum import Enum
 from typing import TYPE_CHECKING, Mapping
 
 from scaffold_core.core.diagnostics import Diagnostic
-from scaffold_core.core.evidence import Evidence
 from scaffold_core.ids import (
     BoundaryLoopId,
     ChainId,
@@ -40,74 +39,11 @@ class DihedralKind(str, Enum):
     CONCAVE = "CONCAVE"
 
 
-class AlignmentClassKind(str, Enum):
-    """Conservative G3c2 alignment grouping kind."""
-
-    LINEAR = "LINEAR"
-    UNKNOWN = "UNKNOWN"
-
-
-class PatchAxisSource(str, Enum):
-    """Conservative G3c3 patch-axis selection source."""
-
-    DUAL_ALIGNMENT = "DUAL_ALIGNMENT"
-    SINGLE_ALIGNMENT = "SINGLE_ALIGNMENT"
-    NO_ALIGNMENT = "NO_ALIGNMENT"
-
-
 class PatchChainEndpointRole(str, Enum):
-    """Endpoint role for a patch-local directional evidence sample."""
+    """One end of a directional run in the walk of its use."""
 
     START = "START"
     END = "END"
-
-
-class OwnerNormalSource(str, Enum):
-    """Source for a PatchChain endpoint sample owner normal."""
-
-    LOCAL_FACE_FAN_NORMAL = "LOCAL_FACE_FAN_NORMAL"
-    PATCH_AGGREGATE_NORMAL = "PATCH_AGGREGATE_NORMAL"
-    LOCAL_FACE_NORMAL_AVERAGE = "LOCAL_FACE_NORMAL_AVERAGE"
-    UNKNOWN = "UNKNOWN"
-
-
-class EndpointDirectionRelationKind(str, Enum):
-    """Directional relation between two endpoint samples at one Vertex."""
-
-    OPPOSITE_COLLINEAR = "OPPOSITE_COLLINEAR"
-    SAME_RAY_COLLINEAR = "SAME_RAY_COLLINEAR"
-    ORTHOGONAL = "ORTHOGONAL"
-    OBLIQUE = "OBLIQUE"
-    DEGENERATE = "DEGENERATE"
-
-
-class PatchChainEndpointRelationKind(str, Enum):
-    """Structural relation between two endpoint samples at one Vertex."""
-
-    CONTINUATION_CANDIDATE = "CONTINUATION_CANDIDATE"
-    CORNER_CONNECTOR = "CORNER_CONNECTOR"
-    OBLIQUE_CONNECTOR = "OBLIQUE_CONNECTOR"
-    AMBIGUOUS = "AMBIGUOUS"
-    DEGENERATE = "DEGENERATE"
-
-
-class ScaffoldNodeIncidentEdgeRelationKind(str, Enum):
-    """Node-local relation kinds between incident ScaffoldEdges."""
-
-    STRAIGHT_CONTINUATION_CANDIDATE = "STRAIGHT_CONTINUATION_CANDIDATE"
-    SURFACE_CONTINUATION_CANDIDATE = "SURFACE_CONTINUATION_CANDIDATE"
-    CROSS_SURFACE_CONNECTOR = "CROSS_SURFACE_CONNECTOR"
-    ORTHOGONAL_CORNER = "ORTHOGONAL_CORNER"
-    OBLIQUE_CONNECTOR = "OBLIQUE_CONNECTOR"
-    SAME_RAY_AMBIGUOUS = "SAME_RAY_AMBIGUOUS"
-    MISSING_ENDPOINT_EVIDENCE = "MISSING_ENDPOINT_EVIDENCE"
-    DEGRADED = "DEGRADED"
-
-
-class SharedChainPatchChainRelationKind(str, Enum):
-    """Graph-level relation kinds for ScaffoldEdges sharing one Chain."""
-
-    CROSS_PATCH_SHARED_CHAIN = "CROSS_PATCH_SHARED_CHAIN"
 
 
 @dataclass(frozen=True)
@@ -147,9 +83,6 @@ class ChainDirectionalRun:
     end_source_vertex_id: SourceVertexId
     length: float
     direction: Vector3
-    is_closed: bool
-    confidence: float
-    evidence: tuple[Evidence, ...] = ()
     patch_chain_ids: tuple[PatchChainId, ...] = ()
 
 
@@ -171,227 +104,25 @@ class PatchChainDirectionalEvidence:
     end_source_vertex_id: SourceVertexId
     length: float
     direction: Vector3
-    confidence: float
-    evidence: tuple[Evidence, ...] = ()
     shape_kind: PatchChainShapeKind | None = None
     shape_relation_id: str | None = None
 
 
 @dataclass(frozen=True)
-class AlignmentClass:
-    id: str
-    member_directional_evidence_ids: tuple[str, ...]
-    patch_ids: tuple[PatchId, ...]
-    dominant_direction: Vector3
-    kind: AlignmentClassKind
-    confidence: float
-    evidence: tuple[Evidence, ...] = ()
-
-
-@dataclass(frozen=True)
-class PatchAxes:
-    patch_id: PatchId
-    primary_alignment_class_id: str | None
-    secondary_alignment_class_id: str | None
-    primary_direction: Vector3
-    secondary_direction: Vector3
-    source: PatchAxisSource
-    confidence: float
-    evidence: tuple[Evidence, ...] = ()
-
-
-@dataclass(frozen=True)
-class PatchChainEndpointSample:
-    id: str
-    vertex_id: VertexId
-    directional_evidence_id: str
-    patch_chain_id: PatchChainId
-    patch_id: PatchId
-    endpoint_role: PatchChainEndpointRole
-    tangent_away_from_vertex: Vector3
-    owner_normal: Vector3
-    owner_normal_source: OwnerNormalSource
-    confidence: float
-    evidence: tuple[Evidence, ...] = ()
-
-
-@dataclass(frozen=True)
-class PatchChainEndpointRelation:
-    id: str
-    vertex_id: VertexId
-    first_sample_id: str
-    second_sample_id: str
-    first_directional_evidence_id: str
-    second_directional_evidence_id: str
-    direction_dot: float
-    normal_dot: float
-    direction_relation: EndpointDirectionRelationKind
-    kind: PatchChainEndpointRelationKind
-    confidence: float
-    evidence: tuple[Evidence, ...] = ()
-
-
-@dataclass(frozen=True)
 class LoopCorner:
-    id: str
     patch_id: PatchId
-    loop_id: BoundaryLoopId
     vertex_id: VertexId
     previous_patch_chain_id: PatchChainId
     next_patch_chain_id: PatchChainId
-    position_in_loop: int
-    evidence: tuple[Evidence, ...] = ()
-
-
-@dataclass(frozen=True)
-class ScaffoldNode:
-    """Graph-level node assembled from patch-local corner and endpoint evidence."""
-
-    id: str
-    vertex_ids: tuple[VertexId, ...]
-    source_vertex_ids: tuple[SourceVertexId, ...]
-    loop_corner_ids: tuple[str, ...]
-    patch_chain_endpoint_sample_ids: tuple[str, ...]
-    patch_chain_endpoint_relation_ids: tuple[str, ...]
-    incident_patch_chain_ids: tuple[PatchChainId, ...]
-    patch_ids: tuple[PatchId, ...]
-    confidence: float
-    evidence: tuple[Evidence, ...] = ()
-
-
-@dataclass(frozen=True)
-class ScaffoldEdge:
-    """Graph-level edge view of one final PatchChain."""
-
-    id: str
-    patch_chain_id: PatchChainId
-    chain_id: ChainId
-    patch_id: PatchId
-    loop_id: BoundaryLoopId
-    start_scaffold_node_id: str
-    end_scaffold_node_id: str
-    confidence: float
-    evidence: tuple[Evidence, ...] = ()
 
 
 @dataclass(frozen=True)
 class RunEndpointJunction:
-    """Evidence node for directional-run endpoints inside final PatchChains."""
+    """The ends of directional runs at one source vertex: a node of the lattice (G0 DD-56)."""
 
     id: str
-    topology_vertex_ids: tuple[VertexId, ...]
-    source_vertex_id: SourceVertexId | None
+    source_vertex_id: SourceVertexId
     incident_run_endpoint_occurrences: tuple[tuple[str, PatchChainEndpointRole], ...]
-    incident_patch_ids: tuple[PatchId, ...]
-    anchor_scaffold_node_id: str | None
-    confidence: float
-    evidence: tuple[Evidence, ...] = ()
-
-
-@dataclass(frozen=True)
-class ScaffoldNodeIncidentEdgeRelation:
-    """Node-local relation between two existing incident ScaffoldEdges."""
-
-    id: str
-    kind: ScaffoldNodeIncidentEdgeRelationKind
-    policy: str
-    scaffold_node_id: str
-    first_scaffold_edge_id: str
-    second_scaffold_edge_id: str
-    first_patch_chain_id: PatchChainId
-    second_patch_chain_id: PatchChainId
-    first_endpoint_role: PatchChainEndpointRole
-    second_endpoint_role: PatchChainEndpointRole
-    first_endpoint_sample_id: str | None
-    second_endpoint_sample_id: str | None
-    patch_chain_endpoint_relation_id: str | None
-    direction_dot: float | None
-    normal_dot: float | None
-    confidence: float
-    evidence: tuple[Evidence, ...] = ()
-
-
-@dataclass(frozen=True)
-class CrossingRecord:
-    """Typed ConnectedDirectionFamily crossing provenance."""
-
-    kind: str
-    scaffold_node_id: str | None
-    shared_chain_id: ChainId | None
-    patch_adjacency_id: str | None
-    first_directional_evidence_id: str
-    second_directional_evidence_id: str
-    first_patch_chain_id: PatchChainId
-    second_patch_chain_id: PatchChainId
-    first_patch_id: PatchId
-    second_patch_id: PatchId
-    signed_dihedral_radians: float
-    transported_direction_dot: float
-    transported_normal_dot: float | None
-    confidence: float
-    measured_angle_radians: float | None = None
-    run_endpoint_junction_id: str | None = None
-
-    def get(self, field_name: str, default: object = None) -> object:
-        """Compatibility shim for pre-F1 tests that treated crossings as mappings."""
-
-        return getattr(self, field_name, default)
-
-
-@dataclass(frozen=True)
-class ConnectedDirectionFamily:
-    """Connectivity-propagated direction-family evidence over directional records."""
-
-    id: str
-    member_directional_evidence_ids: tuple[str, ...]
-    patch_ids: tuple[PatchId, ...]
-    crossing_records: tuple[CrossingRecord, ...]
-    ordered_member_directional_evidence_ids: tuple[str, ...]
-    branch_records: Mapping[str, tuple[str, ...]]
-    member_map: Mapping[str, tuple[PatchChainId, str | None, VertexId | None, VertexId | None]]
-    confidence: float
-    evidence: tuple[Evidence, ...] = ()
-
-
-@dataclass(frozen=True)
-class ScaffoldRailSegment:
-    """One piece of a ConnectedDirectionFamily's rail under a caller-supplied structural cut.
-
-    Ordered only when its stations form a simple open path with a transported
-    sign for every member; a branch or a loop left closed by the cut stays
-    unordered with a diagnostic (DD-47 draft loop and branch policy).
-    """
-
-    direction_family_id: str
-    ordered_member_directional_evidence_ids: tuple[str, ...]
-    # The uses of one hinge Chain form one station. Stations follow the member
-    # order above; a branched or looped view (or an unordered segment) lists
-    # them by station id. In an ordered segment, station i is the step between
-    # trace nodes i and i + 1.
-    ordered_station_member_ids: tuple[tuple[str, ...], ...]
-    ordered_trace_node_ids: tuple[str, ...]
-    orientation_sign_by_member: Mapping[str, int]
-    is_ordered: bool
-    diagnostics: tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class SharedChainPatchChainRelation:
-    """Graph-level relation between final PatchChains sharing one Chain."""
-
-    id: str
-    kind: SharedChainPatchChainRelationKind
-    policy: str
-    chain_id: ChainId
-    first_scaffold_edge_id: str
-    second_scaffold_edge_id: str
-    first_patch_chain_id: PatchChainId
-    second_patch_chain_id: PatchChainId
-    first_patch_id: PatchId
-    second_patch_id: PatchId
-    patch_adjacency_id: str | None
-    confidence: float
-    evidence: tuple[Evidence, ...] = ()
 
 
 class PatchChainShapeKind(str, Enum):
@@ -426,10 +157,6 @@ class PatchChainShapeRelation:
     surface_turning_total: float
     tilt_min: float | None
     tilt_max: float | None
-    is_planar: bool
-    law_error_max: float
-    confidence: float
-    evidence: tuple[Evidence, ...] = ()
     # Interior fan turns and absolute angular error bounds in segment order.
     measured_turns: tuple[tuple[float, float], ...] = ()
     tangent_arc: bool = False
@@ -473,25 +200,20 @@ class PatchChainSpan:
 class RunCornerRelation:
     """Evidence-only corner between two directional-run ends in one patch-use view.
 
-    The pair is one that DD-45 in-patch continuation considers at a
-    RunEndpointJunction: same patch and loop, the same vertex occurrence.
-    interior_angle_sum is the patch's own face-fan angle at that occurrence
-    (the DD-45 data). STRAIGHT pairs are exactly the IN_PATCH_GEODESIC
-    crossings. It creates no family, crossing, rail or node.
+    The END of a run and the START of the next run in the walk of their loop.
+    interior_angle_sum is the angle of the patch's own face fan between them,
+    with its Layer 2 error. It creates no family, crossing, rail or node.
     """
 
     id: str
     kind: RunCornerKind
-    run_endpoint_junction_id: str
     patch_id: PatchId
-    vertex_ids: tuple[VertexId, ...]
     first_directional_evidence_id: str
     first_endpoint_role: PatchChainEndpointRole
     second_directional_evidence_id: str
     second_endpoint_role: PatchChainEndpointRole
     interior_angle_sum: float
-    confidence: float
-    evidence: tuple[Evidence, ...] = ()
+    angle_error_radians: float
     # Rule C mark: the angle lies within its measurement error of the corner
     # tolerance, so rounding could change the kind. No decision reads this.
     uncertain: bool = False
@@ -522,8 +244,6 @@ class RunBridgedCornerRelation:
     arriving_interior_angle_sum: float
     leaving_interior_angle_sum: float
     interior_angle_sum: float
-    confidence: float
-    evidence: tuple[Evidence, ...] = ()
     bridge_path: tuple[str, ...] = ()
 
 
@@ -576,9 +296,9 @@ class PatchQuadLadderRelation:
     kept, in a fixed order: more columns first, then by the first face of the
     first column, then by the first rail A edge (patch face order and source
     edge order). This order has no meaning: a tie in column count is decided
-    by ids. Layer 3 does not choose a reading. closed_column_count counts
-    edge rings of the patch that close on themselves (an annulus read along
-    its length); they are never ladder columns. A Moebius ring has no closed
+    by ids. Layer 3 does not choose a reading. Edge rings of the patch that
+    close on themselves (an annulus read along its length) are never ladder
+    columns. A Moebius ring has no closed
     reading (its columns cannot be oriented one way). Only patches with at
     least one reading get a record. It reads the Layer 0 faces of the patch
     (vertex cycles and edges) and Layer 1 chains and uses; it sets no role
@@ -589,30 +309,20 @@ class PatchQuadLadderRelation:
     patch_id: PatchId
     face_count: int
     readings: tuple[PatchQuadLadderReading, ...]
-    closed_column_count: int
-    confidence: float
-    evidence: tuple[Evidence, ...] = ()
 
 
 @dataclass(frozen=True)
 class RelationSnapshot:
-    """The stored relations of Layer 3. The construction records of the scaffold graph (Chain runs, end samples
-    and their relations, ScaffoldEdges, the incident-edge and shared-Chain relations) are built in
-    build_relation_snapshot and not stored (LAT-5): the direction families read them there (crossings at nodes
-    and across shared Chains); a report rebuilds them with pipeline.inspection.graph_records, and queries the
-    junction kinds of the nodes there. The lattice of the mesh (G0 DD-56) is built once, last: the spine links, the
-    overlay and the inspection read that record."""
+    """The stored relations of Layer 3. The runs of the Chains are built in build_relation_snapshot and not stored:
+    a run lives on as the directional evidence of its uses. The lattice of the mesh (G0 DD-56) is built once, last:
+    the plan, the solver, the overlay and the inspection read that record."""
 
     patch_adjacencies: Mapping[str, PatchAdjacency] = field(default_factory=dict)
     patch_chain_directional_evidence: tuple[PatchChainDirectionalEvidence, ...] = ()
     loop_corners: tuple[LoopCorner, ...] = ()
-    scaffold_nodes: tuple[ScaffoldNode, ...] = ()
     run_endpoint_junctions: tuple[RunEndpointJunction, ...] = ()
     run_corner_relations: tuple[RunCornerRelation, ...] = ()
     run_bridged_corner_relations: tuple[RunBridgedCornerRelation, ...] = ()
-    connected_direction_families: tuple[ConnectedDirectionFamily, ...] = ()
-    alignment_classes: tuple[AlignmentClass, ...] = ()
-    patch_axes: Mapping[PatchId, PatchAxes] = field(default_factory=dict)
     patch_chain_shape_relations: tuple[PatchChainShapeRelation, ...] = ()
     patch_quad_ladder_relations: tuple[PatchQuadLadderRelation, ...] = ()
     diagnostics: tuple[Diagnostic, ...] = ()

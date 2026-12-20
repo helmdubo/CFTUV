@@ -112,7 +112,7 @@ def _isometric(source, owners, chart):
 def develop_strip(context, assembly, cut):
     topology = context.topology_snapshot
     source = context.source_snapshot
-    if (context.feature_snapshot.constraints or len(assembly.decisions) != len(topology.patches)
+    if (context.feature_snapshot.forms or len(assembly.decisions) != len(topology.patches)
             or not any(d.reason == STITCH_FRAME_BARRIER for d in assembly.decisions)):
         return None
     joints, split, decisions = {}, None, []
@@ -143,7 +143,7 @@ def develop_strip(context, assembly, cut):
 
 def certified_pins(context, result, chart, cut):
     if (result.uv_cut_chain_ids != (cut,) or result.axis_parallel_violations or result.seam_length_mismatches
-            or result.node_frame_mismatches or result.rail_frame_conflicts or not isfinite(result.residual_max)
+            or result.node_frame_mismatches or result.line_frame_conflicts or not isfinite(result.residual_max)
             or any(axis.contradiction_by_run for s in result.skeletons for axis in (s.axis_a, s.axis_b))):
         return False
     actual = {(p.patch_id, p.source_vertex_id): p.uv for p in result.vertices if p.pinned}

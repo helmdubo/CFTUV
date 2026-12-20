@@ -6,67 +6,87 @@ Rules:
   two directional-run ends meet in one patch-use view.
 - Build RunBridgedCornerRelation evidence from the complete signed turn
   between supports, retaining every tangent of a curved bridge.
-- Reuse the DD-45 in-patch pairing and angle source; no second angle rule: the kind is
-  roundoff.angle_kind, the one predicate of the straight and the right angle.
+- A corner is the END of a run and the START of the next run in the walk of their loop: one corner for each
+  time the boundary passes a vertex. Its angle is the Layer 2 face fan that holds the faces beside the two runs;
+  its kind is roundoff.angle_kind, the one predicate of the straight and the right angle.
 - Evidence only: create no family, crossing, rail, node or Layer 1 identity.
 - Do not use world directions, UV, solve, feature, API, UI or runtime semantics.
 """
 
 from __future__ import annotations
 
+from collections import defaultdict
 from math import fsum, pi
+from types import MappingProxyType
+from typing import Mapping
 
+from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
 from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot
-from scaffold_core.layer_3_relations.direction_families import RunEnds, in_patch_run_end_pairs
 from scaffold_core.layer_3_relations.roundoff import angle_kind, angle_uncertain, corner_residual
 from scaffold_core.layer_3_relations.model import (
+    PatchChainDirectionalEvidence,
     PatchChainEndpointRole,
     PatchChainShapeKind,
     RunBridgedCornerRelation,
     RunCornerKind,
     RunCornerRelation,
-    RunEndpointJunction,
 )
+
 
 def build_run_corner_relations(
     geometry: GeometryFactSnapshot,
-    ends: RunEnds,
-    run_endpoint_junctions: tuple[RunEndpointJunction, ...],
-) -> tuple[RunCornerRelation, ...]:
-    records: dict[str, RunCornerRelation] = {}
-    errors = fan_angle_errors(geometry)
-    for pair in in_patch_run_end_pairs(geometry, ends, run_endpoint_junctions):
-        if len(pair.vertex_ids) != 1:
-            continue  # the two ends sit on different seam sides: no corner of the patch
-        record_id = (
-            f"run_corner:{pair.junction.id}:{pair.first.id}:{pair.first_role.value}"
-            f":{pair.second.id}:{pair.second_role.value}"
-        )
-        records[record_id] = RunCornerRelation(
-            id=record_id,
-            kind=angle_kind(pair.angle),
-            run_endpoint_junction_id=pair.junction.id,
-            patch_id=pair.first.patch_id,
-            vertex_ids=pair.vertex_ids,
-            first_directional_evidence_id=pair.first.id,
-            first_endpoint_role=pair.first_role,
-            second_directional_evidence_id=pair.second.id,
-            second_endpoint_role=pair.second_role,
-            interior_angle_sum=pair.angle,
-            confidence=min(pair.first.confidence, pair.second.confidence, pair.junction.confidence),
-            uncertain=angle_uncertain(corner_residual(pair.angle),
-                                      max(errors.get((pair.first.patch_id, v), 0.) for v in pair.vertex_ids)),
-        )
-    return tuple(records[record_id] for record_id in sorted(records))
+    runs: tuple[PatchChainDirectionalEvidence, ...],
+    declared: Mapping[tuple[str, str], float] = MappingProxyType({}),
+) -> tuple[tuple[RunCornerRelation, ...], tuple[Diagnostic, ...]]:
+    """The corners of every loop, in source order: runs come so, in the walk of each use.
+
+    declared: the angle a declared form (Layer 4) gives a pair (arriving, leaving) in place of the measured one.
+    """
+    loops = defaultdict(list)
+    for run in sorted(runs, key=lambda e: e.position_in_loop):
+        loops[run.patch_id, run.loop_id].append(run)
+    fans = {(fan.source_vertex_id, face): fan
+            for fan in geometry.local_face_fan_facts.values() for face in fan.source_face_ids}
+    side_faces = {(use_id, segment.segment_index): face for use_id, use in geometry.patch_chain_facts.items()
+                  for segment, face in zip(geometry.chain_facts[use.chain_id].segments, use.segment_side_face_ids)}
+
+    def fan_at(run, vertex, segment):
+        """The patch has one fan at a vertex for each pass of its boundary: the one with the face beside the run."""
+        return fans.get((vertex, side_faces.get((run.patch_chain_id, segment))))
+
+    records, unmeasured = [], []
+    for walk in loops.values():
+        for arriving, leaving in zip(walk, walk[1:] + walk[:1]):
+            vertex = arriving.end_source_vertex_id
+            if leaving.start_source_vertex_id != vertex:
+                continue  # an edge without a length, so without a run, lies between the two: no corner
+            fan = fan_at(arriving, vertex, arriving.segment_indices[-1 if arriving.orientation_sign > 0 else 0])
+            if fan is None or fan is not fan_at(
+                    leaving, vertex, leaving.segment_indices[0 if leaving.orientation_sign > 0 else -1]):
+                unmeasured.append(f"{arriving.id}:{leaving.id}")
+                continue
+            angle = declared.get((arriving.id, leaving.id), fan.interior_angle_sum)
+            records.append(RunCornerRelation(
+                id=f"run_corner:{vertex}:{arriving.id}:{leaving.id}",
+                kind=angle_kind(angle),
+                patch_id=fan.patch_id,
+                first_directional_evidence_id=arriving.id,
+                first_endpoint_role=PatchChainEndpointRole.END,
+                second_directional_evidence_id=leaving.id,
+                second_endpoint_role=PatchChainEndpointRole.START,
+                interior_angle_sum=angle,
+                angle_error_radians=fan.angle_error_radians,
+                uncertain=angle_uncertain(corner_residual(angle), fan.angle_error_radians),
+            ))
+    return tuple(records), () if not unmeasured else (Diagnostic(
+        "RUN_CORNER_UNMEASURED", DiagnosticSeverity.WARNING,
+        f"{len(unmeasured)} pair(s) of runs meet at a vertex without one fan of faces between them (an edge with more "
+        "than two faces of the patch): no corner", "layer_3_relations.run_corners", tuple(unmeasured)),)
 
 
-def fan_angle_errors(geometry: GeometryFactSnapshot) -> dict[tuple, float]:
-    """The error of a corner's angle at each vertex occurrence of a patch: its largest Layer 2 fan error there."""
-    errors: dict[tuple, float] = {}
-    for fan in geometry.local_face_fan_facts.values():
-        key = fan.patch_id, fan.vertex_id
-        errors[key] = max(errors.get(key, 0.), fan.angle_error_radians)
-    return errors
+def turns(corners: tuple[RunCornerRelation, ...]) -> dict[tuple[str, str], RunCornerRelation]:
+    """The corner of each pair (arriving run, leaving run)."""
+    return {_arriving_leaving(corner): corner for corner in corners}
 
 
 def build_run_bridged_corner_relations(
@@ -133,9 +153,8 @@ def build_run_bridged_corner_relations(
                 arriving_interior_angle_sum=first.interior_angle_sum,
                 leaving_interior_angle_sum=second.interior_angle_sum,
                 interior_angle_sum=angle,
-                confidence=min(first.confidence, second.confidence),
             )
-    return tuple(records[record_id] for record_id in sorted(records))
+    return tuple(records.values())  # in the order of the corners: source order
 
 
 def _arriving_leaving(corner: RunCornerRelation) -> tuple[str, str] | None:

@@ -773,6 +773,8 @@ def _owned(monkeypatch, *, samples=None, corners=None, with_owner=True):
     (base,) = samples
     model = pm.build_model(base)
     mesh = _Mesh(base.vertex_count, base.loop_count, base.alpha, corners=corners)
+    if corners is None and getattr(base, "image", None) is not None:  # меш держит раскладку своего образца: её перечитывают раз в интервал, на медленной машине - посреди теста
+        mesh.loops, mesh.polygons = _Layout(np.array(base.image.face_vertices)), _Layout(np.array(base.image.face_starts))
     decal = _Decal(mesh, base.source_revision)
     controller = EnvelopeDebugSessionController()
     controller.width_build = SimpleNamespace(source_name="src")

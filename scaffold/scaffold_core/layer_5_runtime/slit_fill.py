@@ -14,9 +14,8 @@ from math import atan2, dist, fsum, hypot, tau
 from statistics import median
 
 from scaffold_core.layer_2_geometry.measures import (
-    cross, direction_roundoff, dot, float32_radius, length, subtract,
+    RESIDUAL_TOLERANCE_PER_SPAN, cross, direction_roundoff, dot, float32_radius, length, subtract,
 )
-from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE_PER_SPAN
 from scaffold_core.layer_5_runtime.islands import station_depth
 from scaffold_core.layer_5_runtime.self_seams import SELF_SEAM_REL_TOLERANCE, slit_paths
 from scaffold_core.layer_5_runtime.uv_quality import (
@@ -54,8 +53,7 @@ def slit_targets(source, result):
     eligible = {q.id for q in result.assembly.islands if not q.stitched_chain_ids}
     runs = defaultdict(list)
     for snapshot in result.constraints:
-        if (snapshot.island_id in eligible and snapshot.frame == "UNFOLDED"
-                and not snapshot.rows_a and not snapshot.rows_b):
+        if snapshot.island_id in eligible and not snapshot.rows_a and not snapshot.rows_b:
             for run in snapshot.runs:
                 runs[run.parent_chain_id].append(run)
     for chain, edges in paths.items():

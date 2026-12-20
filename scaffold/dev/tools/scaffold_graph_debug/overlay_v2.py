@@ -26,7 +26,6 @@ from .colors import (
     CHAIN_SHAPE_COLORS,
     NEUTRAL_GRAY,
     RUN_ENDPOINT_JUNCTION_COLOR,
-    SCAFFOLD_NODE_COLOR,
     stable_color,
 )
 from .rail_offsets import RAIL_NORMAL_HOVER_FACTOR, build_side_index, offset_use_polyline
@@ -63,7 +62,6 @@ LAYER_SPECS = (
     LayerSpec("show_islands_unfolded", "Scaffold_Islands_UNFOLDED", "Quilts: rigid frame", GROUP_SKELETON, False),
     LayerSpec("show_islands_frame_free", "Scaffold_Islands_FRAME_FREE", "Quilts: frame-free", GROUP_SKELETON, False),
     LayerSpec("show_islands_strip", "Scaffold_Islands_STRIP", "Quilts: strip", GROUP_SKELETON, False),
-    LayerSpec("show_islands_ladder", "Scaffold_Islands_LADDER", "Quilts: bevel strip by itself", GROUP_SKELETON, False),
     LayerSpec("show_lines", "Scaffold_Skeleton_Lines", "Lines", GROUP_SKELETON, True),
     LayerSpec("show_nodes", "Scaffold_Skeleton_Nodes", "Nodes", GROUP_SKELETON, True),
     LayerSpec("show_pins", "Scaffold_Pins", "Pins", GROUP_SKELETON, False),
@@ -75,7 +73,6 @@ LAYER_SPECS = (
     LayerSpec("show_types_rectangle", "Scaffold_Types_Rectangle", "Types: rectangle", GROUP_PATCHES, False),
     LayerSpec("show_types_four_sided", "Scaffold_Types_FourSided", "Types: four-sided", GROUP_PATCHES, False),
     LayerSpec("show_types_other", "Scaffold_Types_Other", "Types: other", GROUP_PATCHES, False),
-    LayerSpec("show_families", "Scaffold_L3_Families", "Family Colors", GROUP_LAYER3, False),
     LayerSpec("show_junctions", "Scaffold_L3_Junctions", "Junctions", GROUP_LAYER3, False),
     LayerSpec("show_ladder_rails", "Scaffold_Ladder_Rails", "Ladder rails", GROUP_LADDERS, False),
     LayerSpec("show_ladder_ends", "Scaffold_Ladder_Ends", "Ladder ends", GROUP_LADDERS, False),
@@ -122,8 +119,7 @@ LEGENDS = {
         "  with the option on",
     ),
     GROUP_LAYER3: (
-        "Family Colors: Layer 3 direction family per run",
-        "Junctions: + ScaffoldNode, * run-endpoint junction",
+        "Junctions: * where directional runs end",
         "  yellow = branch (valence > 2)",
     ),
     GROUP_LADDERS: (
@@ -178,7 +174,6 @@ CORNER_COLORS = {
 }
 CORNER_WIDTH = 4
 SIDE_WIDTH = 6
-FAMILY_WIDTH = 8
 JUNCTION_WIDTH = 4
 # Marker half-sizes are this many median mesh-edge lengths.
 NODE_MARKER_FACTOR = 0.12
@@ -186,12 +181,11 @@ PIN_MARKER_FACTOR = 0.07
 CORNER_MARKER_FACTOR = 0.08
 JUNCTION_MARKER_FACTOR = 0.1
 LABEL_SIZE_FACTOR = 0.4
-ISLAND_SV = {"UNFOLDED": (0.65, 0.9), "FRAME_FREE": (0.45, 0.75), "STRIP": (0.85, 0.95), "LADDER": (1.0, 0.7)}
+ISLAND_SV = {"UNFOLDED": (0.65, 0.9), "FRAME_FREE": (0.45, 0.75), "STRIP": (0.85, 0.95)}
 ISLAND_LAYERS = {
     "UNFOLDED": "Scaffold_Islands_UNFOLDED",
     "FRAME_FREE": "Scaffold_Islands_FRAME_FREE",
     "STRIP": "Scaffold_Islands_STRIP",
-    "LADDER": "Scaffold_Islands_LADDER",
 }
 PATCH_TYPES = ("STRIP", "STRIP_OFF", "RECTANGLE", "FOUR_SIDED", "OTHER")
 PATCH_TYPE_LAYERS = {
@@ -213,7 +207,6 @@ PATCH_TYPE_BY_REASON = {
     "already a rectangle": "RECTANGLE",
     "long sides are straight on the surface": "FOUR_SIDED",
     "no curved opposite sides bend the same way (mirrored or unlike)": "FOUR_SIDED",
-    "laid from its bevel ladder": "STRIP",
 }
 PATCH_TYPE_NAMES = {
     "STRIP": "strip (straightened, or laid from its bevel ladder)",
@@ -271,7 +264,6 @@ def build_debug_payload(context: Any, solve: Any, *, object_name: str = "") -> d
     patch_types = _patch_types(look, context)
     for type_name, items in _type_items(look, patch_types).items():
         layers[PATCH_TYPE_LAYERS[type_name]] = items
-    layers["Scaffold_L3_Families"] = _family_items(relations, run_offsets)
     layers["Scaffold_L3_Junctions"] = _junction_items(look, relations)
     from . import overlay_ladders  # its layer code imports this module's drawing helpers
 
@@ -300,7 +292,7 @@ def build_debug_payload(context: Any, solve: Any, *, object_name: str = "") -> d
         "patch_types": patch_types,
         "ladder_counts": overlay_ladders.ladder_counts(relations),
         "bevel_counts": overlay_ladders.bevel_counts(bevels),
-        "bevel_ladders": overlay_ladders.ladder_layout_counts(context, solve),
+        "form_outcomes": [(o.patch_id, o.status, o.reason) for o in solve.form_outcomes],
         "filter": _filter_summary(context),
         "face_strength_counts": {
             item["face_strength"]: len(item["face_ids"]) for item in layers["Scaffold_Source_Face_Strength"]
@@ -917,6 +909,8 @@ def _chain_shape_counts(pieces: list[dict[str, Any]], relations) -> dict[str, in
 def _corner_items(look, relations, run_offsets) -> list[dict[str, Any]]:
     half = CORNER_MARKER_FACTOR * look.unit
     items = []
+    # The first run of a corner arrives at it.
+    vertex_at_end = {run.id: run.end_source_vertex_id for run in relations.patch_chain_directional_evidence}
     for corner in sorted(relations.run_corner_relations, key=lambda item: item.id):
         kind = corner.kind.value
         if kind == "STRAIGHT":
@@ -925,16 +919,15 @@ def _corner_items(look, relations, run_offsets) -> list[dict[str, Any]]:
             category = "RIGHT_CONVEX" if corner.interior_angle_sum < math.pi else "RIGHT_REFLEX"
         else:
             category = "OTHER"
-        positions = [_vertex_position(look, vertex_id) for vertex_id in corner.vertex_ids]
-        positions = [position for position in positions if position is not None]
-        if not positions:
+        position = _source_position(look, vertex_at_end[corner.first_directional_evidence_id])
+        if position is None:
             continue
         pulls = [
             tuple(run_offsets[run_id]["record"]["offset_vector"])
             for run_id in (corner.first_directional_evidence_id, corner.second_directional_evidence_id)
             if run_id in run_offsets
         ]
-        center = _add(_mean(positions), _mean(pulls) if pulls else (0.0, 0.0, 0.0))
+        center = _add(position, _mean(pulls) if pulls else (0.0, 0.0, 0.0))
         color = CORNER_COLORS[category]
         items.append({
             "corner_id": corner.id,
@@ -1009,57 +1002,21 @@ def _type_items(look, patch_types) -> dict[str, list[dict[str, Any]]]:
 # --------------------------------------------------------------------------- Layer 3 detail
 
 
-def _family_items(relations, run_offsets) -> list[dict[str, Any]]:
-    family_by_run = {
-        member: family.id
-        for family in relations.connected_direction_families
-        for member in family.member_directional_evidence_ids
-    }
-    items = []
-    for evidence in sorted(relations.patch_chain_directional_evidence, key=lambda item: item.id):
-        offset = run_offsets.get(evidence.id)
-        family_id = family_by_run.get(evidence.id)
-        color = stable_color(family_id) if family_id is not None else NEUTRAL_GRAY
-        items.append({
-            "run_id": evidence.id,
-            "family_id": family_id,
-            "strokes": [_stroke(offset["polyline"], f"family_{family_id or 'none'}", color, FAMILY_WIDTH)]
-            if offset else [],
-        })
-    return items
-
-
 def _junction_items(look, relations) -> list[dict[str, Any]]:
-    valence_by_node: Counter = Counter()
-    for junction in relations.run_endpoint_junctions:
-        if junction.anchor_scaffold_node_id is not None:
-            valence_by_node[junction.anchor_scaffold_node_id] += len(junction.incident_run_endpoint_occurrences)
-    rows = [
-        ("SCAFFOLD_NODE", node.id, node.vertex_ids, valence_by_node.get(node.id, 0))
-        for node in sorted(relations.scaffold_nodes, key=lambda item: item.id)
-    ] + [
-        ("RUN_ENDPOINT_JUNCTION", junction.id, junction.topology_vertex_ids, len(junction.incident_run_endpoint_occurrences))
-        for junction in sorted(relations.run_endpoint_junctions, key=lambda item: item.id)
-    ]
     items = []
-    for kind, item_id, vertex_ids, valence in rows:
-        positions = [_vertex_position(look, vertex_id) for vertex_id in vertex_ids]
-        positions = [position for position in positions if position is not None]
-        if not positions:
+    for junction in sorted(relations.run_endpoint_junctions, key=lambda item: item.id):
+        center = _source_position(look, junction.source_vertex_id)
+        if center is None:
             continue
-        center = _mean(positions)
-        color = BRANCH_COLOR if valence > 2 else (
-            SCAFFOLD_NODE_COLOR if kind == "SCAFFOLD_NODE" else RUN_ENDPOINT_JUNCTION_COLOR
-        )
+        valence = len(junction.incident_run_endpoint_occurrences)
+        color = BRANCH_COLOR if valence > 2 else RUN_ENDPOINT_JUNCTION_COLOR
         half = look.unit * (JUNCTION_MARKER_FACTOR + 0.03 * max(0, min(3, valence - 1)))
-        segments = _cross(center, half) if kind == "SCAFFOLD_NODE" else _star(center, half)
-        material = "branch" if valence > 2 else kind.lower()
+        material = "branch" if valence > 2 else "run_endpoint_junction"
         items.append({
-            "id": item_id,
-            "kind": kind,
+            "id": junction.id,
             "valence": valence,
             "position": list(center),
-            "strokes": [_stroke(segment, f"junction_{material}", color, JUNCTION_WIDTH) for segment in segments],
+            "strokes": [_stroke(segment, f"junction_{material}", color, JUNCTION_WIDTH) for segment in _star(center, half)],
         })
     return items
 

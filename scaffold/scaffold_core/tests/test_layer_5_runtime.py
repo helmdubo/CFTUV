@@ -61,10 +61,11 @@ from scaffold_core.tests.fixtures.run_corner_sheets import (
     make_folded_sheet_source,
     make_notched_sheet_source,
 )
-from scaffold_core.tests.fixtures.strip_patches import make_cut_annulus_source
+from scaffold_core.tests.fixtures.strip_patches import make_annulus_with_tab_source, make_cut_annulus_source
 from scaffold_core.tests.fixtures.t_vertex_wall import make_t_vertex_wall_source
 from scaffold_core.tests.fixtures.tube_with_cap import make_tube_with_cap_source
-from scaffold_core.tests.test_scaffold_rails import _whole_rail
+from scaffold_core.tests.test_lattice_invariance import without_step
+from scaffold_core.tests.test_mesh_lines import mesh_lines
 
 DATA = Path(__file__).resolve().parent / "data"
 
@@ -210,7 +211,7 @@ def test_contradictory_equations_are_excluded_with_diagnostics() -> None:
     from scaffold_core.layer_5_runtime.axis_solve import _lstsq
 
     _, residuals, groups = _lstsq([("e", "d", 1., "e0"), ("a", "b", 1.0, "e1"), ("b", "c", 1.0, "e2")])
-    assert groups == [["a", "b", "c"], ["d", "e"]]
+    assert groups == [["e", "d"], ["a", "b", "c"]]  # in the order of the equations, never of the names
     assert max(abs(r) for r in residuals) < 1e-9
     _, residuals, groups = _lstsq(
         [("a", "b", 1.0, "e1"), ("b", "c", 1.0, "e2"), ("a", "c", 5.0, "e3")]
@@ -230,37 +231,32 @@ def test_artist_multiseam_cylinder_open_band_unwraps_to_an_exact_rectangle() -> 
     _assert_band_is_exact_rectangle(result, island_count=3, residual_limit=1e-6)
 
 
-def test_artist_multiseam_band_rims_open_into_ordered_island_rails() -> None:
-    # Each rim closes into a loop rail across the six strips; Layer 3 keeps it
-    # a closed, unordered loop. The band island leaves one seam cut, and the
-    # Layer 3 cut view opens each rim there into one ordered rail (plan Slice O).
-    context = run_pass_1_relations(run_pass_0(_load_capture("artist_cyl_multiseam.json")))
-    rims = {
-        frozenset(family.member_directional_evidence_ids)
-        for family in context.relation_snapshot.connected_direction_families
-        if "closed_loop" in _whole_rail(context.relation_snapshot, family).diagnostics
-    }
-    result = run_skeleton_solve(context)
-    island_rails = [
-        segment
-        for skeleton in result.skeletons
-        for segment in skeleton.rail_segments
-        if len(segment.ordered_member_directional_evidence_ids) > 1
-    ]
+def _island_lines(skeleton) -> set[frozenset]:
+    lines: dict[str, set] = {}
+    for run, line in skeleton.line_by_run.items():
+        lines.setdefault(line, set()).add(run)
+    return {frozenset(runs) for runs in lines.values()}
 
-    assert len(rims) == 2
-    assert {frozenset(segment.ordered_member_directional_evidence_ids) for segment in island_rails
-            if len(segment.ordered_station_member_ids) > 1} == rims
-    # Each sewn vertical hinge now also contributes a two-use station.
+
+def test_artist_multiseam_band_rims_open_where_the_island_cuts_them() -> None:
+    # Each rim is a closed line of the mesh across the six strips. The band island leaves one seam cut, so
+    # there each rim opens into one island line; a closed one would stay unsigned.
+    context = run_pass_1_relations(run_pass_0(_load_capture("artist_cyl_multiseam.json")))
+    rims = {frozenset(ids) for ids, closed in mesh_lines(context.relation_snapshot) if closed}
+    result = run_skeleton_solve(context)
     evidence = {e.id: e for e in context.relation_snapshot.patch_chain_directional_evidence}
-    hinges = [segment for segment in island_rails if len(segment.ordered_station_member_ids) == 1]
+    lines = {runs for skeleton in result.skeletons for runs in _island_lines(skeleton) if len(runs) > 1}
+
+    assert len(rims) == 2 and rims <= lines
+    signs = {run: sign for skeleton in result.skeletons for run, sign in skeleton.orientation_by_run.items()}
+    assert all(len({signs[run] for run in rim}) == 1 for rim in rims)
+    # The two sides of each sewn seam are one line too, and run against each other.
+    hinges = lines - rims
     assert len(hinges) == 5
-    for segment in hinges:
-        first, second = (evidence[member] for member in segment.ordered_member_directional_evidence_ids)
-        assert first.parent_chain_id == second.parent_chain_id in result.stitched_chain_ids
-        assert first.orientation_sign == -second.orientation_sign
-    assert all(segment.is_ordered for segment in island_rails)
-    assert result.rail_frame_conflicts == ()
+    for first, second in hinges:
+        assert evidence[first].parent_chain_id == evidence[second].parent_chain_id in result.stitched_chain_ids
+        assert signs[first] == -signs[second]
+    assert result.line_frame_conflicts == ()
 
 
 def test_capped_odd_strip_prism_band_unwraps_to_an_exact_rectangle() -> None:
@@ -308,7 +304,7 @@ def test_artist_walls_captures_keep_g5a_invariants() -> None:
         # runs; the frame's own degradations must stay silent here.
         assert all(skeleton.frame == "UNFOLDED" for skeleton in result.skeletons), name
         assert not any(
-            diagnostic.startswith(("island line not straight", "patch outside the rigid island frame"))
+            diagnostic.startswith("patch outside the rigid island frame")
             for diagnostic in result.diagnostics
         ), name
         assert sum(1 for vertex in result.vertices if vertex.pinned) >= min_pinned, name
@@ -316,27 +312,16 @@ def test_artist_walls_captures_keep_g5a_invariants() -> None:
         # by more than drift is a jog, so no equation contradicts (walls_004
         # dropped 16 before; its f14 and f15 cross runs are the jogs).
         assert not any("contradictory" in diagnostic for diagnostic in result.diagnostics), name
-        # Plan Slice O: Layer 3 orders every island rail of these walls, and
-        # each runs one way along its axis in the unfolded frame.
-        assert result.rail_frame_conflicts == (), name
-        assert all(
-            segment.is_ordered
-            for skeleton in result.skeletons
-            for segment in skeleton.rail_segments
-            if len(segment.ordered_member_directional_evidence_ids) > 1
-        ), name
+        # Every island line runs one way along its axis in the unfolded frame.
+        assert result.line_frame_conflicts == (), name
 
 
-def test_fully_seamed_box_unfolds_as_one_consistent_island(monkeypatch) -> None:
+def test_fully_seamed_box_unfolds_as_one_consistent_island() -> None:
     # Every edge is a seam, so the whole box is one island: a spanning tree of
     # stitched hinges. Layer 3 families cross the seams the tree leaves cut,
     # and at a box corner three families are mutually perpendicular in 3D, so
     # the frame-free bipartition left the box with no pins at all. Island
     # lines in the rigid unfolded frame give every run an axis (plan Slice N).
-    from scaffold_core.layer_5_runtime import frame_free
-
-    # The stitched sides are joined only without a rigid frame (plan Slice AK).
-    monkeypatch.setattr(frame_free, "join_stitched_lines", lambda *args: pytest.fail("joined in a rigid frame"))
     context = run_pass_1_relations(run_pass_0(make_capped_square_prism_all_seams_source()))
     result = run_skeleton_solve(context)
 
@@ -354,24 +339,16 @@ def test_fully_seamed_box_unfolds_as_one_consistent_island(monkeypatch) -> None:
     assert all(area > 0.0 for area in areas)
 
 
-def test_island_lines_split_families_at_seams_the_island_cuts() -> None:
-    context = run_pass_1_relations(run_pass_0(make_capped_square_prism_all_seams_source()))
+def test_an_island_line_ends_at_a_seam_the_island_cuts() -> None:
+    # Both rims of a tube of two patches are closed lines of the mesh. The island stitches one seam and cuts the
+    # other: there its lines end, so their runs are signed and give length equations.
+    context = run_pass_1_relations(run_pass_0(make_cylinder_tube_without_caps_with_two_seams_source()))
     result = run_skeleton_solve(context)
     stitched = set(result.assembly.islands[0].stitched_chain_ids)
-    line_by_run = result.skeletons[0].line_by_run
-
-    split_families = tuple(
-        family
-        for family in context.relation_snapshot.connected_direction_families
-        if len({line_by_run[member] for member in family.member_directional_evidence_ids}) > 1
-    )
-    assert split_families
-    for family in split_families:
-        assert any(
-            record.first_patch_id != record.second_patch_id
-            and str(record.shared_chain_id) not in stitched
-            for record in family.crossing_records
-        )
+    skeleton, = result.skeletons
+    following = context.relation_snapshot.line_lattice.following
+    assert len(stitched) == 1 and {hinge for _, hinge in following.values() if hinge} > stitched
+    assert set(following) <= set(skeleton.orientation_by_run) and not any("closed island line" in d for d in skeleton.diagnostics)
 
 
 def test_t_vertex_wall_island_has_consistent_lines_and_axes() -> None:
@@ -471,7 +448,7 @@ def test_frame_free_drift_is_per_metre_of_the_island_not_of_the_solved_axis() ->
 
     for second_width, contradictory in ((0.301, False), (0.35, True)):  # 1 mm of noise; a 5 cm taper
         runs, roles, signs, node_by_run_end = _band(10.0, 0.3, second_width)
-        fits = _fit_axes(runs, roles, signs, node_by_run_end, None, {})
+        fits = _fit_axes(runs, roles, signs, node_by_run_end, {}, frozenset(), {"AXIS_A": (), "AXIS_B": ()})
         drift = max(fit.drift for fit in fits)
         assert drift == pytest.approx(0.01)  # 1 mm per metre of the band's 10 m, on both axes
         diagnostics: list[str] = []
@@ -501,331 +478,6 @@ def test_equation_signs_are_the_run_signs_never_turned_by_3d_directions() -> Non
     against = solve_axis(fit_axis("AXIS_A", runs, roles, {**signs, "a1": -1.0}, node_by_run_end), flipped, drift=0.01)
     assert flipped == ["AXIS_A: 2 contradictory equations -> UNCONSTRAINED components"]
     assert set(against.contradiction_by_run) == {"a0", "a1"}
-
-
-def _marked(*lines):
-    from scaffold_core.layer_5_runtime.frame_free import MarkedLine
-
-    return tuple(MarkedLine("chain", line_id, (run_id,), length) for line_id, run_id, length in lines)
-
-
-def _yielding(runs, roles, signs, node_by_run_end, marked, axis="AXIS_A", drift=0.01):
-    from scaffold_core.layer_5_runtime.axis_solve import fit_axis
-    from scaffold_core.layer_5_runtime.skeleton import _solve_axis_yielding
-
-    diagnostics: list[str] = []
-    fit = fit_axis(axis, runs, roles, signs, node_by_run_end)
-    solve, yielded = _solve_axis_yielding(fit, marked, diagnostics, roles, signs, drift)
-    return solve, yielded, diagnostics
-
-
-def test_the_shorter_of_two_contradicting_marked_lines_yields_whatever_their_ids() -> None:
-    # plan Slice AM: two rails the mark made one line, measured 10.0 and 10.5 between the same two columns.
-    # The shorter (by its 3D rail length) yields: the longer leads, and no contradiction is left behind.
-    runs, roles, signs, node_by_run_end = _ladder(10.5)
-    for first, second in ((("L0", "a0", 10.0), ("L1", "a1", 10.5)), (("L1", "a0", 10.0), ("L0", "a1", 10.5))):
-        solve, yielded, diagnostics = _yielding(runs, roles, signs, node_by_run_end, _marked(first, second))
-        assert set(yielded) == {("chain", first[0])}  # the 10.0 m line, whatever its id
-        assert solve.coordinate_by_node["n1"] - solve.coordinate_by_node["n0"] == pytest.approx(10.5)
-        assert diagnostics == [] and solve.contradiction_by_run == {}  # the first attempt's diagnostic is gone
-    # The 3D rail length decides, not the length the run gives: with the lengths named the other way round
-    # the 10.5 m run yields to the 10.0 m one.
-    solve, yielded, _diagnostics = _yielding(runs, roles, signs, node_by_run_end, _marked(("L0", "a0", 10.5), ("L1", "a1", 10.0)))
-    assert set(yielded) == {("chain", "L1")}
-    assert solve.coordinate_by_node["n1"] - solve.coordinate_by_node["n0"] == pytest.approx(10.0)
-
-
-def test_marked_lines_of_equal_length_that_contradict_yield_together() -> None:
-    # plan Slice AM: no id decides who yields. The smallest case: two rails the mark made, of one 3D rail
-    # length (relative 1e-9), whose runs give 10.0 and 10.5. Both yield; the axis then has no length equation
-    # between the two columns, so neither column is laid. (No mesh of the data builds this: two marked lines
-    # of one length that contradict need a quilt whose other lines measure them apart.)
-    runs, roles, signs, node_by_run_end = _ladder(10.5)
-    solve, yielded, diagnostics = _yielding(
-        runs, roles, signs, node_by_run_end, _marked(("L0", "a0", 10.0), ("L1", "a1", 10.0 * (1.0 + 1e-10)))
-    )
-    assert set(yielded) == {("chain", "L0"), ("chain", "L1")}
-    assert solve.equation_count == 0 and solve.coordinate_by_node == {} and diagnostics == []
-    # Paired negative: a length apart by more than the tie, one yields.
-    _solve, apart, _diagnostics = _yielding(
-        runs, roles, signs, node_by_run_end, _marked(("L0", "a0", 10.0), ("L1", "a1", 10.0 * (1.0 + 1e-8)))
-    )
-    assert set(apart) == {("chain", "L0")}
-
-
-def test_the_drift_does_not_shrink_when_marked_lines_yield() -> None:
-    # plan Slice AM: the drift is taken once with every run measured. Two marked lines of one length span the
-    # island (10.0 and 10.5 m between columns c0 and c1) and both yield; what is left is a 0.3 m step measured
-    # 0.300 and 0.305 between c1 and c2. Against the island's drift (10.6 mm) the 5 mm is noise; against the
-    # drift of the runs left (2 mm, the 2 m rungs) it would be a contradiction.
-    def run(run_id, run_length):
-        return SimpleNamespace(id=run_id, length=run_length, direction=(1.0, 0.0, 0.0))
-
-    runs = (run("a0", 10.0), run("a1", 10.5), run("a2", 0.3), run("a3", 0.305), run("b0", 2.0), run("b1", 2.0), run("b2", 2.0))
-    ends = {"a0": ("n0", "n1"), "a1": ("n2", "n3"), "a2": ("n1", "n4"), "a3": ("n3", "n5"),
-            "b0": ("n0", "n2"), "b1": ("n1", "n3"), "b2": ("n4", "n5")}
-    node_by_run_end = {(run_id, role): node for run_id, pair in ends.items() for role, node in zip(("START", "END"), pair)}
-    roles = {run_id: ("AXIS_A" if run_id.startswith("a") else "AXIS_B") for run_id in ends}
-    signs = {run_id: 1.0 for run_id in ends}
-    from scaffold_core.layer_5_runtime.skeleton import _fit_axes, _solve_axis_yielding
-
-    fits = _fit_axes(runs, roles, signs, node_by_run_end, None, {})
-    drift = max(fit.drift for fit in fits)
-    assert drift == pytest.approx(0.0106, abs=1e-4)
-    diagnostics: list[str] = []
-    marked = _marked(("L0", "a0", 10.0), ("L1", "a1", 10.0))
-    solve, yielded = _solve_axis_yielding(fits[0], marked, diagnostics, roles, signs, drift)
-    assert set(yielded) == {("chain", "L0"), ("chain", "L1")}
-    assert diagnostics == [] and solve.equation_count == 2
-    assert solve.coordinate_by_node["n4"] - solve.coordinate_by_node["n1"] == pytest.approx(0.3025)
-    # Paired negative: with the drift of the runs left, the same step is a contradiction; letting the marked
-    # lines go no longer removes every contradiction (nor any other one), so they keep their lengths and all
-    # four equations are reported.
-    left = {run_id: sign for run_id, sign in signs.items() if run_id not in ("a0", "a1")}
-    shrunk = max(fit.drift for fit in _fit_axes(runs, roles, left, node_by_run_end, None, {}))
-    assert shrunk == pytest.approx(0.002)
-    narrow: list[str] = []
-    _solve_axis_yielding(fits[0], marked, narrow, roles, signs, shrunk)
-    assert narrow == ["AXIS_A: 4 contradictory equations -> UNCONSTRAINED components"]
-
-
-def test_a_marked_line_that_contradicts_a_line_layer_3_holds_yields_and_a_hard_contradiction_stays() -> None:
-    # plan Slice AM: a marked line (a0, 10.0) against a run no mark touches (a1, 10.5): the marked line yields,
-    # even though it is not the shorter run here, and the other leads.
-    runs, roles, signs, node_by_run_end = _ladder(10.5)
-    solve, yielded, diagnostics = _yielding(runs, roles, signs, node_by_run_end, _marked(("L0", "a0", 20.0)))
-    assert set(yielded) == {("chain", "L0")} and diagnostics == []
-    assert solve.coordinate_by_node["n1"] - solve.coordinate_by_node["n0"] == pytest.approx(10.5)
-    # A contradiction that holds no run of a marked line is the solve's own, exactly as without marked lines:
-    # here the only marked line is a rung on the other axis.
-    from scaffold_core.layer_5_runtime.axis_solve import fit_axis, solve_axis
-
-    plain: list[str] = []
-    expected = solve_axis(fit_axis("AXIS_A", runs, roles, signs, node_by_run_end), plain, drift=0.01)
-    solve, yielded, diagnostics = _yielding(runs, roles, signs, node_by_run_end, _marked(("L0", "b0", 2.0)))
-    assert not yielded and diagnostics == plain == ["AXIS_A: 2 contradictory equations -> UNCONSTRAINED components"]
-    assert solve == expected
-    # Paired positive: without a contradiction a marked line keeps its length (no yield, one solve).
-    agree = _ladder(10.0)
-    solve, yielded, diagnostics = _yielding(*agree, _marked(("L0", "a0", 10.0)))
-    assert not yielded and diagnostics == [] and solve.equation_count == 2
-
-
-def _columns(lengths, rungs):
-    """AXIS_A runs between columns (name -> (start column, end column, length)); AXIS_B rungs tie each column's nodes."""
-
-    runs, ends = [], {}
-    nodes_of: dict[str, list[str]] = {}
-    for run_id, (first, second, run_length) in lengths.items():
-        start, end = f"{first}_{run_id}", f"{second}_{run_id}"
-        nodes_of.setdefault(first, []).append(start)
-        nodes_of.setdefault(second, []).append(end)
-        runs.append(SimpleNamespace(id=run_id, length=run_length, direction=(1.0, 0.0, 0.0)))
-        ends[run_id] = (start, end)
-    for column, nodes in sorted(nodes_of.items()):
-        for index, (a, b) in enumerate(zip(nodes, nodes[1:])):
-            run_id = f"r_{column}_{index}"
-            runs.append(SimpleNamespace(id=run_id, length=rungs, direction=(0.0, 1.0, 0.0)))
-            ends[run_id] = (a, b)
-    node_by_run_end = {(run_id, role): node for run_id, pair in ends.items() for role, node in zip(("START", "END"), pair)}
-    roles = {run_id: ("AXIS_B" if run_id.startswith("r_") else "AXIS_A") for run_id in ends}
-    return tuple(runs), roles, {run_id: 1.0 for run_id in ends}, node_by_run_end
-
-
-def test_a_marked_line_whose_disagreement_shows_only_on_a_hard_run_still_yields() -> None:
-    # plan Slice AM, rule B: a marked line of five 1.02 m runs (5.10 m between columns c0 and c5), measured on
-    # both sides of its stitched Chain, against one hard 5 m run. The least squares puts 29 mm of the 0.1 m on the
-    # one hard equation and 14 mm on each soft one: only the hard run is over the 20 mm drift. Judged by its
-    # effect the marked line yields: without it no contradiction is left (the bump strip of Slice AL, 0.20 high).
-    lengths = {f"s{i}{side}": (f"c{i}", f"c{i + 1}", 1.02) for i in range(5) for side in "ab"}
-    lengths["h"] = ("c0", "c5", 5.0)
-    runs, roles, signs, node_by_run_end = _columns(lengths, 0.3)
-    from scaffold_core.layer_5_runtime.axis_solve import fit_axis, solve_axis
-    from scaffold_core.layer_5_runtime.frame_free import MarkedLine
-
-    marked = (MarkedLine("chain", "L", tuple(sorted(run_id for run_id in lengths if run_id != "h")), 5.1),)
-    measured: list[str] = []
-    first = solve_axis(fit_axis("AXIS_A", runs, roles, signs, node_by_run_end), measured, drift=0.02)
-    assert set(first.contradiction_by_run) == {"h"}  # the disagreement shows on the hard run alone
-    solve, yielded, diagnostics = _yielding(runs, roles, signs, node_by_run_end, marked, drift=0.02)
-    assert set(yielded) == {("chain", "L")} and diagnostics == []
-    assert solve.coordinate_by_node["c5_h"] - solve.coordinate_by_node["c0_h"] == pytest.approx(5.0)
-
-
-def test_a_marked_line_a_hard_contradiction_smears_onto_keeps_its_length() -> None:
-    # plan Slice AM, rule B: two hard runs between c0 and c1 disagree (10.0 against 10.05, a taper); a marked line
-    # of one run agrees with the first (10.0). The least squares smears the taper onto the marked run too: all
-    # three equations are over the drift. Letting the marked line go leaves the same two hard runs contradictory,
-    # so it keeps its length and the contradiction is the solve's own, as without the marked line's yield.
-    runs, roles, signs, node_by_run_end = _columns(
-        {"h0": ("c0", "c1", 10.0), "h1": ("c0", "c1", 10.05), "s": ("c0", "c1", 10.0)}, 2.0
-    )
-    from scaffold_core.layer_5_runtime.axis_solve import fit_axis, solve_axis
-
-    plain: list[str] = []
-    expected = solve_axis(fit_axis("AXIS_A", runs, roles, signs, node_by_run_end), plain, drift=0.015)
-    assert set(expected.contradiction_by_run) == {"h0", "h1", "s"}  # the smear reaches the marked run
-    solve, yielded, diagnostics = _yielding(runs, roles, signs, node_by_run_end, _marked(("L", "s", 10.0)), drift=0.015)
-    assert not yielded and solve == expected
-    assert diagnostics == plain == ["AXIS_A: 3 contradictory equations -> UNCONSTRAINED components"]
-
-
-def test_a_marked_line_off_the_disagreeing_loop_keeps_its_length_and_the_one_on_it_yields() -> None:
-    # plan Slice AM, rule B: two marked lines on one axis. The shorter (2.0 m, between c1 and c2) agrees with the
-    # hard run beside it; the longer (10.5 m, between c0 and c1) disagrees with a hard 10.0 m run. The shorter is
-    # tried first and keeps its length (letting it go changes nothing); the longer is tried next and yields.
-    runs, roles, signs, node_by_run_end = _columns(
-        {"h0": ("c0", "c1", 10.0), "long": ("c0", "c1", 10.5), "h1": ("c1", "c2", 2.0), "short": ("c1", "c2", 2.0)}, 1.0
-    )
-    marked = _marked(("SHORT", "short", 2.0), ("LONG", "long", 10.5))
-    solve, yielded, diagnostics = _yielding(runs, roles, signs, node_by_run_end, marked)
-    assert set(yielded) == {("chain", "LONG")} and diagnostics == []
-    assert solve.coordinate_by_node["c1_h0"] - solve.coordinate_by_node["c0_h0"] == pytest.approx(10.0)
-    assert solve.coordinate_by_node["c2_short"] - solve.coordinate_by_node["c1_short"] == pytest.approx(2.0)
-
-
-def test_after_a_yield_the_shorter_lines_are_tried_again() -> None:
-    # plan Slice AM, rule B: the shorter marked line A (2.1 against a hard 2.0 between c1 and c2) is tried first,
-    # but while the longer B (10.5 between c0 and c1) is measured, the loop of B against the hard 12.0 m run
-    # c0-c2 keeps every other equation contradictory, so A keeps its length. B is tried next and yields; the trial
-    # then starts again from the shortest line: A is tried again and now yields too. No contradiction is left.
-    runs, roles, signs, node_by_run_end = _columns(
-        {"B": ("c0", "c1", 10.5), "h12": ("c1", "c2", 2.0), "A": ("c1", "c2", 2.1), "H02": ("c0", "c2", 12.0)}, 1.0
-    )
-    solve, yielded, diagnostics = _yielding(runs, roles, signs, node_by_run_end, _marked(("A", "A", 2.1), ("B", "B", 10.5)))
-    assert set(yielded) == {("chain", "A"), ("chain", "B")} and diagnostics == []
-    assert solve.coordinate_by_node["c2_h12"] - solve.coordinate_by_node["c1_h12"] == pytest.approx(2.0)
-    assert solve.coordinate_by_node["c2_H02"] - solve.coordinate_by_node["c0_H02"] == pytest.approx(12.0)
-    # Each yielded alone, B first with the fewer-equations effect, A then with none left. A note is the effect at
-    # its own step and is never refreshed: B's note keeps the 2 equations left at its step (review round two,
-    # R2-2), although the final solve has none, and its text says so.
-    from scaffold_core.layer_5_runtime import frame_free
-
-    assert yielded == {("chain", "B"): frame_free.MarkedYield(1, 2, 0), ("chain", "A"): frame_free.MarkedYield(1, 0, 0)}
-    assert solve.contradiction_by_run == {}
-    run_b = next(e for e in runs if e.id == "B")
-    run_b = SimpleNamespace(id="B", length=run_b.length, orientation_sign=1, start_source_vertex_id="s0", end_source_vertex_id="s1")
-    rail = frame_free.MarkedRail("strip", "chain", "B", ("B",), 2, "strip (s0..s1)")
-    texts: list[str] = []
-    frame_free.station_marked_rails(
-        (rail,), yielded, (run_b,), {"B": "AXIS_A"}, {"B": 1.0}, {("B", "START"): "n0", ("B", "END"): "n1"},
-        {"AXIS_A": {}, "AXIS_B": {}}, texts,
-    )
-    assert texts == [
-        f"{frame_free.MARKED_RAIL_PREFIX} from 2 lines, 10.5000 m in 3D, yields its length: without its length equations"
-        " the other runs of its axis have 1 fewer contradictory equations (2 left at that step), no stations: fewer"
-        " than two of its nodes are laid: strip (s0..s1)"
-    ]
-
-
-def test_a_yield_that_leaves_a_hard_contradiction_states_how_many_fewer_and_how_many_left() -> None:
-    # plan Slice AM, review F5: a marked line (10.3 m) against a hard 10.0 m line between c0 and c1, and apart
-    # from them a hard taper (3.0 against 3.05 between c2 and c3, tied to c1 by a hard run). Letting the marked
-    # line go frees the hard 10.0 m line (one fewer contradictory equation among the other runs); the taper's two
-    # equations are left, the solve's own.
-    lengths = {"H": ("c0", "c1", 10.0), "A": ("c0", "c1", 10.3), "g0": ("c2", "c3", 3.0), "g1": ("c2", "c3", 3.05),
-               "k": ("c1", "c2", 1.0)}
-    runs, roles, signs, node_by_run_end = _columns(lengths, 1.0)
-    from scaffold_core.layer_5_runtime.frame_free import MarkedYield
-
-    solve, yielded, diagnostics = _yielding(runs, roles, signs, node_by_run_end, _marked(("A", "A", 10.3)), drift=0.014)
-    assert yielded == {("chain", "A"): MarkedYield(1, 2, 0)}
-    assert set(solve.contradiction_by_run) == {"g0", "g1"}
-    assert diagnostics == ["AXIS_A: 2 contradictory equations -> UNCONSTRAINED components"]
-
-
-def test_two_marked_lines_against_one_hard_line_yield_together_when_neither_alone_helps() -> None:
-    # plan Slice AM, review F1: a hard 10.0 m line and two marked lines of 10.3 and 10.6 m between the same two
-    # columns. Letting either go alone leaves the other contradicting the hard line; the shortest two together
-    # remove the contradiction. Both yield, and the hard line lays the columns 10 m apart.
-    lengths = {"H": ("c0", "c1", 10.0), "A": ("c0", "c1", 10.3), "B": ("c0", "c1", 10.6)}
-    runs, roles, signs, node_by_run_end = _columns(lengths, 1.0)
-    from scaffold_core.layer_5_runtime.frame_free import MarkedYield
-
-    solve, yielded, diagnostics = _yielding(runs, roles, signs, node_by_run_end, _marked(("B", "B", 10.6), ("A", "A", 10.3)))
-    assert set(yielded) == {("chain", "A"), ("chain", "B")} and diagnostics == []
-    assert yielded[("chain", "A")] == yielded[("chain", "B")] == MarkedYield(1, 0, 1)  # the hard line freed, together
-    assert solve.coordinate_by_node["c1_H"] - solve.coordinate_by_node["c0_H"] == pytest.approx(10.0)
-    # Paired negative: one marked line alone against the hard line yields alone.
-    _solve, alone, _diagnostics = _yielding(*_columns({"H": lengths["H"], "A": lengths["A"]}, 1.0), _marked(("A", "A", 10.3)))
-    assert alone == {("chain", "A"): MarkedYield(1, 0, 0)}
-
-
-def test_of_three_marked_lines_that_contradict_the_two_shorter_yield_and_the_longest_leads() -> None:
-    # plan Slice AM, review F1: three marked lines of 10.0, 10.3 and 10.6 m between the same two columns, no hard
-    # line. No line alone removes the contradiction; the shortest two together do, so the longest keeps its
-    # length and leads: each group is tried alone before any two together, and a set of several groups is always
-    # the shortest k.
-    lengths = {"A": ("c0", "c1", 10.0), "B": ("c0", "c1", 10.3), "C": ("c0", "c1", 10.6), "k": ("c1", "c2", 1.0)}
-    runs, roles, signs, node_by_run_end = _columns(lengths, 1.0)
-    marked = _marked(("C", "C", 10.6), ("A", "A", 10.0), ("B", "B", 10.3))
-    solve, yielded, diagnostics = _yielding(runs, roles, signs, node_by_run_end, marked)
-    assert set(yielded) == {("chain", "A"), ("chain", "B")} and diagnostics == []
-    assert yielded[("chain", "A")].others == 1 and yielded[("chain", "A")].left == 0
-    assert solve.coordinate_by_node["c1_C"] - solve.coordinate_by_node["c0_C"] == pytest.approx(10.6)
-    assert {"c0_A", "c1_A", "c2_k"} <= set(solve.coordinate_by_node)  # every column laid
-
-
-def test_stated_limit_a_marked_line_through_a_node_beside_a_hard_taper_keeps_its_length() -> None:
-    # plan Slice AM, review F2, a stated limit (pinned as it is, not as wished): two hard runs between c0 and c1
-    # disagree (10.0 against 10.03, a taper); a marked line of 11.0 m runs c0 -> x -> c1 as two runs of 5.5 m, and
-    # a hard run ties x to y. Letting the marked line go leaves the two hard runs as contradictory as before, so
-    # it keeps its length: the taper smears onto its runs, and x's and y's components become UNCONSTRAINED,
-    # where Slice AL (every soft run unmeasured) laid them.
-    lengths = {"h0": ("c0", "c1", 10.0), "h1": ("c0", "c1", 10.03), "S1": ("c0", "x", 5.5), "S2": ("x", "c1", 5.5),
-               "k": ("x", "y", 1.0)}
-    runs, roles, signs, node_by_run_end = _columns(lengths, 1.0)
-    from scaffold_core.layer_5_runtime.axis_solve import fit_axis, solve_axis
-    from scaffold_core.layer_5_runtime.frame_free import MarkedLine
-
-    marked = (MarkedLine("chain", "S", ("S1", "S2"), 11.0),)
-    solve, yielded, diagnostics = _yielding(runs, roles, signs, node_by_run_end, marked)
-    assert not yielded and diagnostics == ["AXIS_A: 4 contradictory equations -> UNCONSTRAINED components"]
-    assert not {"x_S1", "x_S2", "x_k", "y_k"} & set(solve.coordinate_by_node)
-    slice_al = solve_axis(fit_axis("AXIS_A", runs, roles, signs, node_by_run_end), [], drift=0.01,
-                          unmeasured_run_ids=frozenset({"S1", "S2"}))
-    assert {"x_k", "y_k"} <= set(slice_al.coordinate_by_node)
-
-
-def test_a_contradiction_carried_by_a_bridge_offset_lets_a_marked_line_yield() -> None:
-    # plan Slice AM, review F6: a bridge run's offset is an equation of the solve, and its contradiction names
-    # the bridge run. The marked line (both sides of its Chain, 10.0 m each, n0 -> n1 and n2 -> n3) disagrees
-    # with an OBLIQUE bridge that offsets n0 to n3 by 10.3 m on AXIS_A: the least squares puts 0.2 m on the bridge,
-    # 0.1 m on each soft run, and only the bridge is over the 0.15 m drift. Without the marked line's lengths no
-    # contradiction is left, so it yields and the bridge lays the columns.
-    from scaffold_core.layer_5_runtime.axis_solve import fit_axis, solve_axis
-    from scaffold_core.layer_5_runtime.frame_free import MarkedLine
-    from scaffold_core.layer_5_runtime.skeleton import _solve_axis_yielding
-
-    runs, roles, signs, node_by_run_end = _ladder(10.0)
-    runs = runs + (SimpleNamespace(id="o", length=10.5, direction=(1.0, 1.0, 0.0)),)
-    roles = {**roles, "o": "OBLIQUE"}
-    node_by_run_end = {**node_by_run_end, ("o", "START"): "n0", ("o", "END"): "n3"}
-    bridges = {"o": 10.3}
-    fit = fit_axis("AXIS_A", runs, roles, signs, node_by_run_end, bridge_offset_by_run=bridges)
-    measured = solve_axis(fit, [], drift=0.15)
-    assert set(measured.contradiction_by_run) == {"o"}
-    released = solve_axis(fit, [], drift=.15, unmeasured_run_ids={"o", "a0", "a1"})
-    assert released.equations == (("n0", "n1", 10.3, "o"),)
-    assert solve_axis(fit, [], drift=.15) == measured
-    diagnostics: list[str] = []
-    marked = (MarkedLine("chain", "L", ("a0", "a1"), 10.0),)
-    solve, yielded = _solve_axis_yielding(fit, marked, diagnostics, roles, signs, 0.15)
-    assert set(yielded) == {("chain", "L")} and diagnostics == []
-    assert solve.coordinate_by_node["n3"] - solve.coordinate_by_node["n0"] == pytest.approx(10.3)
-
-
-def test_tied_marked_lines_are_measured_from_the_shortest_line_of_their_group() -> None:
-    # plan Slice AM, review F6: each of three lines is within the tie (1e-9 relative) of the next, but the third
-    # is not within it of the first: the group is anchored at its first, shortest line, so the third starts a
-    # new group (ties do not chain).
-    from scaffold_core.layer_5_runtime.frame_free import MarkedLine, marked_line_groups
-
-    lines = [MarkedLine("chain", name, (name,), 10.0 * (1.0 + step * 0.6e-9)) for name, step in (("C", 2), ("A", 0), ("B", 1))]
-    assert [[line.line_id for line in group] for group in marked_line_groups(lines)] == [["A", "B"], ["C"]]
-    # Paired positive: all three within the tie of the first are one group.
-    close = [MarkedLine("chain", name, (name,), 10.0 * (1.0 + step * 0.4e-9)) for name, step in (("C", 2), ("A", 0), ("B", 1))]
-    assert [[line.line_id for line in group] for group in marked_line_groups(close)] == [["A", "B", "C"]]
 
 
 def test_framed_solve_uses_the_frame_drift_shared_with_the_jog_check() -> None:
@@ -863,6 +515,36 @@ def test_rigid_frame_gives_an_axis_only_within_the_planar_tolerance_angle() -> N
     assert signs == {"seed": 1., "drift": 1., "cross": 1.}
 
 
+@pytest.mark.parametrize("cross", [2., 10.])
+def test_one_askew_run_does_not_turn_the_axes_of_the_island(cross) -> None:
+    # building_walls f1157: the longest run of the seed line rises .33 mm per metre and all 102 runs left their axis.
+    # The level runs take the axis back with the uprights; while they are the lesser part, the seed run keeps it.
+    from scaffold_core.layer_5_runtime.skeleton import _measure_supports
+
+    direction_of = {"askew": (1., 1e-3, 0.), "level": (1., 0., 0.), "far": (-1., 0., 0.), "up": (0., 1., 0.)}
+    runs = tuple(SimpleNamespace(id=key, length=length) for key, length in
+                 (("far", 12.), ("level", 5.), ("askew", 20.), ("up", cross)))
+    roles = {"askew": "AXIS_A", "level": "AXIS_A", "far": "AXIS_A", "up": "AXIS_B"}
+    line_of = {"askew": "seed", "level": "seed", "far": "far", "up": "up"}
+    signs, (axis, across) = _measure_supports(runs, roles, line_of, direction_of, (0., 0., 1.), [], .05, seed="seed")
+    # 12 + 5 + cross against 20: the level run of the seed line gives the direction, not the longer one behind it
+    assert axis == pytest.approx((1., 0., 0.) if cross > 3. else (1., 1e-3, 0.), abs=1e-6)
+    assert across == pytest.approx((-axis[1], axis[0], 0.))
+    assert signs == {"askew": 1., "level": 1., "far": -1., "up": 1.}
+
+
+def test_the_seed_run_keeps_the_axis_while_most_of_the_island_keeps_to_it() -> None:
+    # The middle run is within tau of both others, the seed run only of the middle one: 10 + 10 m of 25 are enough.
+    from scaffold_core.layer_5_runtime.skeleton import _measure_supports
+
+    direction_of = {"seed": (1., 0., 0.), "middle": (1., .8e-4, 0.), "other": (1., 1.6e-4, 0.)}
+    runs = tuple(SimpleNamespace(id=key, length=length) for key, length in (("seed", 10.), ("middle", 10.), ("other", 5.)))
+    _, (axis, _) = _measure_supports(
+        runs, dict.fromkeys(direction_of, "AXIS_A"), {key: key for key in direction_of}, direction_of, (0., 0., 1.), [],
+        seed="seed")
+    assert axis == (1., 0., 0.)
+
+
 def test_a_run_that_leaves_its_axis_by_more_than_drift_is_a_jog_of_its_line() -> None:
     # buildings walls.004/f14: a 1.8 m cross run 1.6 degrees off its axis moves
     # its column by 5 cm, more than the island's drift (1 mm per metre); snapped,
@@ -892,16 +574,17 @@ def test_a_run_that_leaves_its_axis_by_more_than_drift_is_a_jog_of_its_line() ->
 def test_niche_reveals_that_would_overlap_the_wall_stay_cut() -> None:
     # buildings walls.006: a wall with a niche. Unfolded about the opening,
     # the reveals f1 and f2 fall into the same opening and f3 onto the wall
-    # (plan Slice U). The gate keeps f2 on the wall and cuts f1 off with f3;
-    # every seam that would join the two parts stays cut.
+    # (plan Slice U). Of the two equally long seams that of f1 comes first in
+    # the source and is sewn last: the gate keeps f3 on the wall and cuts f1
+    # off with f2; every seam that would join the two parts stays cut.
     result = _solve(_load_capture("artist_walls_006.json"))
 
     assert sorted(island.patch_ids for island in result.assembly.islands) == [
-        ("patch:seed:f0", "patch:seed:f2"),
-        ("patch:seed:f1", "patch:seed:f3"),
+        ("patch:seed:f0", "patch:seed:f3"),
+        ("patch:seed:f1", "patch:seed:f2"),
     ]
     refused = [d for d in result.assembly.decisions if d.reason == "would overlap the island"]
-    assert sorted(d.chain_id for d in refused) == ["chain:e15", "chain:e16", "chain:e4"]
+    assert sorted(d.chain_id for d in refused) == ["chain:e0", "chain:e13", "chain:e15"]
     assert all(skeleton.frame == "UNFOLDED" for skeleton in result.skeletons)
     assert result.diagnostics == ()
 
@@ -1024,7 +707,7 @@ def test_rigid_seams_enter_the_island_tree_first() -> None:
     floor_b_roles = {role for run_id, role in skeleton.axis_role_by_run.items() if ":f_floor_b:" in run_id}
     assert floor_b_roles == {"AXIS_A", "AXIS_B"}
     assert result.node_frame_mismatches == ()
-    assert result.rail_frame_conflicts == ()
+    assert result.line_frame_conflicts == ()
 
 
 def test_rigid_seam_is_a_straight_hinge_or_coplanar_join_of_planar_unwarped_patches() -> None:
@@ -1050,7 +733,7 @@ def test_rigid_seam_is_a_straight_hinge_or_coplanar_join_of_planar_unwarped_patc
     assert not is_rigid_seam(rigidity, "hinge", "curved", "a")  # not planar
 
 
-def test_tree_edge_priority_takes_rigid_seams_first_then_length_and_spatial_position() -> None:
+def test_tree_edge_priority_takes_rigid_seams_first_then_length() -> None:
     from scaffold_core.layer_5_runtime.islands import SeamRigidity, _tree_edge_priority
 
     rigidity = SeamRigidity(
@@ -1059,13 +742,6 @@ def test_tree_edge_priority_takes_rigid_seams_first_then_length_and_spatial_posi
         straight_chain_ids=frozenset({"short", "short_b", "long", "to_lid"}),
         normal_by_patch={"wall": (0.0, -1.0, 0.0), "floor": (0.0, 0.0, 1.0), "lid": (0.0, 0.0, 1.0)},
     )
-    def chain(x, size, count):
-        return SimpleNamespace(segments=tuple(
-            SimpleNamespace(start_position=(x, i * size / count, 0.), end_position=(x, (i + 1) * size / count, 0.),
-                            length=size / count) for i in range(count)))
-
-    geometry = SimpleNamespace(chain_facts={"short": chain(2., 1., 8), "short_b": chain(1., 1., 1),
-                                           "long": chain(3., 4., 1), "to_lid": chain(0., 7., 1)})
     seams = [
         SimpleNamespace(id="a0", chain_id="to_lid", first_patch_id="wall", second_patch_id="lid", shared_length=7.),
         SimpleNamespace(id="a3", chain_id="short_b", first_patch_id="floor", second_patch_id="wall", shared_length=1.),
@@ -1073,8 +749,8 @@ def test_tree_edge_priority_takes_rigid_seams_first_then_length_and_spatial_posi
         SimpleNamespace(id="a2", chain_id="long", first_patch_id="floor", second_patch_id="wall", shared_length=4.),
     ]
 
-    ordered = sorted(seams, key=lambda seam: _tree_edge_priority(seam, rigidity, geometry))
-    assert [seam.id for seam in ordered] == ["a2", "a3", "a1", "a0"]
+    ordered = sorted(seams, key=lambda seam: _tree_edge_priority(seam, rigidity))
+    assert [seam.id for seam in ordered] == ["a2", "a3", "a1", "a0"]  # a3 and a1 tie and stay as they came
 
 
 def test_curved_islands_keep_the_frame_free_derivation() -> None:
@@ -1178,7 +854,8 @@ def test_bent_hinge_between_tilted_patches_stays_cut_between_two_rigid_islands()
     assert result.node_frame_mismatches == ()
 
 
-def test_island_line_whose_members_disagree_degrades_to_oblique() -> None:
+def test_a_run_off_its_axis_leaves_alone_and_its_line_stays() -> None:
+    # bent_b turns 45 degrees away from its line: bent_a, which lies on the axis, keeps it.
     from scaffold_core.layer_5_runtime.skeleton import _measure_supports
 
     runs = (
@@ -1199,42 +876,48 @@ def test_island_line_whose_members_disagree_degrades_to_oblique() -> None:
     claimed = {"seed": "AXIS_A", "rung": "AXIS_B", "bent_a": "AXIS_A", "bent_b": "AXIS_A"}
     signs, _ = _measure_supports(runs, claimed, line_of, direction_of, (0.0, 0.0, 1.0), diagnostics)
 
-    assert set(signs) == {"seed", "rung"}
-    assert diagnostics == ["island line not straight in the unfolded frame: line:bent -> OBLIQUE"]
-    assert signs["seed"] == 1.0  # AXIS_A follows the seed run itself
-    assert signs["rung"] == -1.0  # AXIS_B = normal x AXIS_A points along -y
+    # AXIS_A follows the seed run itself, AXIS_B = normal x AXIS_A points along -y
+    assert signs == {"seed": 1., "rung": -1., "bent_a": -1.}
+    assert diagnostics == ["island line jogs in the unfolded frame: bent_b -> OBLIQUE"]
 
 
-def test_island_cut_opens_the_ring_rails_of_a_two_seam_tube() -> None:
-    # Layer 3 keeps each rim ring a closed loop rail: it has no start of its
-    # own. The island stitches one seam and cuts the other, so Layer 3 cuts
-    # the ring there and each rim becomes one ordered rail through both halves.
+def test_a_short_steep_run_takes_no_more_off_the_axis_than_a_long_one() -> None:
+    # rounded_wall.003: f17, 6.6 cm long at 8.7 degrees, leaves its axis by 9.9 mm, less than the drift of
+    # 14.2 mm, and took 13 m of straight walls off the axis. f113, 50 cm at 6.5 degrees, took only itself.
+    from math import cos, radians, sin
+
+    from scaffold_core.layer_5_runtime.skeleton import _measure_supports
+
+    def left(*bends):
+        runs = [("before", 0., 7.), *(("bend", degrees, length) for degrees, length in bends), ("after", 0., 6.)]
+        direction_of = {key: (cos(radians(a)), sin(radians(a)), 0.) for key, a, _ in runs}
+        runs = tuple(SimpleNamespace(id=key, length=length) for key, _, length in runs)
+        signs, _ = _measure_supports(runs, dict.fromkeys(direction_of, "AXIS_A"), dict.fromkeys(direction_of, "line"),
+                                     direction_of, (0., 0., 1.), [], drift=0.0142)
+        return signs
+
+    # the two parts of the line go on running one way, whatever the length of the run that left it
+    for bend in ((8.7, .066), (6.5, .496), (30., .02), (30., 5.), (80., .01), (80., 5.)):
+        assert left(bend) == {"before": 1., "after": 1.}, bend
+    assert left((5., .066)) == {"before": 1., "bend": 1., "after": 1.}
+
+
+def test_island_cut_opens_the_rings_of_a_two_seam_tube() -> None:
+    # Each rim is a closed line of the mesh. The island stitches one seam and cuts the other, so each rim
+    # becomes one open island line through both halves.
     context = run_pass_1_relations(run_pass_0(make_cylinder_tube_without_caps_with_two_seams_source()))
-    ring_rails = [
-        rail
-        for family in context.relation_snapshot.connected_direction_families
-        if "closed_loop" in (rail := _whole_rail(context.relation_snapshot, family)).diagnostics
-    ]
-    ring_members = {frozenset(rail.ordered_member_directional_evidence_ids) for rail in ring_rails}
+    rings = {frozenset(ids) for ids, closed in mesh_lines(context.relation_snapshot) if closed}
     result = run_skeleton_solve(context)
     (skeleton,) = result.skeletons
-    opened = [
-        segment
-        for segment in skeleton.rail_segments
-        if frozenset(segment.ordered_member_directional_evidence_ids) in ring_members
-    ]
 
-    assert len(ring_rails) == 2
-    assert not any(rail.is_ordered for rail in ring_rails)
-    assert len(opened) == 2
-    assert all(segment.is_ordered for segment in opened)
-    assert result.rail_frame_conflicts == ()
+    assert len(rings) == 2 and rings <= _island_lines(skeleton)
+    assert all(run in skeleton.orientation_by_run for ring in rings for run in ring)
+    assert result.line_frame_conflicts == ()
 
 
-def test_reflex_corner_island_rails_agree_with_the_unfolded_frame() -> None:
+def test_reflex_corner_island_lines_agree_with_the_unfolded_frame() -> None:
     # Wall A unfolds into the notch of wall B, so A's bottom lies on B's notch
-    # bottom pointing back (a fold-back). Layer 3 keeps them on separate lines
-    # (plan Slice O1); were they one rail, it would run against the frame.
+    # bottom pointing back (a fold-back). They are two lines; were they one, it would run against the frame.
     source = make_reflex_corner_walls_source()
     context = run_pass_1_relations(run_pass_0(source))
     run_on = {
@@ -1246,159 +929,86 @@ def test_reflex_corner_island_rails_agree_with_the_unfolded_frame() -> None:
     (skeleton,) = result.skeletons
 
     assert skeleton.frame == "UNFOLDED"
-    assert result.rail_frame_conflicts == ()
+    assert result.line_frame_conflicts == ()
     assert skeleton.line_by_run[run_on["e_a_bottom"]] != skeleton.line_by_run[run_on["e_b_notch_bottom"]]
     assert skeleton.line_by_run[run_on["e_a_top"]] == skeleton.line_by_run[run_on["e_b_top"]]
 
 
-def test_island_rail_conflicts_name_rails_against_the_frame_and_split_lines() -> None:
-    from scaffold_core.layer_3_relations.model import ScaffoldRailSegment
-    from scaffold_core.layer_5_runtime.skeleton import _island_rail_conflicts
+def test_line_conflicts_name_lines_against_the_frame() -> None:
+    from scaffold_core.layer_5_runtime.skeleton import _line_conflicts
 
-    def segment(*members, signs=None):
-        return ScaffoldRailSegment(
-            direction_family_id="family",
-            ordered_member_directional_evidence_ids=members,
-            ordered_station_member_ids=tuple((member,) for member in members),
-            ordered_trace_node_ids=(),
-            orientation_sign_by_member=signs or {member: 1 for member in members},
-            is_ordered=True,
-            diagnostics=(),
-        )
-
-    line_of = {"a": "line", "b": "line"}
-    roles = {"a": "AXIS_A", "b": "AXIS_A"}
-    along = {"a": 1.0, "b": 1.0}
-    against = {"a": 1.0, "b": -1.0}
-
-    assert _island_rail_conflicts((segment("a", "b"),), line_of, roles, along, True) == ()
-    assert _island_rail_conflicts((segment("a", "b"),), line_of, roles, against, True) == (
-        "island rail runs against the unfolded frame: line",
+    roles = {"a": "AXIS_A", "b": "AXIS_A", "c": "OBLIQUE"}
+    line = (("a", "c", "b"), False)
+    assert _line_conflicts((line,), roles, {"a": 1., "b": 1.}) == ()
+    assert _line_conflicts((line,), roles, {"a": -1., "b": -1.}) == ()
+    assert _line_conflicts((line,), roles, {"a": 1., "b": -1.}) == (
+        "island line runs against the unfolded frame: line:a",
     )
-    assert _island_rail_conflicts((segment("a", "b"),), line_of, roles, against, False) == ()
-    # A rail sign that flips with the frame sign still runs one way along the axis.
-    flipped = segment("a", "b", signs={"a": 1, "b": -1})
-    assert _island_rail_conflicts((flipped,), line_of, roles, against, True) == ()
-    assert _island_rail_conflicts((segment("a"), segment("b")), line_of, roles, along, True) == (
-        "island rail and island line disagree: line",
+    # A closed line goes round: it has no one way to run.
+    assert _line_conflicts(((line[0], True),), roles, {"a": 1., "b": -1.}) == ()
+
+
+def test_framed_island_reports_an_island_line_against_its_frame() -> None:
+    # No line of the lattice folds back, so one is made here: the end of a wall side is said to go on into the
+    # opposite side of its patch, which runs the other way.
+    context = run_pass_1_relations(run_pass_0(make_l_corridor_tunnel_seamed_folds_source()))
+    relations = context.relation_snapshot
+    lattice = relations.line_lattice
+    evidence = relations.patch_chain_directional_evidence
+    reached = {run for run, _ in lattice.following.values()}
+    first, second = next(
+        (a.id, b.id) for a in evidence for b in evidence
+        if a.patch_id == b.patch_id and sum(x * y for x, y in zip(a.direction, b.direction)) < -.999
+        and a.id not in lattice.following and b.id not in reached
     )
+    folded = replace(lattice, following={**lattice.following, first: (second, None)})
+    result = run_skeleton_solve(replace(context, relation_snapshot=replace(relations, line_lattice=folded)))
 
-
-def test_framed_island_reports_an_island_rail_against_its_frame(monkeypatch) -> None:
-    # Wiring of invariant 6: after Slice O1 no real rail runs against the
-    # frame, so one sign of every ordered island rail is flipped on its way
-    # out of the Layer 3 cut view; a framed island must report it.
-    import scaffold_core.layer_5_runtime.skeleton as skeleton_module
-
-    real_cut = skeleton_module.cut_scaffold_rail
-
-    def cut_with_one_sign_flipped(*args):
-        segments = []
-        for segment in real_cut(*args):
-            if segment.is_ordered and len(segment.ordered_member_directional_evidence_ids) > 1:
-                first = segment.ordered_member_directional_evidence_ids[0]
-                signs = dict(segment.orientation_sign_by_member)
-                signs[first] = -signs[first]
-                segment = replace(segment, orientation_sign_by_member=signs)
-            segments.append(segment)
-        return tuple(segments)
-
-    monkeypatch.setattr(skeleton_module, "cut_scaffold_rail", cut_with_one_sign_flipped)
-    result = _solve(make_l_corridor_tunnel_seamed_folds_source())
-
+    assert run_skeleton_solve(context).line_frame_conflicts == ()
     assert all(skeleton.frame == "UNFOLDED" for skeleton in result.skeletons)
-    assert any(
-        "island rail runs against the unfolded frame" in conflict for conflict in result.rail_frame_conflicts
-    )
+    assert any("island line runs against the unfolded frame" in conflict for conflict in result.line_frame_conflicts)
 
 
-def test_frame_free_island_takes_lines_and_in_line_signs_from_its_rails(monkeypatch) -> None:
-    # Plan Slice Q: Layer 5 never orders a line itself. One sign of every
-    # ordered multi-run island rail is flipped on its way out of the Layer 3
-    # cut view; the frame-free island must follow the rail, while a
-    # head-to-tail walk of its own would ignore the flip.
-    import scaffold_core.layer_5_runtime.skeleton as skeleton_module
-
-    real_cut = skeleton_module.cut_scaffold_rail
-
-    def cut_with_one_sign_flipped(*args):
-        segments = []
-        for segment in real_cut(*args):
-            if segment.is_ordered and len(segment.ordered_station_member_ids) > 1:
-                first = segment.ordered_member_directional_evidence_ids[0]
-                signs = dict(segment.orientation_sign_by_member)
-                signs[first] = -signs[first]
-                segment = replace(segment, orientation_sign_by_member=signs)
-            segments.append(segment)
-        return tuple(segments)
-
-    monkeypatch.setattr(skeleton_module, "cut_scaffold_rail", cut_with_one_sign_flipped)
-    result = _solve(make_cylinder_tube_without_caps_with_two_seams_source())
-    skeleton = result.skeletons[0]
+def test_frame_free_island_takes_its_lines_from_the_lattice_and_turns_only_whole_lines() -> None:
+    context = run_pass_1_relations(run_pass_0(make_cylinder_tube_without_caps_with_two_seams_source()))
+    skeleton, = run_skeleton_solve(context).skeletons
 
     assert skeleton.frame == "FRAME_FREE"
-    multi_run = [s for s in skeleton.rail_segments if len(s.ordered_member_directional_evidence_ids) > 1]
-    assert multi_run and all(segment.is_ordered for segment in multi_run)
-    for segment in skeleton.rail_segments:
-        members = segment.ordered_member_directional_evidence_ids
-        # One line per rail piece; the two sides of a stitched seam may join
-        # two pieces into one line (plan Slice AK), so the id may be the other piece's.
-        assert len({skeleton.line_by_run[member] for member in members}) == 1
-        # Co-orientation between rails may flip a whole line, never one run.
-        assert len({
-            skeleton.orientation_by_run[member] * segment.orientation_sign_by_member[member]
-            for member in members
-        }) == 1
+    lines = [ids for ids, _ in mesh_lines(context.relation_snapshot) if len(ids) > 1]
+    assert lines
+    for ids in lines:
+        assert len({skeleton.line_by_run[run] for run in ids}) == 1
+        # Co-orientation between lines may flip a whole line, never one run.
+        assert len({skeleton.orientation_by_run[run] for run in ids}) == 1
+
+    # Without one step that line is two lines of the island.
+    run = lines[0][0]
+    apart, = run_skeleton_solve(without_step(context, run)).skeletons
+    assert len(_island_lines(apart)) == len(_island_lines(skeleton)) + 1
 
 
-def test_unordered_island_rail_stays_unsigned_in_a_frame_free_island(monkeypatch) -> None:
-    import scaffold_core.layer_5_runtime.skeleton as skeleton_module
+def test_a_line_the_island_leaves_closed_stays_unsigned(monkeypatch) -> None:
+    # Both seams of the tube forced into one quilt: its rims have no ends, so they get no sign and write no
+    # equation, instead of a loop whose lengths cannot sum to zero.
+    from scaffold_core.layer_5_runtime import pins as pins_module
+    from scaffold_core.layer_5_runtime.islands import Island
 
-    baseline = _solve(make_cylinder_tube_without_caps_with_two_seams_source()).skeletons[0]
-    real_cut = skeleton_module.cut_scaffold_rail
+    context = run_pass_1_relations(run_pass_0(make_cylinder_tube_without_caps_with_two_seams_source()))
+    real_build = pins_module.build_islands
 
-    def cut_with_multi_run_rails_unordered(*args):
-        return tuple(
-            replace(segment, is_ordered=False)
-            if len(segment.ordered_member_directional_evidence_ids) > 1 else segment
-            for segment in real_cut(*args)
-        )
+    def both_seams(ctx):
+        assembly = real_build(ctx)
+        patches = tuple(p for island in assembly.islands for p in island.patch_ids)
+        seams = tuple(dict.fromkeys(a.chain_id for a in ctx.relation_snapshot.patch_adjacencies.values()))
+        return IslandAssembly((Island("island:0", patches, seams),), assembly.decisions)
 
-    monkeypatch.setattr(skeleton_module, "cut_scaffold_rail", cut_with_multi_run_rails_unordered)
-    skeleton = _solve(make_cylinder_tube_without_caps_with_two_seams_source()).skeletons[0]
-
-    unordered = [s for s in skeleton.rail_segments if not s.is_ordered]
-    assert unordered
-    for segment in unordered:
-        members = segment.ordered_member_directional_evidence_ids
-        assert f"unordered island rail: {skeleton.line_by_run[members[0]]} -> unsigned" in skeleton.diagnostics
-        assert not set(members) & set(skeleton.orientation_by_run)
-    equations = skeleton.axis_a.equation_count + skeleton.axis_b.equation_count
-    assert equations < baseline.axis_a.equation_count + baseline.axis_b.equation_count
-
-
-def test_unordered_single_run_rail_stays_unsigned_in_a_frame_free_island(monkeypatch) -> None:
-    # Before Slice Q such a run silently took sign +1 and wrote an equation.
-    import scaffold_core.layer_5_runtime.skeleton as skeleton_module
-
-    real_cut = skeleton_module.cut_scaffold_rail
-
-    def cut_with_single_run_rails_unordered(*args):
-        return tuple(
-            replace(segment, is_ordered=False)
-            if len(segment.ordered_member_directional_evidence_ids) == 1 else segment
-            for segment in real_cut(*args)
-        )
-
-    monkeypatch.setattr(skeleton_module, "cut_scaffold_rail", cut_with_single_run_rails_unordered)
-    skeleton = _solve(make_cylinder_tube_without_caps_with_two_seams_source()).skeletons[0]
-
-    singles = [s for s in skeleton.rail_segments if len(s.ordered_member_directional_evidence_ids) == 1]
-    assert singles
-    for segment in singles:
-        (member,) = segment.ordered_member_directional_evidence_ids
-        assert f"unordered island rail: {skeleton.line_by_run[member]} -> unsigned" in skeleton.diagnostics
-        assert member not in skeleton.orientation_by_run
+    monkeypatch.setattr(pins_module, "build_islands", both_seams)
+    skeleton, = run_skeleton_solve(context).skeletons
+    rings = [ids for ids, closed in mesh_lines(context.relation_snapshot) if closed]
+    assert len(rings) == 2
+    for ids in rings:
+        assert f"closed island line: {skeleton.line_by_run[ids[0]]} -> unsigned" in skeleton.diagnostics
+        assert not set(ids) & set(skeleton.orientation_by_run)
 
 
 def _frame_free_roles_by_edge(source) -> dict[tuple[str, str], str]:
@@ -1443,7 +1053,7 @@ def _corner(first: str, second: str, kind=RunCornerKind.RIGHT):
 
 
 def test_oblique_line_from_a_bipartition_conflict_passes_no_axis_on() -> None:
-    from scaffold_core.layer_5_runtime.frame_free import bipartition_families
+    from scaffold_core.layer_5_runtime.frame_free import island_groups, line_lengths
 
     lengths = {"x": 5.0, "y": 2.0, "z": 2.0, "w": 1.0, "v": 1.0}
     runs = tuple(SimpleNamespace(id=f"run_{line}", length=length) for line, length in lengths.items())
@@ -1459,25 +1069,25 @@ def test_oblique_line_from_a_bipartition_conflict_passes_no_axis_on() -> None:
     )
     diagnostics: list[str] = []
 
-    axis = bipartition_families(runs, line_of, corners, diagnostics)
+    axis = island_groups(runs, line_of, line_lengths(runs, line_of), corners, (), diagnostics)
 
     assert axis == {"x": "AXIS_A", "y": "OBLIQUE", "z": "OBLIQUE"}
     assert diagnostics == [f"axis bipartition conflict: {line} -> OBLIQUE" for line in ("y", "z")]
     for weak, strong, leaf in (("y", "z", "w"), ("z", "y", "v")):
         diagnostics.clear()
-        axis = bipartition_families(runs, line_of, corners, diagnostics, length_by_line={**lengths, strong: 3.})
+        axis = island_groups(runs, line_of, {**lengths, strong: 3.}, corners, (), diagnostics)
         assert axis == {"x": "AXIS_A", weak: "OBLIQUE", strong: "AXIS_B", leaf: "AXIS_A"}
         assert diagnostics == [f"axis bipartition conflict: {weak} -> OBLIQUE"]
 
 
 def test_bipartition_links_only_runs_of_this_island() -> None:
-    from scaffold_core.layer_5_runtime.frame_free import bipartition_families
+    from scaffold_core.layer_5_runtime.frame_free import island_groups, line_lengths
 
     runs = (SimpleNamespace(id="run_x", length=2.0), SimpleNamespace(id="run_y", length=1.0))
     # line_of may name an outside run's line, but its corner is not this island's.
     line_of = {"run_x": "x", "run_y": "y", "outside": "y"}
 
-    axis = bipartition_families(runs, line_of, (_corner("run_x", "outside"),), [])
+    axis = island_groups(runs, line_of, line_lengths(runs, line_of), (_corner("run_x", "outside"),), (), [])
 
     assert axis == {"x": "AXIS_A"}
 
@@ -1804,47 +1414,17 @@ def test_rigid_frame_island_solves_the_same_with_or_without_bridged_corners(make
     assert with_bridged.vertices == without.vertices
 
 
-def _cut_rail_pieces_per_patch(monkeypatch, context):
-    """Cut every rail piece of the island into one piece per patch.
-
-    Layer 3 puts the two sides of this fixture's straight single-run seam in
-    one family (a family crosses such a hinge), so the fixture alone would
-    never exercise the join: its two sides are already one line. On the
-    user's rounded wall the seam is curved and has several runs, which no
-    family crosses, so its two sides are two families: this cut stands in
-    for that. A seam with several runs that still shows the layout effect
-    could not be built in a small fixture (an arc seam between a flat band
-    and a sloped strip is joined without a stand-in, see the test after the
-    next one, but its joined lines stay OBLIQUE and its pins do not move).
-    """
-
-    from scaffold_core.layer_5_runtime import skeleton as skeleton_module
-
-    patch_of = {e.id: str(e.patch_id) for e in context.relation_snapshot.patch_chain_directional_evidence}
-    real_cut = skeleton_module.cut_scaffold_rail
-
-    def cut(*args):
-        pieces = []
-        for segment in real_cut(*args):
-            members = segment.ordered_member_directional_evidence_ids
-            for patch in dict.fromkeys(patch_of[member] for member in members):
-                part = tuple(member for member in members if patch_of[member] == patch)
-                pieces.append(replace(
-                    segment,
-                    ordered_member_directional_evidence_ids=part,
-                    ordered_station_member_ids=tuple((member,) for member in part),
-                    orientation_sign_by_member={member: segment.orientation_sign_by_member[member] for member in part},
-                ))
-        return tuple(pieces)
-
-    monkeypatch.setattr(skeleton_module, "cut_scaffold_rail", cut)
-
-
 def test_the_two_sides_of_a_stitched_seam_are_one_line_and_lay_the_far_sides_bridged_corner(monkeypatch) -> None:
     # plan Slice AK: the top's runs meet the wall's only on the seam; in a quilt the seam has one UV per
     # vertex, so its two sides are one line, and the top's chamfered corner is laid through it.
     context = run_pass_1_relations(run_pass_0(make_chamfered_top_on_folded_wall_source()))
-    _cut_rail_pieces_per_patch(monkeypatch, context)
+    # The seam is one straight run on either side, so its line would go on over it at both ends and the join would
+    # have nothing to do; on the user's rounded wall the seam turns. The steps over the hinge are taken out here.
+    relations = context.relation_snapshot
+    inside = {run: step for run, step in relations.line_lattice.following.items() if step[1] is None}
+    assert len(inside) < len(relations.line_lattice.following)
+    context = replace(context, relation_snapshot=replace(
+        relations, line_lattice=replace(relations.line_lattice, following=inside)))
     evidence = {e.id: e for e in context.relation_snapshot.patch_chain_directional_evidence}
     result = run_skeleton_solve(context)
     (skeleton,) = result.skeletons
@@ -1900,37 +1480,53 @@ def test_join_stitched_lines_joins_runs_over_the_same_segments_with_the_parity_o
     assert diagnostics == [] and line_of["q"] == "L2" and signs["q"] == 1.0  # inputs untouched
     # The joined line lays the stitched Chain once, not both sides together.
     assert lengths["L1"] == 2.0 and "L2" not in lengths and lengths["L3"] == 1.0
+    # Equal parts: the line of the first run stays, whatever it is called.
+    assert join_stitched_lines(runs, dict(line_of, p="Z"), signs, ("c",), [])[0]["q"] == "Z"
     # A joined line keeps the id and orientation of its longest part: with a run more on q's
     # line, L2 stays and p flips.
     longer = (*runs, run("t", "use_t", (0,), 1, chain="other"))
     joined, joined_signs, lengths = join_stitched_lines(longer, dict(line_of, t="L2"), dict(signs, t=1.0), ("c",), [])
     assert joined["p"] == joined["q"] == joined["t"] == "L2"
     assert (joined_signs["p"], joined_signs["q"]) == (-1.0, 1.0) and lengths["L2"] == 3.0
-    # Two sides already on one line whose signs contradict it are reported; the line, both
-    # signs and its length (both sides, as Layer 3 built it) stay as they were.
+    # Two sides already on one line whose signs contradict it are reported; the line and both
+    # signs stay as they were, and its length counts the stitched Chain once.
     diagnostics = []
     joined, joined_signs, lengths = join_stitched_lines(runs, dict(line_of, q="L1"), signs, ("c",), diagnostics)
-    assert joined == dict(line_of, q="L1") and joined_signs == signs and lengths["L1"] == 4.0
+    assert joined == dict(line_of, q="L1") and joined_signs == signs and lengths["L1"] == 2.0
     assert diagnostics == [
         "stitched Chain sides disagree on their line orientation: p / q -> one line, it keeps the orientation it had"
     ]
 
 
+def test_a_line_the_cut_view_carries_across_a_seam_counts_the_seam_once(monkeypatch) -> None:
+    # The first outer segment of the annulus is sewn to its tab and both sides are one island line already.
+    from scaffold_core.layer_5_runtime import frame_free
+
+    measured = []
+    real = frame_free.island_groups
+    monkeypatch.setattr(frame_free, "island_groups", lambda runs, line_of, lengths, *rest, **measures: (
+        measured.append((runs, line_of, lengths)) or real(runs, line_of, lengths, *rest, **measures)))
+    solve = run_skeleton_solve(run_pass_1_relations(run_pass_0(make_annulus_with_tab_source())))
+    assert [island.stitched_chain_ids for island in solve.assembly.islands] == [("chain:e_o0_o1",)]
+    (runs, line_of, lengths), = measured
+    first, second = (e for e in runs if e.parent_chain_id == "chain:e_o0_o1")
+    assert first.patch_id != second.patch_id and line_of[first.id] == line_of[second.id]
+    assert lengths[line_of[first.id]] == first.length == pytest.approx(2 * 2.0 * sin(pi / 12))
+    # A seam that stays cut is two lengths.
+    assert frame_free.line_lengths(runs, line_of, ())[line_of[first.id]] == pytest.approx(2 * first.length)
+
+
 def _without_join(monkeypatch):
     from scaffold_core.layer_5_runtime import frame_free
 
-    monkeypatch.setattr(frame_free, "join_stitched_lines", lambda runs, line_of, signs, stitched, diagnostics: (line_of, signs, None))
+    monkeypatch.setattr(frame_free, "join_stitched_lines", lambda runs, line_of, signs, stitched, diagnostics: (
+        line_of, signs, frame_free.line_lengths(runs, line_of, set(stitched))))
 
 
-def test_the_two_families_of_an_arc_seam_are_joined_run_by_run_without_a_stand_in(monkeypatch) -> None:
-    # plan Slice AK: a curved seam with several runs, which no Layer 3 family crosses.
+def test_the_two_sides_of_an_arc_seam_are_joined_run_by_run_without_a_stand_in(monkeypatch) -> None:
+    # plan Slice AK: a curved seam with several runs. The lattice never joins its two sides.
     context = run_pass_1_relations(run_pass_0(make_band_on_sloped_strip_arc_source()))
     evidence = {e.id: e for e in context.relation_snapshot.patch_chain_directional_evidence}
-    family_of = {
-        member: family.id
-        for family in context.relation_snapshot.connected_direction_families
-        for member in family.member_directional_evidence_ids
-    }
     result = run_skeleton_solve(context)
     (skeleton,) = result.skeletons
     (island,) = result.assembly.islands
@@ -1943,7 +1539,6 @@ def test_the_two_families_of_an_arc_seam_are_joined_run_by_run_without_a_stand_i
     assert len(by_segments) == 12 and all(len(pair) == 2 for pair in by_segments.values())
     for first, second in by_segments.values():
         assert evidence[first].patch_id != evidence[second].patch_id
-        assert family_of[first] != family_of[second]  # Layer 3 keeps the two sides apart
         assert skeleton.line_by_run[first] == skeleton.line_by_run[second]  # one UV line
     assert not [d for d in skeleton.diagnostics if "disagree" in d or "contradictory" in d]
 
@@ -1960,15 +1555,11 @@ def test_the_two_families_of_an_arc_seam_are_joined_run_by_run_without_a_stand_i
 def test_joining_stitched_sides_does_not_turn_the_frame_free_islands_of_the_cube(monkeypatch) -> None:
     # Review of plan Slice AK: on a_cube_s3 (filter off) four island lines are equally long. A joined
     # line that took the smallest part id, or counted both sides of its stitched Chain, seeded another
-    # line and turned five frame-free islands by 90 or 180 degrees. It keeps the id, orientation and
+    # line and turned the frame-free islands by 90 or 180 degrees. It keeps the id, orientation and
     # length of its longest part, so every pin lies where it lies without the join.
     from dev.tools.scaffold_graph_debug.snapshot_io import load_source_snapshot
     from scaffold_core.pipeline.passes import run_pass_3_filters
     from scaffold_core.user_filters.model import FilterOptions
-    from scaffold_core.layer_3_relations import direction_families
-
-    # Exercise the join itself where there is no prior G3 shared station.
-    monkeypatch.setattr(direction_families, "_shared_chain_crossings", lambda *args: ())
 
     source = load_source_snapshot(DATA / "bevel_cases" / "a_cube_s3.capture.json")
     context = run_pass_3_filters(run_pass_2_features(run_pass_1_relations(run_pass_0(source))), FilterOptions(world_up=None))
@@ -1984,7 +1575,7 @@ def test_joining_stitched_sides_does_not_turn_the_frame_free_islands_of_the_cube
     apart_lines = sum(len(set(s.line_by_run.values())) for s in apart.skeletons if s.frame == "FRAME_FREE")
     assert joined_lines < apart_lines  # the join acts here
     pins, pins_apart = frame_free_pins(joined), frame_free_pins(apart)
-    assert len({key[0] for key in pins}) == 5 and set(pins) == set(pins_apart)
+    assert len({key[0] for key in pins}) == 4 and set(pins) == set(pins_apart)
     for key, uv in pins.items():
         assert uv == pytest.approx(pins_apart[key], abs=1e-9), key
 
@@ -2040,8 +1631,9 @@ def test_arch_rim_arcs_share_one_axis_and_end_chains_the_other() -> None:
     assert result.stitched_chain_ids == {"chain:e225:e96", "chain:e245:e200"}
     skeletons = _skeleton_by_island(result)
 
-    for island_id, rim_patch in (("island:0", "patch:seed:f0"), ("island:1", "patch:seed:f85")):
-        skeleton = skeletons[island_id]
+    island_of = result.assembly.island_by_patch_id
+    for rim_patch in ("patch:seed:f0", "patch:seed:f85"):
+        skeleton = skeletons[island_of[rim_patch]]
         assert skeleton.frame == "FRAME_FREE"
         assert not [d for d in skeleton.diagnostics if "bipartition" in d]
         # Counted on the rim patch alone: an end chain's line also holds its stitched partner (plan Slice AK).
@@ -2064,7 +1656,8 @@ def test_arch_rim_arcs_share_one_axis_and_end_chains_the_other() -> None:
         assert arc_roles | end_roles == {"AXIS_A", "AXIS_B"}
     pins = Counter(vertex.island_id for vertex in result.vertices)
     # 37/27/3 run-end pins plus 3/3/4 station pins on multi-segment axis runs (plan Slice Z)
-    assert (pins["island:0"], pins["island:1"], pins["island:2"]) == (40, 30, 7)
+    rims = [island_of["patch:seed:f0"], island_of["patch:seed:f85"]]
+    assert [pins.pop(island) for island in rims] == [40, 30] and list(pins.values()) == [7]
 
 
 @pytest.mark.parametrize(
@@ -2259,7 +1852,9 @@ def test_mid_chain_links_follow_source_identity_only_on_a_stitched_pair():
         island = SimpleNamespace(patch_ids=tuple(uses), stitched_chain_ids=stitched)
         args = SimpleNamespace(loop_corners=()), lookup, None
         nodes, vertices = _node_map(island, runs, *args)
-        assert _node_map(island, reversed(runs), *args) == (nodes, vertices)
+        again, same = _node_map(island, reversed(runs), *args)
+        assert same == vertices
+        assert all((again[a] == again[b]) == (nodes[a] == nodes[b]) for a in nodes for b in nodes)  # a key is a label
         for side in ("START", "END"):
             assert (nodes["left", side] == nodes["right", side]) == bool(stitched)
         assert len(set(nodes.values())) == (2 if stitched else 4)
@@ -2415,12 +2010,12 @@ def test_frame_free_axis_solve_keeps_only_the_largest_group() -> None:
     main_only = tuple(e for e in runs if e.id.startswith("h"))
     alone = solve_axis(fit_axis("AXIS_A", main_only, roles, signs, node_by_run_end), [], drift=0.01)
     assert solve.coordinate_by_node == alone.coordinate_by_node
-    # A tie in size keeps the group holding the lexically smallest node id.
+    # A tie in size keeps the first group in the order of the runs, whatever its nodes are called.
     tie_runs = (runs[0], SimpleNamespace(id="k", length=4.0, direction=(1.0, 0.0, 0.0)))
     tie_ends = dict(node_by_run_end)
     tie_ends[("k", "START")], tie_ends[("k", "END")] = "m0", "m1"
     tie = solve_axis(fit_axis("AXIS_A", tie_runs, {"g1": "AXIS_A", "k": "AXIS_A"}, {"g1": 1.0, "k": 1.0}, tie_ends), [])
-    assert set(tie.coordinate_by_node) == {"m0", "m1"}
+    assert set(tie.coordinate_by_node) == {"n0", "n1"}
 
 
 def test_stations_pin_inner_vertices_of_a_straight_run_at_arc_length() -> None:
@@ -2657,7 +2252,7 @@ def test_strip_islands_pin_every_boundary_vertex_on_their_rectangle(which) -> No
     source = _load_capture("artist_arch_bevel.json") if which == "arch_front" else make_cut_annulus_source()
     context = run_pass_2_features(run_pass_1_relations(run_pass_0(source)), FeatureOptions(straighten_strips=True))
     result = run_skeleton_solve(context)
-    patch_id = "patch:seed:f16" if which == "arch_front" else str(context.feature_snapshot.constraints[0].patch_id)
+    patch_id = "patch:seed:f16" if which == "arch_front" else context.feature_snapshot.forms[0].patch_id
     skeleton = _skeleton_by_island(result)[result.assembly.island_by_patch_id[patch_id]]
     assert skeleton.frame == "STRIP"
 
@@ -2839,3 +2434,81 @@ def test_bridged_corner_off_a_right_angle_within_tolerance_is_reported_not_silen
     exact = run_skeleton_solve(run_pass_1_relations(run_pass_0(make_folded_cut_corner_source(45.0, 45.0))))
     assert exact.skeletons[0].diagnostics == ()
     assert len([vertex for vertex in exact.vertices if vertex.pinned]) == 7
+
+
+def test_a_long_axis_is_solved_exactly_and_fast_in_any_order_of_its_equations():
+    """A ladder of 2 x 1000 components, its equations shuffled: in the order given a dense elimination fills up."""
+    from random import Random
+    from time import process_time
+
+    from scaffold_core.layer_5_runtime.axis_solve import _lstsq
+
+    place = {(side, i): 3. * side + .7 * i + .01 * (i % 7) for side in (0, 1) for i in range(1000)}
+    pairs = [((0, i), (1, i)) for i in range(1000)] + [((s, i), (s, i + 1)) for s in (0, 1) for i in range(999)]
+    Random(5).shuffle(pairs)
+    started = process_time()
+    coords, residuals, (group,) = _lstsq([(a, b, place[b] - place[a], "run") for a, b in pairs])
+    assert process_time() - started < 1.5  # 0.02 s; filled up, over 10 s
+    assert len(group) == 2000 and max(map(abs, residuals)) < 1e-9
+    assert all(abs(coords[n] - coords[group[0]] - place[n] + place[group[0]]) < 1e-9 for n in place)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("place", [(0., 0.), (100., 100.)])
+@pytest.mark.parametrize("step", [0., .0086])
+@pytest.mark.parametrize("foot", [True, False])
+def test_an_axis_does_not_take_the_height_of_a_bridge_that_is_lower_than_the_drift(foot, step, place, reverse):
+    """A wall with a slot 0.3 m wide up to its upper edge, but for step. The upper edge rises by step to the door, 13 m
+    along one way and 0.85 m along the other. Each alone is within the drift, 15 mm or more. A level foot of 26 m gives
+    the axes; without it the rising edge itself does. Every run keeps its axis: it only keeps its lean too."""
+    from scaffold_core.tests.fixtures.quad_ladders import _mesh
+
+    slot = 3.4 if step else 2.9
+    outline = [(-14., 0.), (-14., 2.), (0., 2.), (0., 3.4), (12.95, 3.4 + step), (12.95, .9), (14.35, .9),
+               (14.35, 3.4 + step), (15.2, 3.4), (15.2, 0.), (12.35, 0.), (12.35, slot), (12.05, slot), (12.05, 0.)]
+    if not foot:
+        outline[:3] = [(0., 0.)]
+    points = {f"p{i}": (x + place[0], 0., y + place[1]) for i, (x, y) in enumerate(outline, 0 if foot else 2)}
+    source = _mesh("bridge", points, [tuple(points)[::-1 if reverse else 1]])
+    result = run_skeleton_solve(run_pass_2_features(run_pass_1_relations(run_pass_0(source))))
+    skeleton, = result.skeletons
+    uv = {p.source_vertex_id: p.uv for p in result.vertices if p.pinned}
+    assert uv.keys() == points.keys()
+    assert set(skeleton.axis_role_by_run.values()) == {"AXIS_A", "AXIS_B"}
+    assert bool(skeleton.bridge_vector_by_run) == bool(step)
+    across, = (i for i in (0, 1) if abs(uv["p3"][i] - uv["p2"][i]) > 1.)
+    way = 1. if uv["p3"][across] > uv["p2"][across] else -1.
+    for p, part in (("p12", 12.05 / 12.95), ("p11", 12.35 / 12.95)):
+        edge = uv["p3"][across] + part * (uv["p4"][across] - uv["p3"][across])
+        assert way * (edge - uv[p][across]) == pytest.approx(3.4 + part * step - slot, abs=2e-4 if foot else 5e-4)
+    assert not result.seam_length_mismatches and not result.axis_parallel_violations
+
+
+def test_a_line_is_welded_or_measured_whole():
+    """The upper edge of a wall of two patches rises 8 mm over the first and goes on level over the second: one line of
+    two runs. The level one is measured too, or its weld would hold one height beside the one the rising run keeps."""
+    from scaffold_core.tests.fixtures.quad_ladders import _mesh
+
+    outline = [(0., 0.), (0., 3.), (8., 3.008), (12., 3.008), (12., 0.), (8., 0.)]
+    points = {f"p{i}": (x, 0., y) for i, (x, y) in enumerate(outline)}
+    source = _mesh("wall", points, [("p0", "p1", "p2", "p5"), ("p5", "p2", "p3", "p4")], seams=[("p2", "p5")])
+    context = run_pass_2_features(run_pass_1_relations(run_pass_0(source)))
+    skeleton, = run_skeleton_solve(context).skeletons
+    ends = {e.id: {e.start_source_vertex_id, e.end_source_vertex_id} for e in
+            context.relation_snapshot.patch_chain_directional_evidence}
+    rising, level = (next(k for k, v in ends.items() if v == pair) for pair in ({"p1", "p2"}, {"p2", "p3"}))
+    assert skeleton.line_by_run[rising] == skeleton.line_by_run[level]
+    assert {rising, level} <= skeleton.bridge_vector_by_run.keys()
+    assert skeleton.axis_role_by_run[rising] == skeleton.axis_role_by_run[level] != "OBLIQUE"
+
+
+def test_a_run_with_a_vector_gives_the_axis_its_vector_alone():
+    """A run on the axis that leaves it: 1 m long, .6 along and .8 across. Its length is no equation beside it."""
+    from scaffold_core.layer_5_runtime.axis_solve import fit_axis, solve_axis
+
+    runs, nodes = [SimpleNamespace(id="r", length=1.)], {("r", "START"): "a", ("r", "END"): "b"}
+    for axis, step in (("AXIS_A", .6), ("AXIS_B", .8)):
+        fit = fit_axis(axis, runs, {"r": "AXIS_A"}, {"r": 1.}, nodes, bridge_offset_by_run={"r": step})
+        solve = solve_axis(fit, [], fit.drift, {"a": 0., "b": step})
+        assert solve.equation_count == 1 and not solve.contradiction_by_run
+        assert solve.coordinate_by_node["b"] - solve.coordinate_by_node["a"] == pytest.approx(step)

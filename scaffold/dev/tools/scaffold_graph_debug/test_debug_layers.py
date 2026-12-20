@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import math
 from collections import Counter
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -27,9 +28,12 @@ from scaffold_core.tests.fixtures.extruded_cross import make_extruded_cross_sour
 from scaffold_core.tests.fixtures.run_corner_sheets import make_notched_sheet_source
 from scaffold_core.tests.fixtures.tube_with_cap import make_tube_with_cap_source
 
+ROOT = Path(__file__).resolve().parents[3]
+DATA = ROOT / "scaffold_core/tests/data"
+
 
 def _capture(name):
-    return lambda: load_source_snapshot(f"scaffold_core/tests/data/{name}.json")
+    return lambda: load_source_snapshot(DATA / f"{name}.json")
 
 
 CASES = {
@@ -43,7 +47,7 @@ CASES = {
     "artist_arch_bevel_strips_on": (_capture("artist_arch_bevel"), True),
     "artist_arch_bevel_strips_off": (_capture("artist_arch_bevel"), False),
     "rounded_wall_bevel_marks": (_capture("bevel_cases/u_rounded_wall_noise_top.capture"), False),
-    "column_strips_on": (lambda: load_source_snapshot("dev/tools/cftuv_parity/reference/collumn.capture.json"), True),
+    "column_strips_on": (lambda: load_source_snapshot(ROOT / "dev/tools/cftuv_parity/reference/collumn.capture.json"), True),
 }
 # Written out here, not read from the module: AXIS_A yellow, AXIS_B cyan.
 ROLE_RGBA = {"AXIS_A": [1.0, 0.85, 0.0, 1.0], "AXIS_B": [0.0, 0.85, 0.85, 1.0]}
@@ -168,14 +172,14 @@ def test_patch_types_equal_the_layer_4_instances(case) -> None:
 def test_island_layers_equal_the_frame_kinds(case) -> None:
     _context, solve, payload = _run(case)
     frame_by_island = {skeleton.island_id: skeleton.frame for skeleton in solve.skeletons}
-    for frame_kind in ("UNFOLDED", "FRAME_FREE", "STRIP", "LADDER"):
+    for frame_kind in ("UNFOLDED", "FRAME_FREE", "STRIP"):
         items = payload["layers"][f"Scaffold_Islands_{frame_kind}"]
         assert {item["island_id"] for item in items} == {
             island_id for island_id, frame in frame_by_island.items() if frame == frame_kind
         }
     all_items = [
         item
-        for frame_kind in ("UNFOLDED", "FRAME_FREE", "STRIP", "LADDER")
+        for frame_kind in ("UNFOLDED", "FRAME_FREE", "STRIP")
         for item in payload["layers"][f"Scaffold_Islands_{frame_kind}"]
     ]
     assert sorted(patch for item in all_items for patch in item["patch_ids"]) == sorted(
@@ -213,7 +217,6 @@ def test_structure_nodes_pins_and_corners_follow_their_records(case) -> None:
             assert item["category"] == ("RIGHT_CONVEX" if item["interior_angle_sum"] < math.pi else "RIGHT_REFLEX")
         else:
             assert item["category"] == "OTHER"
-    assert len(layers["Scaffold_L3_Families"]) == len(relations.patch_chain_directional_evidence)
 
 
 def test_bridged_right_corner_is_drawn_once_at_its_bridge_run_midpoint() -> None:
@@ -293,7 +296,7 @@ LADDER_CASES = ("b_ring_s1", "a_cube_s3", "f_border", "d_cyl_s2")
 
 
 def _bevel_payload(name: str, *, marks: bool = True):
-    source = load_source_snapshot(f"scaffold_core/tests/data/bevel_cases/{name}.capture.json")
+    source = load_source_snapshot(DATA / f"bevel_cases/{name}.capture.json")
     if not marks:
         from dataclasses import replace
 
@@ -413,58 +416,6 @@ def test_bevel_layers_fill_each_bevel_record_once_by_kind_and_source(name, marks
     assert f"unresolved {counts['unresolved']}" in payload["report"]
 
 
-def test_bevel_strips_laid_from_their_ladder_have_their_island_layer_and_report_line() -> None:
-    context, solve, payload = _run("rounded_wall_bevel_marks")
-    ladder_islands = {skeleton.island_id for skeleton in solve.skeletons if skeleton.frame == "LADDER"}
-    # Five strips have a curved rail and a constraint; the four straight ones develop (plan Slice AI).
-    assert len(ladder_islands) == 5
-    assert {item["island_id"] for item in payload["layers"]["Scaffold_Islands_LADDER"]} == ladder_islands
-    develops = "both rails are straight on its surface: it unfolds straight as it is"
-    assert payload["bevel_ladders"] == {
-        "constraints": 5, "islands": 5, "kept_together": 0, "in_quilt": [],
-        "not_laid": [(f"patch:seed:f{i}", develops) for i in (34, 72, 94, 95)],
-    }
-    assert "bevel strips laid from their ladder: 5 by itself, 0 kept together in a quilt, of 5 constraints" in payload["report"]
-    assert f"  not laid: patch:seed:f94: {develops}" in payload["report"]
-    # A closed ring by mark gets no constraint and is named with its reason.
-    ring = load_source_snapshot("scaffold_core/tests/data/bevel_cases/b_ring_s1.capture.json")
-    context = run_pass_2_features(run_pass_1_relations(run_pass_0(ring)))
-    ring_payload = build_debug_payload(context, run_skeleton_solve(context), object_name="ring")
-    assert ring_payload["bevel_ladders"]["not_laid"] == [("patch:seed:f8", "the reading is a closed ring")]
-    assert "  not laid: patch:seed:f8: the reading is a closed ring" in ring_payload["report"]
-
-
-def test_the_report_says_which_bevel_strips_a_quilt_keeps_together_and_which_it_does_not_read() -> None:
-    from scaffold_core.layer_5_runtime import quilt_ladders
-    from scaffold_core.pipeline.passes import run_pass_3_filters
-    from scaffold_core.user_filters.model import FilterOptions
-
-    plain = _run("rounded_wall_bevel_marks")[0]
-    context = run_pass_3_filters(plain, FilterOptions(world_up=(0.0, 0.0, 1.0)))
-    solve = run_skeleton_solve(context)
-    payload = build_debug_payload(context, solve, object_name="rounded_up")
-    assert overlay_ladders.QUILT_LADDER_READ == quilt_ladders.QUILT_LADDER_READ
-    not_laid_on_an_axis = quilt_ladders.QUILT_LADDER_RAIL_NOT_LAID
-    laid = payload["bevel_ladders"]
-    # f35 meets the conditions in the top quilt, but that quilt pins none of its vertices: not kept together.
-    nothing_pinned = quilt_ladders.QUILT_LADDER_NOTHING_PINNED
-    assert laid["constraints"] == 5 and laid["islands"] == 0 and laid["kept_together"] == 2
-    assert laid["in_quilt"] == sorted([
-        ("patch:seed:f35", nothing_pinned), ("patch:seed:f36", quilt_ladders.QUILT_LADDER_READ),
-        ("patch:seed:f71", not_laid_on_an_axis), ("patch:seed:f73", quilt_ladders.QUILT_LADDER_READ),
-        ("patch:seed:f96", not_laid_on_an_axis),
-    ])
-    report = payload["report"]
-    assert "bevel strips laid from their ladder: 0 by itself, 2 kept together in a quilt, of 5 constraints" in report
-    assert f"  in a quilt, not read: patch:seed:f35: {nothing_pinned}" in report
-    # f73: its stitched rail lies on f111, laid once the two sides of that seam are one line (plan Slice AK).
-    assert f"  in a quilt, not read: patch:seed:f71: {not_laid_on_an_axis}" in report
-    assert "  in a quilt, not read: patch:seed:f73" not in report
-    assert "  in a quilt, not read: patch:seed:f36" not in report
-    # The bevel strip layer draws the strips laid by themselves only: none here.
-    assert payload["layers"]["Scaffold_Islands_LADDER"] == []
-
-
 def test_bevel_legend_says_structural_records_are_not_confirmed() -> None:
     legend = " ".join(LEGENDS["Bevels"])
     assert "found by mesh structure, not confirmed by a mark" in legend
@@ -477,7 +428,7 @@ def test_bevel_layers_show_a_bevel_patch_that_is_not_isolated() -> None:
     from scaffold_core.layer_0_source.marks import SourceFaceStrength
 
     # One face of a many-face main surface marked as a bevel face: that patch is shown red.
-    source = load_source_snapshot("scaffold_core/tests/data/bevel_cases/u_rounded_wall_noise_top.capture.json")
+    source = load_source_snapshot(DATA / "bevel_cases/u_rounded_wall_noise_top.capture.json")
     topology = run_pass_0(source).topology_snapshot
     patch = next(patch for patch in topology.patches.values() if len(patch.source_face_ids) > 1
                  and source.faces[patch.source_face_ids[0]].face_strength is SourceFaceStrength.STRONG)
@@ -698,48 +649,23 @@ def test_seams_lift_along_both_patch_normals(case) -> None:
     assert checked > 0
 
 
-@pytest.mark.parametrize("case", ("artist_cyl32", "extruded_cross"))
-def test_families_share_one_colour_and_differ_between_families(case) -> None:
-    context, _solve, payload = _run(case)
-    relations = context.relation_snapshot
-    family_of = {
-        member: family.id for family in relations.connected_direction_families for member in family.member_directional_evidence_ids
-    }
-    colours: dict[str, set] = {}
-    for item in payload["layers"]["Scaffold_L3_Families"]:
-        assert item["family_id"] == family_of.get(item["run_id"])
-        if item["family_id"] is not None:
-            colours.setdefault(item["family_id"], set()).add(tuple(item["strokes"][0]["color"]))
-    assert len(colours) >= 2
-    assert all(len(values) == 1 for values in colours.values())
-    assert len({next(iter(values)) for values in colours.values()}) == len(colours)
-
-
 @pytest.mark.parametrize("case", ("artist_cyl32", "beveled_corner"))
-def test_junction_markers_one_per_node_and_endpoint_junction(case) -> None:
+def test_junction_markers_one_per_endpoint_junction(case) -> None:
     context, _solve, payload = _run(case)
-    relations = context.relation_snapshot
     items = payload["layers"]["Scaffold_L3_Junctions"]
-    assert sorted((item["kind"], item["id"]) for item in items) == sorted(
-        [("SCAFFOLD_NODE", node.id) for node in relations.scaffold_nodes]
-        + [("RUN_ENDPOINT_JUNCTION", junction.id) for junction in relations.run_endpoint_junctions]
-    )
-    for item in items:
+    assert items and sorted(item["id"] for item in items) == sorted(
+        junction.id for junction in context.relation_snapshot.run_endpoint_junctions)
+    for item in items:  # a 3D "*": four body diagonals
         segments = [_sub(stroke["points"][1], stroke["points"][0]) for stroke in item["strokes"]]
-        if item["kind"] == "SCAFFOLD_NODE":  # a 3D "+": one segment along each axis
-            assert len(segments) == 3
-            assert sorted(max(range(3), key=lambda k: abs(segment[k])) for segment in segments) == [0, 1, 2]
-            assert all(sum(1 for value in segment if abs(value) > 1e-12) == 1 for segment in segments)
-        else:  # a 3D "*": four body diagonals
-            assert len(segments) == 4
-            assert all(sum(1 for value in segment if abs(value) > 1e-12) == 3 for segment in segments)
+        assert len(segments) == 4
+        assert all(sum(1 for value in segment if abs(value) > 1e-12) == 3 for segment in segments)
 
 
 def test_report_shows_the_user_filter_and_the_quilts() -> None:
     from scaffold_core.pipeline.passes import run_pass_3_filters
     from scaffold_core.user_filters.model import FilterOptions
 
-    source = load_source_snapshot("scaffold_core/tests/data/bevel_cases/u_rounded_wall_noise_top.capture.json")
+    source = load_source_snapshot(DATA / "bevel_cases/u_rounded_wall_noise_top.capture.json")
     context = run_pass_3_filters(
         run_pass_2_features(run_pass_1_relations(run_pass_0(source))), FilterOptions(world_up=(0.0, 0.0, 1.0))
     )
@@ -750,7 +676,20 @@ def test_report_shows_the_user_filter_and_the_quilts() -> None:
     assert "user filter: up=(0.0, 0.0, 1.0) angle=45: horizontal=14 vertical=6" in report
     assert "  SPLIT (vertical apart from horizontal): 12" in report
     assert "  JOIN (a bevel lies with its surfaces): 24" in report
-    assert f"quilts: 3 (largest 7 patches); UV cut chains: {len(solve.uv_cut_chain_ids)}, stitched: 17" in report
-    assert "stitched: joined by a user filter: a bevel lies with its surfaces: 17" in report
+    # Ten of the 24 joins are refused: the noisy strips prove no transfer of a rigid frame (ARCH-38-48; the same
+    # seven quilts as in test_layer_5_quilts).
+    assert f"quilts: 7 (largest 6 patches); UV cut chains: {len(solve.uv_cut_chain_ids)}, stitched: 13" in report
+    assert "stitched: joined by a user filter: a bevel lies with its surfaces: 13" in report
+    assert "cut: frame cannot cross between rigid parts: 10" in report
     assert "cut: split by a user filter: vertical apart from horizontal: 12" in report
     assert "user filter: off" in _run("artist_walls_004")[2]["report"]
+
+
+def test_the_report_names_what_became_of_every_declared_form() -> None:
+    mesh = load_source_snapshot(DATA / "bevel_cases/u_rounded_wall_noise_top.capture.json")
+    context = run_pass_2_features(run_pass_1_relations(run_pass_0(mesh)), FeatureOptions(straighten_strips=True))
+    payload = build_debug_payload(context, run_skeleton_solve(context), object_name="rounded")
+    assert len(payload["form_outcomes"]) == len(context.feature_snapshot.forms) == 5
+    assert "straightened patches: 5 of 5" in payload["report"]
+    payload["form_outcomes"][0] = ("patch", "REFUSED", "RAIL_COLLAPSES")
+    assert "  refused: patch: RAIL_COLLAPSES" in overlay_ladders.report_lines(payload)

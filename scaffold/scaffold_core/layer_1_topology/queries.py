@@ -15,12 +15,6 @@ from scaffold_core.ids import BoundaryLoopId, ChainId, PatchChainId, VertexId
 from scaffold_core.layer_1_topology.model import PatchChain, SelfSeamKind, SurfaceModel
 
 
-def patch_chains_for_chain(model: SurfaceModel, chain_id: ChainId) -> tuple[PatchChain, ...]:
-    """Return all PatchChains referencing a Chain."""
-
-    return tuple(use for use in model.patch_chains.values() if use.chain_id == chain_id)
-
-
 def self_seam_kinds(model: SurfaceModel) -> dict[ChainId, SelfSeamKind]:
     """The one definition of SEAM_SELF: the Chains that are a seam of one Patch with itself, by kind.
 

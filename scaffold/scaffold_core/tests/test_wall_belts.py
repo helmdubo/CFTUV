@@ -7,16 +7,21 @@ Rules:
 """
 
 from dataclasses import replace
+from math import cos, pi, sin
 from unittest.mock import patch
 
 import pytest
 
 from scaffold_core.layer_3_relations.model import DihedralKind
 from scaffold_core.layer_5_runtime.islands import build_islands
+from scaffold_core.pipeline.chain_structure import inspect_chain_structure
+from scaffold_core.pipeline.loop_outline import projected_winding
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
-from scaffold_core.pipeline.wall_belts import plan_wall_belts, wall_belt_islands, wall_proposals
+from scaffold_core.pipeline.wall_belts import _cycles, wall_belt_islands, wall_proposals
+from scaffold_core.tests.fixtures.planning import plan_wall_belts
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
-from scaffold_core.tests.test_lattice_invariance import damaged
+from scaffold_core.tests.test_lattice_invariance import without_step
+from scaffold_core.tests.test_seam_plan import _belt
 from scaffold_core.user_filters.model import FilterOptions, SeamDirectiveKind
 
 
@@ -97,15 +102,11 @@ def test_no_arbitrary_cut_when_defects_tie():
     assert plan_wall_belts(c) == (c, ())
 
 
-def test_losing_one_endpoint_crossing_or_protecting_a_contact_abstains():
+def test_a_line_that_stops_at_the_cut_hinge_or_protecting_a_contact_abstains():
     c = _single_defect()
     trial, (belt,) = plan_wall_belts(c)
-    old = c.relation_snapshot
-    crossing = next(x for f in old.connected_direction_families for x in f.crossing_records
-                    if x.kind == "SCAFFOLD_NODE" and x.shared_chain_id == belt.cut)
-    families = tuple(replace(f, crossing_records=tuple(x for x in f.crossing_records if x is not crossing))
-                     for f in old.connected_direction_families)
-    missing = damaged(c, connected_direction_families=families)
+    following = c.relation_snapshot.line_lattice.following
+    missing = without_step(c, next(a for a, (_, hinge) in following.items() if hinge == belt.cut))
     assert plan_wall_belts(missing) == (missing, ())
     d = next(d for d in trial.filter_snapshot.directives if d.chain_id in belt.contacts)
     protected = replace(d, kind=SeamDirectiveKind.JOIN, rule="explicit attachment")
@@ -227,3 +228,21 @@ def test_reveal_already_ineligible_for_stitching_is_not_reclassified_as_a_belt_c
         amended, (other,) = plan_wall_belts(c)
     assert other.contacts == belt.contacts - {contact}
     assert all(d.chain_id != contact for d in amended.filter_snapshot.directives)
+
+
+def test_a_wall_belt_returns_over_upright_hinges():
+    """Six walls around a hall. Where the lines stop at one hinge four walls still have two hinges each: a row, no belt."""
+    context, _, _ = _belt([(f"wall{i}", [(cos(i * pi / 3), sin(i * pi / 3))]) for i in range(6)], False)
+    top, structure = context.topology_snapshot, inspect_chain_structure(context)
+    winding = {loop.id: projected_winding(context, loop) for loop in top.loops.values()}
+
+    def found(context):
+        return list(_cycles(context, set(top.patches), winding, structure))
+
+    (members, rails), = found(context)
+    assert members == set(top.patches) and len(rails) == 6
+    following = context.relation_snapshot.line_lattice.following
+    assert found(without_step(context, next(a for a, (_, hinge) in following.items() if hinge))) == []
+    filters = context.filter_snapshot
+    lying = replace(context, filter_snapshot=replace(filters, options=FilterOptions((1., 0., 0.))))
+    assert found(lying) == []

@@ -38,37 +38,59 @@ def _result(**charts):
                            assembly=SimpleNamespace(island_by_patch_id=charts))
 
 
-def test_rotating_the_object_cannot_rotate_the_fill_constraints():
+def test_the_fill_is_guided_by_the_edges_that_are_upright_in_the_scene():
     wall, result = _wall(), _result(f0="a", f1="b")
-    guides = [make_height_layout(wall, result, mode="NEAREST", matrix_world=_matrix(a),
-                                 structural_axes=dict.fromkeys(("f0", "f1"), (0., 0., 1.))).axis_edges for a in (0, 30, 45, 90)]
-    assert all(g == guides[0] for g in guides)
-    assert len(guides[0]) == 4
-    assert not make_height_layout(wall, result, mode="NEAREST", matrix_world=_matrix(),
-                                  structural_axes={}).axis_edges
+    edges = {}
+    for angle in (0, 30, 90):
+        layout = make_height_layout(wall, result, mode="NEAREST", matrix_world=_matrix(angle))
+        edges[angle] = {(f, frozenset(wall.faces[f].vertex_ids[i] for i in (a, b))) for f, a, b in layout.axis_edges}
+    assert len(edges[0]) == 4 and edges[30] == edges[0]  # a leaning wall keeps its own direction within 45 degrees
+    assert edges[90].isdisjoint(edges[0])  # a wall that lies on its back has no upright edge of its own
 
 
-def test_intrinsic_family_uses_surface_area_not_face_count_or_class_id():
-    from scaffold_core.user_filters.build import _structural_axis
-    ns = SimpleNamespace
-    def patch(n, count=1):
-        return ns(face_normals=((n, 0.),) * count, face_areas=(1. / count,) * count,
-                  area_vector_error=(0., 0., 0.))
-    x, z = (1., 0., 0.), (0., 0., 1.)
-    a = ns(id="a", dominant_direction=x, patch_ids=("p", "q"))
-    b = ns(id="b", dominant_direction=z, patch_ids=("q", "p"))
-    for order in ((a, b), (b, a)):
-        r = ns(alignment_classes=order)
-        geo = ns(patch_facts=dict(p=patch(x, 100), q=patch(z)))
-        assert _structural_axis(geo, r.alignment_classes)[:2] == (None, "FILTER_AXIS_AMBIGUOUS")
-        geo.patch_facts["q"] = patch((0., 1., 0.))
-        assert _structural_axis(geo, r.alignment_classes)[0] == z
+@pytest.mark.parametrize("angle", (0, 10))
+def test_a_belt_of_walls_takes_the_direction_of_its_leaning_walls(angle):
+    # The scene vertical as the axis of a leaning belt would leave it without one upright edge (CUT-8h, main at 10 degrees).
+    wall, result = _wall(), _result(f0="a", f1="b")
+    result.vertices = [SimpleNamespace(patch_id=f, source_vertex_id=v, island_id=i, pinned=True)
+                       for f, i in (("f0", "a"), ("f1", "b")) for v in wall.faces[f].vertex_ids]
+    layout = make_height_layout(wall, result, mode="NEAREST", matrix_world=_matrix(angle), wall_islands={"a", "b"})
+    uv = {f: tuple(wall.vertices[v].position[::2] for v in wall.faces[f].vertex_ids) for f in ("f0", "f1")}
+    _, stats = layout(uv)
+    assert all(row["aligned"] for row in stats["charts"].values()), stats
 
 
-def test_rotating_a_symmetric_box_in_float32_cannot_elect_a_family():
+def _stationed(direction):
+    result = _result(f0="a", f1="b")
+    result.constraints = [SimpleNamespace(island_id=i, frame="FRAME_FREE", station_axis=direction, station_origin=0.)
+                          for i in ("a", "b")]
+    return result
+
+
+@pytest.mark.parametrize("sign", (1., -1.))
+def test_stations_along_the_walls_give_the_axis_whichever_way_they_point(monkeypatch, sign):
+    # 0.05 degrees off the edges: the stations were measured, so their direction wins over the vote of the edges.
+    direction = (0., sign * sin(radians(.05)), sign * cos(radians(.05)))
+    wall, result = _wall(), _stationed(direction)
+    uv = {f: tuple((wall.vertices[v].position[0], sign * wall.vertices[v].position[2]) for v in wall.faces[f].vertex_ids)
+          for f in ("f0", "f1")}
+    monkeypatch.setattr("scaffold_core.pipeline.height_layout._axis", lambda *_: ((0., 0., 1.), ["HEIGHT_AXIS_AMBIGUOUS"]))
+    out, stats = make_height_layout(wall, result, mode="NEAREST", matrix_world=_matrix())(uv)
+    assert stats["axis"] == pytest.approx(tuple(sign * x for x in direction), abs=1e-12)
+    assert stats["diagnostics"] == [] and stats["aligned"] == 2
+    assert [v for _, v in out["f0"]] == pytest.approx([0., 0., 3., 3.], abs=1e-5)
+
+
+def test_stations_across_the_vertical_of_the_scene_are_not_its_axis():
+    # The wall lies on its back, so its stations run level.
+    stats = make_height_layout(_wall(), _stationed((0., 0., 1.)), mode="NEAREST", matrix_world=_matrix(90)).measure({}, {})
+    assert stats["axis"] == (0., 0., 1.)
+
+
+def test_rotating_a_symmetric_box_with_its_up_axis_in_float32_keeps_its_cuts():
     from struct import pack, unpack
     from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
-    from scaffold_core.pipeline.quilt_plan import plan_quilts
+    from scaffold_core.tests.fixtures.planning import plan_quilts
     from scaffold_core.user_filters.model import FilterOptions
     source = make_capped_square_prism_all_seams_source()
     partitions = set()
@@ -79,9 +101,8 @@ def test_rotating_a_symmetric_box_in_float32_cannot_elect_a_family():
             return unpack("fff", pack("fff", u, c*v - s*z, s*v + c*z))
         vertices = {k: replace(v, position=rotate(*v.position)) for k, v in source.vertices.items()}
         before = run_pass_2_features(run_pass_1_relations(run_pass_0(replace(source, vertices=vertices))))
-        context = run_pass_3_filters(before, FilterOptions(intrinsic=True))
-        assert context.filter_snapshot.diagnostics[0].code == "FILTER_AXIS_AMBIGUOUS"
-        assert not context.filter_snapshot.directives
+        context = run_pass_3_filters(before, FilterOptions(world_up=rotate(0., 0., 1.)))
+        assert {c.patch_class.value for c in context.filter_snapshot.patch_classes} == {"HORIZONTAL", "VERTICAL"}
         partitions.add(frozenset(plan_quilts(context).topology.uv_cut_source_edge_ids))
     assert len(partitions) == 1
 
@@ -194,7 +215,7 @@ def test_free_panel_keeps_the_register_unless_a_guide_interrupts_the_family():
     assert not result.vertices and aligned(result) == 4
     assert all(s.reference_rows and not s.profile_rows for s in result.constraints)
     first, *rest = base.constraints
-    interrupted, _ = apply_profile_rails(plan, replace(base, constraints=(replace(first, frame="LADDER"), *rest)), profiles)
+    interrupted, _ = apply_profile_rails(plan, replace(base, constraints=(replace(first, frame="STRIP"), *rest)), profiles)
     assert aligned(interrupted) == 0
     assert not interrupted.constraints[0].reference_rows and not interrupted.constraints[0].profile_rows
 
@@ -573,17 +594,23 @@ def test_precision_must_not_turn_an_internal_uv_cut_into_a_stitch():
     lower = ((0, 0), (1, 0), (1, 16), (0, 16))
     with pytest.raises(ValueError, match="HEIGHT_UV_CUT_LOST"):
         layout({"f1": lower, "f2": ((0, 17), (1, 17), (1, 33), (0, 33))})
-    out, _ = layout({"f1": lower, "f2": ((0, 16), (1, 16), (1, 32), (0, 32))})
-    assert out["f1"][2] == out["f2"][1] and out["f1"][3] == out["f2"][0]
+    for gap in (0, 2 ** -60):  # banks that stand apart by less than one float32 step of their edge were closed already
+        out, _ = layout({"f1": ((0, -16), (1, -16), (1, 0), (0, 0)), "f2": ((0, gap), (1, 0), (1, 16), (0, 16))})
+        assert out["f1"][2] == out["f2"][1] and out["f1"][3] == out["f2"][0]
 
 
 
-@pytest.mark.parametrize("warning", ["HEIGHT_AXIS_AMBIGUOUS", "HEIGHT_AXIS_NO_SUPPORT"])
-def test_belt_transfer_needs_positive_height_evidence(monkeypatch, warning):
-    source, result, _, anchors = _belt()
-    monkeypatch.setattr("scaffold_core.pipeline.height_layout._axis", lambda *_: ((0, 0, 1), [warning]))
-    with pytest.raises(ValueError, match="BELT_HEIGHT_AXIS " + warning):
-        make_height_layout(source, result, matrix_world=_matrix(), mode="NEAREST", belt_anchors=anchors)
+def test_the_edges_of_a_belt_do_not_vote_for_another_axis_than_up():
+    # The plan cut the belt against up. Long edges that lean 20 degrees carry the vote of the mesh.
+    source, result, uv, anchors = _belt()
+    c, s = cos(radians(20)), sin(radians(20))
+    lean = _mesh([(20. + x, y, 0.) for x in (0., 9.) for y in (0., 9.)] + [(20. + x, 40. * s, 40. * c) for x in (0., 9.)], {})
+    vertices = dict(source.vertices) | {100 + k: replace(v, id=100 + k) for k, v in lean.vertices.items()}
+    faces = dict(source.faces) | {"far": MeshFaceRef("far", (100, 102, 105, 104), ())}
+    source = replace(source, vertices=vertices, faces=faces, selected_face_ids=tuple(faces))
+    options = dict(matrix_world=_matrix(), mode="NEAREST")
+    assert make_height_layout(source, result, **options).measure({}, {})["axis"] != (0., 0., 1.)
+    assert make_height_layout(source, result, **options, belt_anchors=anchors).measure({}, {})["axis"] == (0., 0., 1.)
 
 
 def test_paired_slope_placement_is_rigid_and_independent_of_edge_subdivision():

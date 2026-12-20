@@ -73,7 +73,7 @@ def patch_quad_ladder_relations_with_reasons(
     reasons: dict[PatchId, tuple[str, ...]] = {}
     for patch_id, patch in topology.patches.items():
         builder = _PatchLadders(topology, source, patch_id, patch.source_face_ids, uses_by_patch_edge, edge_rank, use_directions)
-        readings, closed_count, patch_reasons = builder.readings()
+        readings, patch_reasons = builder.readings()
         if not readings:
             reasons[patch_id] = patch_reasons
             continue
@@ -83,8 +83,6 @@ def patch_quad_ladder_relations_with_reasons(
                 patch_id=patch_id,
                 face_count=len(patch.source_face_ids),
                 readings=readings,
-                closed_column_count=closed_count,
-                confidence=1.0,
             )
         )
     return tuple(relations), reasons
@@ -203,14 +201,13 @@ class _PatchLadders:
 
     def readings(self):
         if not self._cells():
-            return (), 0, (REASON_NOT_ALL_QUADS,)
+            return (), (REASON_NOT_ALL_QUADS,)
         strands, strand_of = self._strands()
-        closed_count = sum(1 for strand in strands if strand["closed"])
         conflicts: dict[int, set[int]] = defaultdict(set)
         for face_id in self.face_ids:
             first, second = strand_of[(face_id, 0)], strand_of[(face_id, 1)]
             if first == second:
-                return (), closed_count, (REASON_SELF_CROSSING_COLUMN,)
+                return (), (REASON_SELF_CROSSING_COLUMN,)
             conflicts[first].add(second)
             conflicts[second].add(first)
         colour: dict[int, int] = {}
@@ -226,7 +223,7 @@ class _PatchLadders:
                         colour[other] = 1 - colour[index]
                         stack.append(other)
                     elif colour[other] == colour[index]:
-                        return (), closed_count, (REASON_NOT_TWO_WAY,)
+                        return (), (REASON_NOT_TWO_WAY,)
         found = []
         reasons = []
         for wanted in (0, 1):
@@ -243,7 +240,7 @@ class _PatchLadders:
             self.face_rank[item.columns[0][0]],
             self.edge_rank.get(item.rail_a_source_edge_ids[0], -1),
         ))
-        return tuple(found), closed_count, tuple(reasons)
+        return tuple(found), tuple(reasons)
 
     def _reading(self, members):
         if any(strand["closed"] for strand in members):

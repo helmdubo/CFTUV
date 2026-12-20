@@ -303,9 +303,8 @@ def retry_local(roles, inferred, action, warnings, error, trace):
     if isinstance(error, LocalRefusals):
         subset, failures = error.subset, error.failures
     else:
-        split = getattr(roles, "split", None)
-        if (not inferred or not str(error).startswith(_LOCAL_FAILURE)
-                or split and len(list(_components(split.topology))) > 1):
+        # No network owns this refusal, so the whole guess goes. It never takes the unwrap with it.
+        if not inferred or not str(error).startswith(_LOCAL_FAILURE):
             raise error
         subset, failures = None, [error]
     counts = Counter(str(exc) for exc in failures)
@@ -466,30 +465,3 @@ def status(binding, roles, added):
           f"events={dict(roles.split.events)}")
     review = f", {count} ambiguous faces skipped" if count else ""
     return f" | Bevels: {len(binding.strips)} strips, {len(binding.junctions)} junctions{review}"
-
-
-def finish_join(api, mesh, context, binding, solution, report, trace):
-    def log(note):
-        print(f"[CFTUV][Scaffold] {note}")
-        if trace is not None:
-            report.setdefault("guide_notes", []).append(note)
-
-    guides, diagnostics = api.guides(context, binding, solution)
-    outcomes = report.setdefault("joined_guides", {})
-    for note in diagnostics:
-        log(note)
-    charts = report.get("layout", {}).get("charts", {})
-    for key in tuple(guides):
-        if charts.get(key, {}).get("aligned"):
-            del guides[key]
-            outcomes[key] = "REFUSED HEIGHT_ALIGNED"
-            log(f"JOINED_GUIDES {key} REFUSED HEIGHT_ALIGNED")
-    if not guides:
-        return ""
-    marks, accepted, messages = api.refine_joined(mesh, solution, guides, centered=bool(charts))
-    outcomes.update(accepted)
-    count = sum(s == "APPLIED" for s in accepted.values())
-    for note in messages:
-        log(note)
-    report["strip_marks"] = (*report.get("strip_marks", ()), *marks)
-    return f" | Straightened {count}/{len(guides)} joined strips"

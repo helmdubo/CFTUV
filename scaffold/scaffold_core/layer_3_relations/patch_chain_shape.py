@@ -15,7 +15,6 @@ from dataclasses import dataclass
 from math import pi, radians
 
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
-from scaffold_core.core.evidence import Evidence
 from scaffold_core.ids import PatchId, SourceVertexId
 from scaffold_core.layer_1_topology.model import PatchChain, SurfaceModel
 from scaffold_core.layer_2_geometry.facts import (
@@ -33,7 +32,7 @@ from scaffold_core.layer_2_geometry.measures import (
     interval_chord,
     length,
     plane_tilt,
-    polyline_plane,
+    polyline_plane_normal,
     segment_points,
     scale,
     subtract,
@@ -42,17 +41,15 @@ from scaffold_core.layer_2_geometry.measures import (
 )
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind, PatchChainShapeRelation
 from scaffold_core.layer_3_relations.roundoff import (
-    SURFACE_CORNER_MIN_TURN, accumulated_turn, beyond_angle, is_line, is_surface_corner, line_measures,
+    beyond_angle, is_line, is_surface_corner, line_measures,
     relative_match, structural_match, structural_measures, surface_corner_uncertain, uncertain_near, uncertain_within,
 )
 
 
-POLICY_NAME = "patch_chain_shape_v0"
 SOURCE = "layer_3_relations.patch_chain_shape"
 # A piece ends at a surface corner: roundoff.is_surface_corner (42 degrees).
 # A surface line is roundoff.is_line: tau_angle per vertex and tau_line in total.
 LAW_ERROR_MAX = radians(5.0)
-PLANAR_RELATIVE_DEVIATION = 0.01
 LAW_MISMATCH_CODE = "PATCH_CHAIN_SHAPE_LAW_MISMATCH"
 UNRESOLVED_OCCURRENCE_CODE = "PATCH_CHAIN_SHAPE_OCCURRENCE_UNRESOLVED"
 
@@ -311,8 +308,7 @@ def _piece_record(
     bounded_uncertain: bool = False,
 ) -> PatchChainShapeRelation:
     piece_length = sum(segment.length for segment in segments)
-    plane_normal, deviation = polyline_plane(segment_points(segments))
-    is_planar = deviation <= PLANAR_RELATIVE_DEVIATION * piece_length
+    plane_normal = polyline_plane_normal(segment_points(segments))
     tilts = (
         tuple(
             tilt
@@ -325,10 +321,8 @@ def _piece_record(
         else ()
     )
     resolved_turns = tuple(turn.surface_turn for turn in interior if turn.surface_turn is not None)
-    law_errors = tuple(turn.law_error for turn in interior if turn.law_error is not None)
-    law_error_max = max(law_errors, default=0.0)
     occurrence_unresolved = len(resolved_turns) != len(interior)
-    law_mismatch = law_error_max > LAW_ERROR_MAX
+    law_mismatch = any(turn.law_error is not None and turn.law_error > LAW_ERROR_MAX for turn in interior)
     if occurrence_unresolved or law_mismatch:
         kind = PatchChainShapeKind.UNRESOLVED
     elif is_line(resolved_turns):
@@ -359,26 +353,6 @@ def _piece_record(
         uncertain=uncertain,
         tilt_min=min(tilts) if tilts else None,
         tilt_max=max(tilts) if tilts else None,
-        is_planar=is_planar,
-        law_error_max=law_error_max,
-        confidence=0.0 if kind is PatchChainShapeKind.UNRESOLVED else 1.0,
-        evidence=(
-            Evidence(
-                source=SOURCE,
-                summary="per-side shape of one PatchChain piece between surface corners",
-                data={
-                    "policy": POLICY_NAME,
-                    "surface_corner_min_turn": SURFACE_CORNER_MIN_TURN,
-                    "accumulated_turn": accumulated_turn(resolved_turns),
-                    "law_error_max_allowed": LAW_ERROR_MAX,
-                    "interior_source_vertex_ids": tuple(str(turn.source_vertex_id) for turn in interior),
-                    "surface_turns": tuple(turn.surface_turn for turn in interior),
-                    "law_errors": tuple(turn.law_error for turn in interior),
-                    "occurrence_unresolved": occurrence_unresolved,
-                    "law_mismatch": law_mismatch,
-                },
-            ),
-        ),
     )
 
 

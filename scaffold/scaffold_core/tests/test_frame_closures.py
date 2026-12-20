@@ -7,7 +7,7 @@ Rules:
 """
 
 from dataclasses import asdict, replace
-from math import pi
+from math import cos, pi, radians, sin
 import pickle
 from random import Random
 
@@ -17,10 +17,12 @@ from scaffold_core.layer_0_source.marks import SourceMark, SourceMarkKind
 from scaffold_core.layer_5_runtime.islands import StitchOutcome, build_islands
 from scaffold_core.pipeline.bevel_binding import bind_bevels
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
-from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
+from scaffold_core.pipeline.quilt_plan import solve_quilts
 from scaffold_core.tests.fixtures.cylinder_tube import make_cylinder_tube_without_caps_with_one_seam_source
+from scaffold_core.tests.fixtures.planning import cycle_openings, plan_quilts
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.test_bevel_joins import _curved_input
+from scaffold_core.tests.test_lattice_invariance import TEN_PLACES, _f32, turned
 from scaffold_core.tests.test_slope_bands import _pitch
 from scaffold_core.user_filters.model import FilterOptions, FilterSnapshot, SeamDirective, SeamDirectiveKind
 
@@ -37,15 +39,15 @@ def test_a_long_slit_is_not_permission_to_weld_a_narrow_tube(width, height):
     assert unplanned.closure.reason == "STATION_GAP"
     plan = plan_quilts(context)
     decision, = (d for d in plan.topology.assembly.decisions if not d.accepted)
-    assert decision.outcome is StitchOutcome.SPLIT and decision.directive_history[-1].stage == "cycle_cut"
-    assert plan.cycle_openings[0].cut == decision.chain_id
+    assert decision.outcome is StitchOutcome.CYCLE and decision.directive is None
+    assert cycle_openings(plan)[0].cut == decision.chain_id
     assert plan.topology.uv_cut_chain_ids == (decision.chain_id,)
     result, _ = solve_quilts(plan, structural_rows=True)
     assert len({p.uv for p in result.vertices}) >= 8
 
 
 @pytest.mark.parametrize("extra", [0., 300., 3000.])
-@pytest.mark.parametrize("overrun", [-.0001, .0001])
+@pytest.mark.parametrize("overrun", [-.0001, .0001, .004])
 def test_remote_shell_cannot_change_a_local_overlap(extra, overrun):
     xy = ((0, 0), (3, 0), (3, 3), (2, 3), (2, 1), (1, 1), (1, 3), (0, 3))
     points = {str(i): (x, 0., z) for i, (x, z) in enumerate(xy)}
@@ -57,7 +59,49 @@ def test_remote_shell_cannot_change_a_local_overlap(extra, overrun):
     mesh = _mesh("reveal", points, faces, [("3", "4")])
     decision, = build_islands(run_pass_1_relations(run_pass_0(mesh))).decisions
     assert decision.overlap_checked
-    assert decision.outcome is (StitchOutcome.TREE if overrun < 0 else StitchOutcome.OVERLAP)
+    # The assembly budget is 1 mm per metre: 0.1 mm of a panel 1 x 2 m is within it, 4 mm is not.
+    assert decision.outcome is (StitchOutcome.OVERLAP if overrun > .001 else StitchOutcome.TREE)
+
+
+def _slot(strips, width, gap, height, both=True):
+    """Two walls on one base with a slot between them. Strips of the width go from both walls, or from one, into
+    the slot; unfolded, the two rows of strips meet in it, 2 * strips * width wide."""
+    left, right = [(-2., 0.), (0., 0.)], [(2. + gap, 0.), (gap, 0.)]
+    for side, sign, count in ((left, 1, strips), (right, -1, strips if both else 0)):
+        for i in range(count):
+            (x, y), turn = side[-1], radians(90 + 3 * i)
+            side.append((x - sign * width * cos(turn), y + width * sin(turn)))
+    points, faces, seams = {"p": (-2., 0., -1.), "q": (2. + gap, 0., -1.)}, [], [("l0b", "l1b"), ("r1b", "r0b")]
+    for name, side in (("l", left), ("r", right)):
+        for i, (x, y) in enumerate(side):
+            points[f"{name}{i}b"], points[f"{name}{i}t"] = (x, y, 0.), (x, y, height)
+        for i in range(len(side) - 1):
+            face = (f"{name}{i}b", f"{name}{i+1}b", f"{name}{i+1}t", f"{name}{i}t")
+            faces.append(face if name == "l" else face[::-1])
+            seams += [(f"{name}{i}b", f"{name}{i}t")] if i else []
+    faces.append(("p", "q", "r0b", "r1b", "l1b", "l0b"))
+    return _mesh("slot", points, faces, seams)
+
+
+@pytest.mark.parametrize("strips", [1, 5, 20])
+def test_narrow_strips_never_hide_an_overlap_however_many_they_are(strips):
+    # Strips 8 mm wide and 10 m long: a budget on their length would let each lie on another whole.
+    def islands(gap, both=True):
+        return len(build_islands(run_pass_1_relations(run_pass_0(_slot(strips, .008, gap, 10., both)))).islands)
+
+    assert islands(.016 * strips) == islands(.008 * strips, both=False) == 1
+    # Half a row over the other, half a millimetre, and half a millimetre over the wide wall.
+    assert islands(.008 * strips) == islands(.016 * strips - .0005) == islands(.008 * strips - .0005, both=False) == 2
+
+
+@pytest.mark.parametrize("gap,islands", [(.4, 1), (.3999, 1), (.39, 2)])
+def test_panels_that_meet_in_a_slot_are_judged_alike_in_ten_places(gap, islands):
+    source = _slot(1, .2, gap, 3.)
+    for degrees, shift in TEN_PLACES:
+        vertices = {k: replace(v, position=_f32(tuple(a + b for a, b in zip(turned(v.position, degrees), shift))))
+                    for k, v in source.vertices.items()}
+        assembly = build_islands(run_pass_1_relations(run_pass_0(replace(source, vertices=vertices))))
+        assert len(assembly.islands) == islands, (degrees, shift)
 
 
 def _facade(noise, bevel):
@@ -211,7 +255,7 @@ def test_removed_and_replaced_directives_keep_their_sources():
     for k in plan.belt.outer_cuts | plan.belt.rejoined:
         d = decisions[k]
         history = d.directive_history
-        stages = ["bevel_joins"] + (["cycle_cut"] if k in plan.belt.rejoined else []) + ["belt_cut"]
+        stages = ["bevel_joins"] + ([] if k in plan.belt.rejoined else ["belt_cut"])
         assert [change.stage for change in history] == stages
         assert d.original_directive is history[0].before
         assert all(a.after is b.before for a, b in zip(history, history[1:]))

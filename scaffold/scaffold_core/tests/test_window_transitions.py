@@ -10,7 +10,7 @@ from math import cos, pi, sin
 
 import pytest
 
-from scaffold_core.layer_4_features.model import FeatureConstraintKind, WindowProfile
+from scaffold_core.layer_4_features.model import WindowProfile
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features
 from scaffold_core.tests.fixtures.perforated_wall import make_perforated_wall_source
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
@@ -54,8 +54,8 @@ def test_two_openings_keep_their_whole_support_occurrences(reverse, rotated):
     topology = c.topology_snapshot
     t, = c.feature_snapshot.transitions
     reading = t.reading
-    assert isinstance(reading, WindowProfile) and t.kind is FeatureConstraintKind.FRAME_TRANSFER
-    assert not c.feature_snapshot.constraints
+    assert isinstance(reading, WindowProfile)
+    assert not c.feature_snapshot.forms
     assert len(reading.hole_loop_ids) == 2
     assert t.patch_chain_ids == reading.rail_a_patch_chain_ids + reading.rail_b_patch_chain_ids
     assert len(t.patch_chain_ids) == len(t.rail_a_supports + t.rail_b_supports) == 6
@@ -126,5 +126,5 @@ def test_the_tolerance_not_the_placement_decides_whether_a_perforated_wall_is_fl
         source = moved(_sagging_wall(sag), 0., offset)
         assert envelope_ratio(source) <= 3000
         context = run_pass_2_features(run_pass_1_relations(run_pass_0(source)))
-        made = [t for t in context.feature_snapshot.transitions if t.kind is FeatureConstraintKind.FRAME_TRANSFER]
+        made = context.feature_snapshot.transitions
         assert bool(made) is transfer, offset

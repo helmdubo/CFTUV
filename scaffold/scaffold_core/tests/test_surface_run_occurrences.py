@@ -11,15 +11,16 @@ from math import cos, dist, pi, sin
 
 import pytest
 
-from scaffold_core.pipeline.inspection import graph_records
 from scaffold_core.layer_3_relations.build import build_relation_snapshot
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind
 from scaffold_core.layer_4_features.model import FeatureOptions
+from scaffold_core.layer_5_runtime.islands import seam_rigidity
 from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
-from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
+from scaffold_core.pipeline.quilt_plan import solve_quilts
+from scaffold_core.tests.fixtures.planning import plan_quilts
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
-from scaffold_core.tests.test_layer_5_quilt_ladders import _rounded
+from scaffold_core.tests.test_layer_5_quilts import ROUNDED, UP, _context as _filtered
 from scaffold_core.user_filters.model import FilterOptions
 
 
@@ -43,7 +44,6 @@ def test_equal_competing_node_continuations_cannot_choose_an_end_of_the_diameter
     ctx, result = _solve(_mesh("half", vertices, cap + wall if cap_first else wall + cap,
                                tuple(zip(high, high[1:]))))
     assert len(result.uv_cut_chain_ids) == 1 and not result.stitched_chain_ids
-    assert all(len(f.patch_ids) == 1 for f in ctx.relation_snapshot.connected_direction_families)
 
 
 def _tube(n, caps_first, seam):
@@ -74,9 +74,8 @@ def test_caps_and_cut_side_keep_separate_shape_and_own_tangents(n, caps_first, s
     assert len({round(y, 8) for y in v}) == 2
     assert max(u) - min(u) == pytest.approx(2*n*sin(pi/n))
     assert max(v) - min(v) == pytest.approx(1.)
-    assert all(len(f.patch_ids) == 1 for f in rel.connected_direction_families)
+    assert not any(hinge for _, hinge in rel.line_lattice.following.values())
     fans = {(f.patch_id, f.vertex_id): f for f in ctx.geometry_facts.local_face_fan_facts.values()}
-    samples = graph_records(top, ctx.geometry_facts, rel).patch_chain_endpoint_samples
     for pc in top.patch_chains.values():
         if len(top.chains[pc.chain_id].source_edge_ids) == 1:
             continue
@@ -85,19 +84,16 @@ def test_caps_and_cut_side_keep_separate_shape_and_own_tangents(n, caps_first, s
         assert all(e.shape_kind is expected and any(e.direction) for e in runs)
         assert all(a.end_source_vertex_id == b.start_source_vertex_id for a, b in zip(runs, runs[1:]))
         for run, vertex, role in ((runs[0], pc.start_vertex_id, "START"), (runs[-1], pc.end_vertex_id, "END")):
-            sample, = [s for s in samples
-                       if s.directional_evidence_id == run.id and s.endpoint_role.value == role]
-            assert sample.vertex_id == vertex
+            end = run.start_source_vertex_id if role == "START" else run.end_source_vertex_id
+            assert top.vertices[vertex].source_vertex_ids == (end,)
             assert run.source_edge_ids[0] in {
                 edge for f in fans[pc.patch_id, vertex].source_face_ids for edge in ctx.source_snapshot.faces[f].edge_ids
             }
-            sign = 1 if role == "START" else -1
-            assert sample.tangent_away_from_vertex == pytest.approx(tuple(sign*x for x in run.direction))
 
 
 @pytest.mark.parametrize("marked", (False, True))
 def test_segment_numbers_do_not_choose_a_walk_or_a_side(marked):
-    ctx = _rounded()[1] if marked else _solve(_tube(72, True, 5))[0]
+    ctx = _filtered(ROUNDED, UP) if marked else _solve(_tube(72, True, 5))[0]
     geometry = ctx.geometry_facts
     changed = replace(geometry, chain_facts={
         key: replace(f, segments=tuple(replace(s, segment_index=1000 - 3*s.segment_index) for s in f.segments))
@@ -108,7 +104,8 @@ def test_segment_numbers_do_not_choose_a_walk_or_a_side(marked):
         return [(e.patch_chain_id, e.source_edge_ids, e.shape_kind, e.start_source_vertex_id, e.end_source_vertex_id)
                 for e in r.patch_chain_directional_evidence]
 
-    rel = build_relation_snapshot(ctx.topology_snapshot, changed)
+    # The lattice reads a segment by its place in the Chain, the index Layer 2 gives it: it keeps the real one.
+    rel = replace(build_relation_snapshot(ctx.topology_snapshot, changed), line_lattice=ctx.relation_snapshot.line_lattice)
     assert walk(ctx.relation_snapshot) == walk(rel)
     assert ctx.relation_snapshot.run_endpoint_junctions == rel.run_endpoint_junctions
     previous = run_skeleton_solve(ctx)
@@ -168,7 +165,7 @@ def test_tangent_or_continuing_panel_cannot_turn_a_conical_rim_into_a_line(n, de
         faces.append((a[-1], "low", "high", b[-1]))
     edge = -1 if extension else 0
     ctx, result = _solve(_mesh("frustum", vertices, faces, ((a[edge], b[edge]),)))
-    assert not ctx.feature_snapshot.constraints
+    assert not ctx.feature_snapshot.forms
     sk, = result.skeletons
     curves = [e for e in ctx.relation_snapshot.patch_chain_directional_evidence
               if e.shape_kind is PatchChainShapeKind.SURFACE_CURVE]
@@ -207,5 +204,4 @@ def test_two_surface_lines_transport_only_across_a_physical_hinge(kink):
     hinge, = rel.patch_adjacencies.values()
     sides = [e for e in rel.patch_chain_directional_evidence if e.parent_chain_id == hinge.chain_id]
     assert len(sides) == 2 and all(e.shape_kind is PatchChainShapeKind.SURFACE_LINE for e in sides)
-    shared = [c for f in rel.connected_direction_families for c in f.crossing_records if c.kind == "SHARED_CHAIN"]
-    assert len(shared) == int(kink == 0.)
+    assert (str(hinge.chain_id) in seam_rigidity(ctx).straight_chain_ids) == (kink == 0.)

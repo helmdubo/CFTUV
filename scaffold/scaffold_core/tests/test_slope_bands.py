@@ -13,16 +13,18 @@ import pytest
 from scaffold_core.layer_5_runtime.islands import build_islands, compile_quilt_topology
 from scaffold_core.layer_5_runtime.pins import solve_quilt_topology
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
-from scaffold_core.pipeline.slope_bands import check_slope_frames, plan_slope_bands, slope_axes
+from scaffold_core.pipeline.slope_bands import check_slope_frames, slope_axes
+from scaffold_core.tests.fixtures.planning import plan_slope_bands
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.user_filters.model import FilterOptions, SeamDirectiveKind
 
 
-def _pitch(*, reverse=False, missing=False, scale=1., double=False, kink=False):
+def _pitch(*, reverse=False, missing=False, scale=1., double=False, kink=False, ends=None):
     positions = {}
     for i, (x, z) in enumerate(((0., 0.), (.15, .6), (.35, 1.), (1.35, 1.))):
         for tag, y, dz in (("a", 0., 2.), ("b", -4., 0.), ("c", 4., 0.)):
             positions[f"{tag}{i}"] = (scale * x, scale * y, scale * (z + dz))
+    positions.update(ends or {})
     if kink:
         positions["b1"] = (.15 * scale, -3. * scale, .6 * scale)
     faces = [("a0", "b0", "c0")]
@@ -115,6 +117,18 @@ def test_user_decision_at_a_transverse_contact_protects_the_whole_band(kind):
     assert plan_slope_bands(protected) == (protected, ())
 
 
+@pytest.mark.parametrize("ends", [
+    # The far rail of the second panels spreads: it is their longest side, so the near one is not their direction.
+    dict(b2=(.35, -7., 1.), c2=(.35, 7., 1.)),
+    # Every rail after the first draws in: the near rail of the first panels is their longest side, the far one is
+    # steeper.
+    dict(b1=(.15, -2.5, .6), c1=(.15, 2.5, .6), b2=(.35, -2.5, 1.), c2=(.35, 2.5, 1.), b3=(1.35, -2.5, 1.),
+         c3=(1.35, 2.5, 1.)),
+])
+def test_the_rails_of_a_panel_are_parallel_and_run_along_its_main_direction(ends):
+    assert plan_slope_bands(_pitch())[1] and not plan_slope_bands(_pitch(ends=ends))[1]
+
+
 def test_topology_and_filter_agreement_cannot_replace_a_missing_rail_direction():
     context = _pitch(kink=True)
     regular = _pitch()
@@ -166,7 +180,7 @@ def test_axis_requires_the_actual_longitudinal_tree_and_cuts():
         with pytest.raises(ValueError, match="SLOPE_BAND_INVALID_SKELETON"):
             check_slope_frames(bands, invalid)
     centre = result.assembly.island_by_patch_id[band.centre_patch_id]
-    for target, field in ((island, "rail_frame_conflicts"), (centre, "node_frame_mismatches")):
+    for target, field in ((island, "line_frame_conflicts"), (centre, "node_frame_mismatches")):
         conflicting = tuple(replace(s, **{field: ("conflict",)}) if s.island_id == target else s
                             for s in result.skeletons)
         with pytest.raises(ValueError, match="SLOPE_BAND_FRAME_CONFLICT"):

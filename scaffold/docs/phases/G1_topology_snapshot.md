@@ -18,7 +18,6 @@ Forbidden in G1:
 - Layer 3 Relations
 - Layer 4 Feature Grammar
 - Layer 5 Runtime/Solve
-- AlignmentClass
 - WorldOrientation
 - FeatureRule / FeatureCandidate / FeatureInstance / FeatureConstraint
 - UV transfer
@@ -105,9 +104,6 @@ with diagnostics for:
 - SEAM_SELF;
 - non-manifold chains;
 - missing/degraded topology.
-
-ScaffoldJunction is not a Layer 1 topology deliverable. It is reserved for a
-future Layer 3 graph-level classification overlay on existing ScaffoldNode.
 
 ## Acceptance
 

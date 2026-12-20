@@ -12,24 +12,28 @@ from types import SimpleNamespace
 import pytest
 
 from scaffold_core.layer_5_runtime import axis_solve
+from scaffold_core.layer_5_runtime.islands import build_islands
 from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
+from scaffold_core.layer_5_runtime.skeleton import build_island_skeletons
 from scaffold_core.layer_5_runtime.structural_rows import _polygon_issue, _sites, _validate_move
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.run_corner_sheets import _sheet, make_folded_sheet_source
 
 
-def _notch(*, stitched=False, reverse=False, seams=(), bend=0.0, warp=0.0, skew=0.0015):
+def _notch(*, stitched=False, reverse=False, seams=(), bend=0.0, warp=0.0, skew=0.00009, lean=0.0):
     # e-f-g-h is the straight side of a lintel. f-g is the axis run, e and
-    # h are stations, e-f and g-h are internal edges over the two legs.
+    # h are stations, e-f and g-h are internal edges over the two legs. The lower sides lean by skew, less than tau of
+    # their length: they lie on the axis and drop it, and the stations above them feel it.
     points = {
         "a": (0., 0., 0.), "b": (1., -skew, 0.), "c": (3., 0., 0.), "d": (4., 0., 0.),
-        "e": (0., 2. - bend, 0.), "f": (1., 2., 0.), "g": (3., 2., 0.), "h": (4., 2. - bend, 0.),
+        "e": (0., 2. - bend, 0.), "f": (1., 2. + lean, 0.), "g": (3., 2. + 3 * lean, 0.), "h": (4., 2. + 4 * lean - bend, 0.),
         "i": (0., 3., warp), "j": (4., 3., 0.),
     }
     faces = {"bridge": tuple("efghji"), "left": tuple("abfe"), "right": tuple("cdhg")}
     if stitched:
-        points.update(k=(-1., 0., 0.), l=(-1., 3., 0.))
-        faces["side"] = tuple("kaeil")
+        # The wing reaches 3 m lower, so its far side is the longest line and the rows lie on AXIS_A.
+        points.update(k=(-1., -3., 0.), l=(-1., 3., 0.), m=(0., -3., 0.))
+        faces["side"] = tuple("kmaeil")
         seams = (("a", "e"), ("e", "i"))
     if reverse:
         faces = {fid: loop[::-1] for fid, loop in faces.items()}
@@ -47,7 +51,7 @@ def test_existing_run_aligns_both_stations_with_original_fractions_and_frame_gau
     assert after.row_diagnostics == (f"ROW_ALIGNED island:0 bridge {name} edge:e_f_g",)
     old = {p.source_vertex_id: p.uv[index] for p in before.vertices}
     new = {p.source_vertex_id: p.uv[index] for p in after.vertices}
-    assert abs(old["e"] - old["f"]) > 0.0005
+    assert abs(old["e"] - old["f"]) > 2.e-5
     assert [new[v] for v in "efgh"] == pytest.approx([new["f"]] * 4, abs=1e-10)
     assert new["e"] == pytest.approx((new["a"] + 2 * new["i"]) / 3)
     assert new["h"] == pytest.approx((new["d"] + 2 * new["j"]) / 3)
@@ -59,7 +63,7 @@ def test_existing_run_aligns_both_stations_with_original_fractions_and_frame_gau
     assert after.uv_cut_source_edge_ids == before.uv_cut_source_edge_ids
     assert after.stitched_chain_ids == before.stitched_chain_ids
     assert not after.axis_parallel_violations and not after.node_frame_mismatches
-    assert not after.seam_length_mismatches and not after.rail_frame_conflicts
+    assert not after.seam_length_mismatches and not after.line_frame_conflicts
     a, b = before.skeletons[0], after.skeletons[0]
     assert a.node_by_run_end == b.node_by_run_end
     assert a.orientation_by_run == b.orientation_by_run
@@ -69,8 +73,17 @@ def test_existing_run_aligns_both_stations_with_original_fractions_and_frame_gau
         assert sum(x.coordinate_by_node.values()) == pytest.approx(sum(y.coordinate_by_node.values()), abs=1e-10)
 
 
-@pytest.mark.parametrize("options", [{"bend": 0.002}, {"seams": (("e", "f"), ("g", "h"))}, None])
-def test_no_row_for_a_bend_patch_boundary_or_unframed_sheet(options):
+def test_the_drift_of_a_row_is_measured_from_the_frame_where_there_is_one():
+    context, seen = _notch(stitched=True), []
+    build_island_skeletons(context, build_islands(context), row_solver=lambda s, *rest: seen.append((s, rest[2])) or s)
+    (skeleton, reference), = seen
+    assert skeleton.frame == "UNFOLDED"
+    solved = {a.axis: a.coordinate_by_node for a in (skeleton.axis_a, skeleton.axis_b)}
+    assert max(abs(reference[axis][n] - x) for axis, nodes in solved.items() for n, x in nodes.items()) > 2.e-5
+
+
+@pytest.mark.parametrize("options", [{"bend": 0.002}, {"lean": 0.0005}, {"seams": (("e", "f"), ("g", "h"))}, None])
+def test_no_row_for_a_bend_a_leaning_run_patch_boundary_or_unframed_sheet(options):
     context = _notch(**options) if options else run_pass_1_relations(run_pass_0(make_folded_sheet_source()))
     assert run_skeleton_solve(context) == run_skeleton_solve(context, structural_rows=True)
 
@@ -111,6 +124,18 @@ def _axis(edges, frame):
     ends = {(i, end): node for i, (a, b, _, _) in enumerate(edges) for end, node in (("START", a), ("END", b))}
     fit = axis_solve.fit_axis("AXIS_A", runs, roles, signs, ends)
     return axis_solve.solve_axis(fit, [], 0.001, frame), frame, 0.001
+
+
+def test_a_group_left_without_a_place_does_not_stop_a_row_of_the_placed_one():
+    """Without a frame only one group of an axis is placed (axis_solve._place_groups); its rows align all the same."""
+    solve, _, drift = _axis([
+        ("base", "a", .9998, "AXIS_A"), ("base", "b", 1.0002, "AXIS_A"), ("far", "end", 1., "AXIS_A"),
+    ], None)
+    assert len(solve.equations) == 3 and solve.coordinate_by_node.keys() == {"base", "a", "b"}
+    after, reason = axis_solve.align_axis_rows(
+        solve, solve.coordinate_by_node, drift, [({"a": 1.}, {"b": 1.})], set())
+    assert not reason and after.coordinate_by_node["a"] == pytest.approx(after.coordinate_by_node["b"])
+    assert after.coordinate_by_node.keys() == solve.coordinate_by_node.keys()
 
 
 def test_frame_drift_checked_on_indirectly_moved_component_members():

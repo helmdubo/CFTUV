@@ -36,7 +36,6 @@ class PatchGeometryFacts:
     # normal): the area for a planar patch, about 0 when they cancel.
     area_vector_length: float
     normal_error_radians: float = 0.0
-    area_vector_error: Vector3 = (0.0, 0.0, 0.0)
     # Unit normal and angular uncertainty of each face in source-face order.
     face_normals: tuple[tuple[Vector3, float], ...] = ()
     face_areas: tuple[float, ...] = ()
@@ -71,14 +70,9 @@ class ChainGeometryFacts:
     chord_length: float
     chord_direction: Vector3
     straightness: float
-    detour_ratio: float
     shape_hint: ChainShapeHint = ChainShapeHint.UNKNOWN
     source_vertex_run: tuple[SourceVertexId, ...] = ()
     segments: tuple[ChainSegmentGeometryFacts, ...] = ()
-    # Plane the chain's vertices lie in; None when they are collinear.
-    plane_normal: Vector3 | None = None
-    # Largest vertex distance from that plane through the vertex mean.
-    plane_deviation: float = 0.0
     # Largest vertex distance from the chord line.
     chord_deviation: float = 0.0
     # Area vector of the chain closed by its chord (Newell sum), walked
@@ -93,10 +87,6 @@ class PatchChainGeometryFacts:
     patch_chain_id: PatchChainId
     chain_id: ChainId
     patch_id: PatchId
-    # asin(|dot(chain plane normal, side face normal)|) over the chain edges;
-    # None when the chain has no plane or no side face is known.
-    tilt_min: float | None = None
-    tilt_max: float | None = None
     # Per chain segment, in segment order: the source face of this patch on
     # this side of the edge, and its unit normal; None when not determinable.
     segment_side_face_ids: tuple[SourceFaceId | None, ...] = ()
@@ -126,7 +116,6 @@ class LocalFaceFanGeometryFacts:
     vertex_id: VertexId
     source_vertex_id: SourceVertexId
     source_face_ids: tuple[SourceFaceId, ...]
-    area: float
     normal: Vector3
     interior_angle_sum: float
     angle_error_radians: float = 0.0
@@ -139,6 +128,4 @@ class GeometryFactSnapshot:
     vertex_facts: Mapping[VertexId, VertexGeometryFacts] = field(default_factory=dict)
     local_face_fan_facts: Mapping[str, LocalFaceFanGeometryFacts] = field(default_factory=dict)
     patch_chain_facts: Mapping[PatchChainId, PatchChainGeometryFacts] = field(default_factory=dict)
-    # 3D length of every source edge of the model's faces (chain or interior edge alike).
-    edge_length_by_source_edge: Mapping[SourceEdgeId, float] = field(default_factory=dict)
     diagnostics: tuple[Diagnostic, ...] = ()

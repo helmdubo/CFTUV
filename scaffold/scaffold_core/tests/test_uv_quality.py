@@ -157,6 +157,36 @@ def test_thin_neighbours_agree_on_a_long_shared_diagonal():
     assert measure_uv_quality(rows)[0].valid
 
 
+@pytest.mark.parametrize("height,uv,unresolved", [
+    (.5, "flat", 1), (1., "flat", 1), (1.01, "flat", 0), (2 ** 22, "flat", 0),  # in stored steps of the sheet
+    (.5, "point", 0),  # the longest edge is lost as well
+])
+def test_only_a_height_below_the_stored_step_excuses_a_collapse(height, uv, unresolved):
+    v = 1.125  # binary32 keeps it in steps of 2 ** -23
+    step = 2. ** -23
+    # Near the origin the source height is exact: only the sheet can lose it.
+    thin = ((0., 0., 0.), (1., 0., 0.), (.5, height * step, 0.))
+    flat = {"flat": ((0., v), (1., v), (.5, v)), "point": ((.5, v),) * 3}[uv]
+    sound = (0, 0, XYZ, UV[:3])
+    q = measure_uv_quality([sound, (0, 1, thin, flat)])[0]
+    assert (q.collapsed, q.unresolved, q.invalid_faces) == (1, unresolved, {1})
+    assert measure_uv_quality([(0, 1, thin, flat)])[0].unresolved == 0  # no sound triangle, no density
+
+
+def test_a_source_height_inside_its_own_rounding_excuses_a_collapse_and_a_flip_is_never_excused():
+    # f1318 of building_walls: 0.53 um high, its positions stored in steps of 3.8 um.
+    thin = ((11.22207260131836, 21.921619415283203, 34.179290771484375),
+            (14.78035831451416, 21.92161750793457, 34.17928695678711),
+            (10.72207260131836, 21.921619415283203, 34.179290771484375))
+    v = 1.1630792617797852
+    sound = (0, 0, XYZ, tuple((x / 4, y / 4) for x, y in UV[:3]))
+    u = [(x - thin[2][0]) / 4 for x, _, _ in thin]
+    q = measure_uv_quality([sound, (0, 1, thin, tuple((x, v) for x in u))])[0]
+    assert (q.collapsed, q.unresolved, q.flipped) == (1, 1, 0)
+    sides = [measure_uv_quality([sound, (0, 1, thin, ((u[0], v + s * 1.e-6), (u[1], v), (u[2], v)))])[0] for s in (1, -1)]
+    assert sorted(q.flipped for q in sides) == [0, 1] and not any(q.unresolved for q in sides)
+
+
 def test_new_collapse_is_distinct_from_an_originally_flat_triangle():
     line = ((0., 0.), (1., 0.), (2., 0.))
     original = ((0., 0., 0.), (1., 0., 0.), (2., 0., 0.))
@@ -345,25 +375,6 @@ def test_wall_readback_rejects_broken_stitch_or_foreign_capture(monkeypatch, fai
         check_wall_uvs(mesh, solve, {"Q"}, info)
 
 
-def test_combined_stretch_uses_all_triangles_instead_of_the_worse_island_percentile():
-    rows = [(int(i == 99), i, XYZ, ((200 * i, 0), (201 * i + 1, 0), (200 * i, 1))) for i in range(100)]
-    large, small = measure_uv_quality(rows).values()
-    whole = measure_uv_quality((0, *row[1:]) for row in rows)[0]
-    assert small.stretch_p95 == 100 and large.stretch_p95 == 95
-    assert large.combined_stretch_p95(small) == small.combined_stretch_p95(large) == whole.stretch_p95 == 96
-    assert large.stretches == tuple(range(1, 100))
-
-
-def test_combined_stretch_rejects_empty_and_partial_samples():
-    flat = (UV[0],) * 3
-    whole, empty, partial = measure_uv_quality([
-        (0, 0, XYZ, UV), (1, 1, XYZ, flat), (2, 2, XYZ, UV), (2, 3, XYZ, flat),
-    ]).values()
-    for incomplete in (empty, partial):
-        with pytest.raises(ValueError, match="INCOMPLETE_STRETCH_SAMPLES"):
-            whole.combined_stretch_p95(incomplete)
-
-
 def _stage():
     # Quad joined to a triangle at e1. The quad tessellates along 1-3, not 0-2.
     obj = SimpleNamespace
@@ -408,10 +419,11 @@ def test_readback_uses_actual_loop_tessellation_and_checks_neighbouring_cuts():
     assert report.worst_loops == (1, 2, 3)
 
 
-def test_readback_also_rejects_a_weld_across_a_cut_inside_one_quilt():
+def test_a_cut_inside_one_quilt_may_close_but_does_not_hold_the_quilt_together():
+    """A cut lets its banks part, it does not ask them to. Whether they overlap is measured on the faces."""
     mesh, result, uv, _ = _stage()
     result.uv_cut_source_edge_ids = {"e1"}
-    with pytest.raises(ValueError, match="BEVEL_JOIN_UNEXPECTED_STITCH e1"):
+    with pytest.raises(ValueError, match="BEVEL_JOIN_DISCONNECTED"):  # e1 is the only contact of the two faces
         measure_quilt_uvs(mesh, result, {"Q"})
     uv[4].vector = (1.1, 1.)
     with pytest.raises(ValueError, match="BEVEL_JOIN_DISCONNECTED"):

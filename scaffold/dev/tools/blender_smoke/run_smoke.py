@@ -26,23 +26,19 @@ TABLE_COLUMNS = (
     ("object", 30),
     ("faces", 5),
     ("patches", 7),
-    ("families", 8),
-    ("family_max", 10),
-    ("opposite_side_families", 3),
     ("islands", 7),
     ("rigid_islands", 5),
     ("pinned", 6),
     ("oblique_runs", 5),
-    ("unordered_island_rails", 5),
+    ("closed_island_lines", 5),
     ("solve_diagnostics", 4),
     ("residual_max", 8),
     ("ms", 6),
 )
 COLUMN_TITLES = {
-    "opposite_side_families": "opp",
     "rigid_islands": "rigid",
     "oblique_runs": "obliq",
-    "unordered_island_rails": "unord",
+    "closed_island_lines": "closed",
     "solve_diagnostics": "diag",
 }
 

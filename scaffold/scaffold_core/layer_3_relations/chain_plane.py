@@ -11,7 +11,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable
 
-from scaffold_core.ids import PatchChainId
 from scaffold_core.layer_1_topology.model import PatchChain
 from scaffold_core.layer_2_geometry.facts import Vector3
 from scaffold_core.layer_2_geometry.measures import COLLINEAR_SINE, group_plane, segment_problem
@@ -21,7 +20,6 @@ from scaffold_core.layer_2_geometry.measures import COLLINEAR_SINE, group_plane,
 class ChainPlane:
     """Deviation from a candidate plane through the distinct source vertices' mean."""
 
-    use_ids: tuple[PatchChainId, ...]
     status: str
     normal: Vector3 | None = None
     deviation: float = 0.0
@@ -60,30 +58,12 @@ def start_offset(top, use, vertices, count):
     return 0
 
 
-def oriented_segments(top, geometry, use):
-    sign = use.orientation_sign
-    facts = geometry.chain_facts.get(use.chain_id)
-    side = geometry.patch_chain_facts.get(use.id)
-    edges = top.chains[use.chain_id].source_edge_ids[::sign]
-    vertices = facts.source_vertex_run[::sign] if facts else ()
-    faces = side.segment_side_face_ids[::sign] if side else ()
-    normals = side.segment_side_normals[::sign] if side else ()
-    i = start_offset(top, use, vertices, len(edges))
-    if i:
-        vertices = vertices[i:] + vertices[1:i + 1]
-        edges = edges[i:] + edges[:i]
-        faces = faces[i:] + faces[:i]
-        normals = normals[i:] + normals[:i]
-    return edges, vertices, faces, normals
-
-
 def measure_chain_plane(context, uses: Iterable[PatchChain], spans=()) -> ChainPlane:
     """Keep both sides of shared chains in the evidence, counting each point once."""
     uses = tuple(uses)
-    ids = tuple(use.id for use in uses)
 
     def unresolved(reason: str) -> ChainPlane:
-        return ChainPlane(ids, "UNRESOLVED", reason=reason)
+        return ChainPlane("UNRESOLVED", reason=reason)
 
     topology, geometry = context.topology_snapshot, context.geometry_facts
     if not uses:
@@ -113,7 +93,7 @@ def measure_chain_plane(context, uses: Iterable[PatchChain], spans=()) -> ChainP
         return unresolved("INCONSISTENT_POSITION")
     normal, deviation, extent = measurement
     if normal is None:
-        return ChainPlane(ids, "COLLINEAR", extent=extent, reason="NO_UNIQUE_PLANE")
+        return ChainPlane("COLLINEAR", extent=extent, reason="NO_UNIQUE_PLANE")
     if deviation > COLLINEAR_SINE * extent:
-        return ChainPlane(ids, "NONPLANAR", normal, deviation, extent, "OUT_OF_PLANE")
-    return ChainPlane(ids, "PLANAR", normal, deviation, extent)
+        return ChainPlane("NONPLANAR", normal, deviation, extent, "OUT_OF_PLANE")
+    return ChainPlane("PLANAR", normal, deviation, extent)

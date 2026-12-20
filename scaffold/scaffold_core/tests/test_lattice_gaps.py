@@ -24,20 +24,20 @@ Rules:
 import sys
 from collections import Counter, defaultdict
 from dataclasses import fields, replace
-from math import fsum, isclose, pi, radians, tan
+from math import cos, fsum, isclose, pi, radians, sin, tan
 from types import SimpleNamespace
 
 import pytest
 
 from scaffold_core.layer_3_relations import line_lattice
 from scaffold_core.layer_3_relations.chain_refinement import side_status_index
-from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind, chord_errors, partition_lines
+from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind
 from scaffold_core.layer_3_relations.loop_sides import loop_sides
 from scaffold_core.layer_3_relations.model import RunCornerKind
 from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE, structural_match
-from scaffold_core.layer_3_relations.scaffold_rails import PatchChainLines
+from scaffold_core.layer_5_runtime.frame_free import chord_errors, island_groups
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
-from scaffold_core.pipeline.inspection import inspect_lattice
+from scaffold_core.pipeline.display.inspection import inspect_lattice
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.chain_shape_surfaces import make_folded_strip_with_cap_source
 from scaffold_core.tests.fixtures.lattice_meshes import make_box_corner_source, make_saddle_source
@@ -76,7 +76,7 @@ def test_bent_wall_ring_keeps_its_frame_transfer_records():
         return list(_signature(_bent_ring(*case), f"{case}")["features"])
 
     reference = records(0, 0, 0.)
-    premise([r[:3] for r in reference] == [("Transition", "FRAME_TRANSFER", "patch:seed:f0")],
+    premise([r[:2] for r in reference] == [("Transition", "patch:seed:f0")],
             "the bent wall has one transfer")
     cases = {(um, seed, offset): records(um, seed, offset)
              for um in (1, 10) for seed in (200, 201) for offset in (0., 64., 200.)}
@@ -211,8 +211,8 @@ def _leaning_quad(degrees, width=3., height=2.):
 
 
 def test_the_chord_veto_never_drops_a_right_corner_line_silently():
-    # K6, closed by LAT-4: the chord veto moved into Layer 5 (frame_free.veto_right_corners), which names each
-    # corner it leaves out (RIGHT_CORNER_VETOED, test_support_axes); partition_lines ties every corner it gets.
+    # K6, closed by LAT-4: the chord veto is of Layer 5 (frame_free.island_groups), which names each corner it
+    # leaves out (RIGHT_CORNER_VETOED, test_support_axes) and ties every other.
     context = relations(_leaning_quad(.5))
     relations_ = context.relation_snapshot
     corners = relations_.run_corner_relations
@@ -221,15 +221,21 @@ def test_the_chord_veto_never_drops_a_right_corner_line_silently():
     patch, = {e.patch_id for e in relations_.patch_chain_directional_evidence}
     lattice = patch_lattice(context, patch)
     premise(set(lattice.values()) == {0, 1}, "the patch lattice, which reads no chord, groups every line")
-    # partition_lines over the same lines as the Layer 5 island calls it: chords within its drift veto a corner.
+    # island_groups over the same lines as the Layer 5 island calls it: chords within its drift veto a corner.
     runs = tuple(e for e in relations_.patch_chain_directional_evidence if e.patch_id == patch)
     line_of = {run: line for line in lattice for run in line}
     lengths = {line: fsum(e.length for e in runs if e.id in line) for line in lattice}
     drift = STRUCTURAL_TOLERANCE * max(e.length for e in runs)  # the solver uses 1e-3 per span
     chords = {run for run, error in chord_errors(runs, context.geometry_facts).items() if error <= drift}
-    groups = partition_lines(runs, line_of, lengths, corners, chords=chords, drift=drift)
-    cornered = {run for c in corners for run in (c.first_directional_evidence_id, c.second_directional_evidence_id)}
-    assert sorted(run for line in lattice if line not in groups for run in line if run in cornered) == []
+    ends = [(c.first_directional_evidence_id, c.second_directional_evidence_id) for c in corners]
+    for measured in ((), chords):  # nothing disproves a corner; the chords disprove two
+        notes = []
+        groups = island_groups(runs, line_of, lengths, corners, (), notes, chords=measured, drift=drift,
+                               direction_by_run=relations_.line_lattice.direction_by_run, flat={patch})
+        kept = [pair for pair in ends if not any(f"{' / '.join(pair)}:" in note for note in notes)]
+        assert len(ends) - len(kept) == len(notes) == (2 if measured else 0)
+        # Both lines of every corner that is not named have an axis, and not the same one.
+        assert all({groups.get(line_of[a]), groups.get(line_of[b])} == {"AXIS_A", "AXIS_B"} for a, b in kept)
     # And the island (Layer 5): the veto names each right corner its chords leave out, in its skeleton (INFO).
     from scaffold_core.layer_5_runtime.frame_free import RIGHT_CORNER_VETOED
     _, _, result = solve(_leaning_quad(.5))
@@ -242,27 +248,29 @@ def test_the_chord_veto_never_drops_a_right_corner_line_silently():
 SOURCE_ORDER = (5, 6, 7, 8, 1, 2, 3, 4)  # the first rectangle in source order has the larger ids
 
 
-def _two_rectangles(eps):
-    """partition_lines over two disconnected right-corner rectangles in SOURCE_ORDER; L1 longer by a relative eps."""
-    lengths = {f"L{i}": 2. if i % 2 else 1. for i in SOURCE_ORDER}
+def _two_rectangles(eps, first=(2., 1.)):
+    """island_groups over two disconnected right-corner rectangles in SOURCE_ORDER; L1 longer by a relative eps.
+    The rectangle L1-L4 is 2 x 1 m, L5-L8 has the sides first."""
+    lengths = {f"L{i}": (first if i > 4 else (2., 1.))[(i + 1) % 2] for i in SOURCE_ORDER}
     lengths["L1"] *= 1 + eps
     runs = [SimpleNamespace(id=f"r{i}", length=lengths[f"L{i}"], patch_id="p", loop_id="l") for i in SOURCE_ORDER]
     corners = [SimpleNamespace(kind=RunCornerKind.RIGHT, first_directional_evidence_id=f"r{base + k + 1}",
                                second_directional_evidence_id=f"r{base + (k + 1) % 4 + 1}", interior_angle_sum=pi / 2)
                for base in (4, 0) for k in range(4)]
-    return partition_lines(runs, {f"r{i}": f"L{i}" for i in SOURCE_ORDER}, lengths, corners)
+    roles = island_groups(runs, {f"r{i}": f"L{i}" for i in SOURCE_ORDER}, lengths, corners, (), [])
+    return {line: ("AXIS_A", "AXIS_B").index(role) for line, role in roles.items()}
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-II LAT-7: supports equal within tau give the island support to the first in source order [K5; "
-    "partition_lines without a rank is the solver's path (frame_free.bipartition_families): _support_seed ties by "
-    "isclose 1e-9, then by the smallest id. The lattice (rank by tiers and the Layer 0 edge order) passes since "
-    "LAT-4; the island's seed is not changed in phase I, debt in lattice_budget.json]"))
 def test_supports_equal_within_tolerance_keep_the_support_of_source_order():
+    # Closed by CUT-8a (K5): the solver ties its seed by tau.
     cases = {eps: _two_rectangles(eps) for eps in (0., 1.e-9, 6.e-8, 1.e-6)}
     premise(STRUCTURAL_TOLERANCE > 2 * 1.e-6, "every eps is within tau")
     premise(all(len(groups) == 4 for groups in cases.values()), "one rectangle is reached")
     assert _differing({"L5": 0, "L6": 1, "L7": 0, "L8": 1}, cases) == {}
+    # Beyond tau there is no tie: the longer rectangle is the support.
+    assert _two_rectangles(4 * STRUCTURAL_TOLERANCE) == {"L1": 0, "L2": 1, "L3": 0, "L4": 1}
+    # The support is the component of the largest total length, not the one of the longest line.
+    assert _two_rectangles(0., first=(1.6, 1.6)) == {"L5": 0, "L6": 1, "L7": 0, "L8": 1}
 
 
 def _tied_firsts(context, source, signature):
@@ -307,6 +315,28 @@ def test_tied_supports_keep_their_lattice_labels(mesh, degrees, offset, microns,
     assert supports == {case: dict.fromkeys(firsts, 0) for case in supports}
     assert actual["lines"] == reference["lines"]
     assert actual["lattice"] == reference["lattice"]
+
+
+def _tier_boundary():
+    """A flat polygon. Two of its sides lie 0.12 rad apart and one is longer by the line tolerance, so float32 puts
+    them in one length tier or in two; the side between them is within the corner tolerance of both."""
+    x, y, points = 0., 0., [(0., 0., 0.)]
+    for length, angle in ((1., .06), (.6, .8), (.5, 0.), (1.5, 2.2), (1. / (1. - 1.e-4), pi - .06)):
+        x, y = x + length * cos(angle), y + length * sin(angle)
+        points.append((x, y, 0.))
+    names = [f"v{i}" for i in range(len(points))]
+    return _mesh("tier", dict(zip(names, points)), [tuple(names)])
+
+
+def test_a_parallel_at_the_length_tier_of_its_anchor_is_marked_where_it_changes():
+    source, found = _tier_boundary(), []
+    for degrees in (0., 13., 40., 77.):
+        for offset in (0., 1., 3., 8.):
+            lattice = relations(moved(source, degrees, offset)).relation_snapshot.line_lattice
+            found.append({frozenset((r.first_run_id, r.second_run_id)): r.uncertain for patch in lattice.patches
+                          for r in patch.relations if r.kind is LatticeRelationKind.PARALLEL})
+    premise(len({frozenset(parallels) for parallels in found}) > 1, "the anchor of the class changes")
+    assert not [(pair, a, b) for a in found for b in found for pair in a.keys() - b.keys() if not a[pair]]
 
 
 # =========================================================================== LAT-5: one graph of lines
@@ -355,25 +385,19 @@ def _counted(monkeypatch, calls, name, original, label=None):
 def test_chain_structure_builds_no_line_graph_of_its_own(monkeypatch):
     context = relations(make_saddle_source())
     calls = Counter()
-    original = PatchChainLines.__init__
-
-    def init(self, *args, **kwargs):
-        calls["PatchChainLines"] += 1
-        original(self, *args, **kwargs)
-
-    monkeypatch.setattr(PatchChainLines, "__init__", init)
     _counted(monkeypatch, calls, "mesh_lattice", line_lattice.mesh_lattice)
+    _counted(monkeypatch, calls, "_steps", line_lattice._steps)
     paths = sys.modules["scaffold_core.layer_3_relations.surface_paths"]
     for name in LINK_MEASURES:
         if callable(paths.__dict__.get(name)):
             monkeypatch.setattr(paths, name, (lambda name, f: lambda *a, **k: (calls.update((name,)), f(*a, **k))[1])(
                 f"surface_paths.{name}", paths.__dict__[name]))
     structure = inspect_chain_structure(context)
-    premise(structure.links and structure.spines, "the saddle has links and spines")
+    premise(structure.links, "the saddle has links")
     assert calls == Counter()
 
 
-STRAIGHT_LINKS = ("CONTINUES", "NO_CROSSING", "AMBIGUOUS")  # a straight continuation, ambiguous when shared
+STRAIGHT_LINKS = ("CONTINUES", "AMBIGUOUS")  # a straight continuation, ambiguous when shared
 BETWEEN_LINES = (*STRAIGHT_LINKS, "ORTHOGONAL", "TURN")  # the statuses of a link between two lines
 
 

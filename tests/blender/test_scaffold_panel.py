@@ -74,14 +74,14 @@ def _maps(mesh):
             for layer in mesh.uv_layers]
 
 
-def _overlay_traits(overlay, obj, base, graph, names):
+def _overlay_traits(overlay, obj, base, graph, names, roles):
     patches = base.topology_snapshot.patches
     tags = [
         ("PLANAR", "RECTANGLE", "PLANAR_WITH_OPENINGS"), ("PLANAR", "RECTANGLE", "BEVEL_STRIP"),
         ("PLANAR", "BEVEL_JUNCTION"), ("CYLINDRICAL", "BAND"), ("VARIABLE_RADIUS", "STRIP"), (),
     ]
     traits = {pid: dict(tags=row) for pid, row in zip(patches, tags, strict=True)}
-    points, counts, _ = overlay._geometry(obj, base, graph, traits, names, {})
+    points, counts, _ = overlay._geometry(obj, base, graph, traits, names, roles, ())
     assert counts["Patches"] == 5 and counts["PatchTotal"] == 6
     assert counts["Planar"] == 3 and counts["Rect"] == 2
     assert counts["Band"] == counts["Strip"] == 1
@@ -100,16 +100,16 @@ def _overlay_traits(overlay, obj, base, graph, names):
     assert not any("Window" in text for text in legend)
     tags = [("TRAPEZOID",), ("CONICAL",), ("STRIP",), ("BAND",), ("RECTANGLE",), ("PLANAR",)]
     traits = {pid: dict(tags=row) for pid, row in zip(patches, tags, strict=True)}
-    points, counts, _ = overlay._geometry(obj, base, graph, traits, names, {})
+    points, counts, _ = overlay._geometry(obj, base, graph, traits, names, roles, ())
     assert counts["Patches"] == counts["PatchTotal"] == 6
     assert all(len(points[key]) == 6 for key in ("Trapezoid", "Cone", "Strip", "Band", "Rect", "Planar"))
     traits[next(iter(patches))] = dict(tags=("BRIDGED_CORNERS", "PLANAR"))
-    points, counts, _ = overlay._geometry(obj, base, graph, traits, names, {})
+    points, counts, _ = overlay._geometry(obj, base, graph, traits, names, roles, ())
     assert counts["Bridged corners"] == 1 and counts["Planar"] == 2
     assert len(points["Bridged corners"]) == 6 and not points["Trapezoid"]
 
 
-def _overlay_surface_lines(overlay, obj, base, graph, traits, names):
+def _overlay_surface_lines(overlay, obj, base, graph, traits, names, roles):
     """A side is drawn by its surface pieces (G0 DD-48, LAT-6a): a surface line Line, with its bends when its
     loop side turns measurably, a surface curve Turns, an unresolved piece Unknown. The loop side status no
     longer draws a curve: a side that is NOT_ONE_SURFACE_LINE but one line piece is a Line."""
@@ -125,7 +125,7 @@ def _overlay_surface_lines(overlay, obj, base, graph, traits, names):
     for use in second.uses:
         spans[use.id] = tuple(replace(span, kind=kinds.UNRESOLVED) for span in spans[use.id])
     pieces = replace(base, relation_snapshot=replace(rel, patch_chain_spans=spans))
-    points, _, labels = overlay._geometry(obj, pieces, graph, traits, names, {})
+    points, _, labels = overlay._geometry(obj, pieces, graph, traits, names, roles, ())
     lines = {text: segments for text, segments, _ in labels}
     assert points["Line · bends"] == lines[names[first.uses[1].id]]
     assert points["Turns"] == lines[names[curve]]
@@ -164,8 +164,8 @@ def _overlay_lattice(overlay, view, obj, base, graph):
     assert not line.intersection(tuple(round(c, 6) for c in p) for key in ("Group 0", "Group 1")
                                  for p in view.points[key])
     captions = [(text, segments) for text, segments, layers in view.labels if layers == {"Lattice"}]
-    families = {line.id: line.direction_family_id.rpartition(":")[2] for p in patches for line in p.lines}
-    assert sorted(text for text, _ in captions) == sorted(f"F{n}" for n in families.values())
+    # The rim of a face turns with the face behind it, so no line of the cube goes on through a hinge.
+    assert sorted(text for text, _ in captions) == sorted(f"L{n}" for n in range(24)) and not lattice.mesh.following
     # Each ring is captioned by its holonomy (LAT-6a): the cube is exact, each ring closes on itself.
     rings = [(text, segments) for text, segments, layers in view.labels if layers == {"Conflicts"}]
     assert len(rings) == 6 and all(text.startswith("ring ") and "mrad" in text for text, _ in rings)
@@ -199,7 +199,7 @@ def _overlay_nodes(overlay, view, obj, base, graph):
     assert overlay._LAYERS["Nodes"] == ("Node", "Bend", "Border", "Defect +", "Defect −") and "Nodes" not in view.hidden
     assert overlay._STYLE["Node"][2] == overlay._STYLE["Bend"][2] == 0 < overlay._STYLE["Border"][2]
     corners = {tuple(round(c, 5) for c in v.co) for v in obj.data.vertices}
-    # The closed cube: eight ScaffoldNodes inside the mesh, each a solid octahedron (8 triangles) and a star of
+    # The closed cube: eight nodes inside the mesh, each a solid octahedron (8 triangles) and a star of
     # three arms, whose 90 degree defect sets their length; no bend and no border.
     assert len(view.points["Node"]) == 8 * 24 and not view.points["Bend"] and not view.points["Border"]
     centres = [sum((view.points["Node"][i + k] for k in range(24)), start=view.points["Node"][i] * 0) / 24
@@ -350,60 +350,49 @@ def _overlay(mesh):
     overlay._after_save()
     assert source.hide_get() and overlay._active is view
     assert view.counts == {"Patches": 6, "PatchTotal": 6, "Planar": 6, "Rect": 6, "pChains": 24,
-                           "Spines": 0, "Rib": 0, "Openings": 0,
+                           "Spines": 6, "Inexact": 0, "Openings": 0,
                            "Lattice": 6, "Seed": 1, "Group 0": 12, "Group 1": 12, "Node pairs": 120,
                            "Conflicts": 7, "Odd cycle": 1, "Ring": 6, "Nodes": 8, "Node": 8, "Defect +": 8,
                            "Uncertain": 0}
     assert len(view.points["Rect"]) == 36 and len(view.points["Line"]) == 48
-    assert not any(view.points[key] for key in ("Rim", "Spine", "Deviation", "Rib", "Cross"))
-    assert overlay._LAYERS["Spines"] == ("Spine", "Deviation", "Rib", "Cross")
-    obj, base, graph, traits, names, roles = geometry.call_args.args
-    assert not roles
-    _overlay_traits(overlay, obj, base, graph, names)
-    _overlay_surface_lines(overlay, obj, base, graph, traits, names)
-    chains = [(text, layers) for text, _, layers in view.labels if layers == {"pChains"}]
+    assert not any(view.points[key] for key in ("Rim", "Rib", "Free", "Inexact"))
+    assert view.points["Spine"] == view.points["Line"]  # six rings around the cube, G0 DD-56
+    assert overlay._LAYERS["Spines"] == ("Spine", "Rib", "Free", "Inexact")
+    obj, base, graph, traits, names, roles, _ = geometry.call_args.args
+    assert len(roles.pieces) == 24 and set(roles.pieces.values()) == {("Spine",)} and roles.compound == 6
+    _overlay_traits(overlay, obj, base, graph, names, roles)
+    _overlay_surface_lines(overlay, obj, base, graph, traits, names, roles)
+    chains = [(text, layers) for text, _, layers in view.labels if layers == {"pChains", "Spines"}]
     assert len(chains) == len(names) == 24 and {text for text, _ in chains} == set(names.values())
     _overlay_lattice(overlay, view, obj, base, graph)
     _overlay_nodes(overlay, view, obj, base, graph)
     _overlay_uncertain(overlay, view, obj, base, graph)
     uses = [u for loop in graph.loops for u in loop.uses]
-    a, b = uses[:2]
-    rib, = (u for u in uses if u.chain_id == a.chain_id and u.id != a.id)
-    cross, = (u for u in uses if u.chain_id == b.chain_id and u.id != b.id)
-    sections = (SimpleNamespace(start=a, end=b), SimpleNamespace(start=rib, end=cross))
-    path = replace(graph.spines[0], status="OPEN", uses=(a, b), deviations=(b,), ribs=(rib,))
-    other = replace(path, deviations=())
+    # One role per piece: a rib, a free side, and a tie marked at its corner.
+    a, b, c, d = uses[:4]
     opening = SimpleNamespace(status="THROUGH_OPENING", reveals=(), sides=((a, b),))
-    graph = replace(graph, spines=(path, other), openings=(opening,), spine_sections=sections)
-    api = bridge._scaffold(graph=True)
-    points, counts, labels = overlay._geometry(obj, base, graph, traits, names, api.patch_chain_roles(graph))
-    assert counts["Spines"] == 2 and counts["Rib"] == 1
+    tied = replace(roles, pieces={**roles.pieces, c.id: ("Rib",), d.id: (None,)}, inexact=(((a.id, 0, True), (b.id, 0, False)),))
+    points, counts, labels = overlay._geometry(obj, base, graph, traits, names, tied, (opening,))
+    assert counts["Spines"] == 6 and counts["Rib"] == counts["Free"] == counts["Inexact"] == 1
     memberships = {text: layers for text, _, layers in labels}
     assert len(memberships) == len(labels) == len(uses)
-    for use in (a, b):
-        assert memberships[names[use.id]] == {"pChains", "Spines", "Openings"}
-    for use in (rib, cross):
-        assert memberships[names[use.id]] == {"pChains", "Spines"}
+    assert all(layers == {"pChains", "Spines"} | ({"Openings"} if text in (names[a.id], names[b.id]) else set())
+               for text, layers in memberships.items())
     for start in range(0, len(points["Line"]), 8):
         corners = points["Line"][start:start + 8]
         assert all(corners[i - 1] is corners[i] for i in range(0, 8, 2))
     assert len(points["Rim"]) == 4 and all(p is points["Line"][i] for i, p in enumerate(points["Rim"]))
-    for key, use in (("Spine", a), ("Deviation", b), ("Rib", rib), ("Cross", cross)):
+    for key, use in (("Rib", c), ("Free", d)):
         start = 2 * uses.index(use)
         assert len(points[key]) == 2
         assert all(p is points["Line"][start + i] for i, p in enumerate(points[key]))
-    assert points["Spine"] != points["Rib"][::-1]
-    # All three ribs also belong to compound paths, including a via-belt segment.
-    other = replace(path, uses=(rib, uses[2]), deviations=(), ribs=(a, b))
-    single = replace(path, status="SINGLE", uses=(cross,), deviations=(), ribs=(uses[3],))
-    graph = replace(graph, spines=(path, other, single))
-    points, counts, labels = overlay._geometry(obj, base, graph, traits, names, api.patch_chain_roles(graph))
-    assert counts["Spines"] == 2 and counts["Rib"] == 3
-    assert len(labels) == len(names)
-    assert len(points["Rib"]) == len(points["Spine"]) == 6
-    assert all(x is y for x, y in zip(points["Rib"], points["Line"][:4] + points["Spine"][-2:], strict=True))
-    assert points["Deviation"] == points["Rib"][2:4]
-    assert overlay._STYLE["Spine"][2] == overlay._STYLE["Deviation"][2] > overlay._STYLE["Rib"][2]
+    assert len(points["Spine"]) == 2 * (len(uses) - 2)
+    # The mark starts at the common corner and runs a short way along each side.
+    near, first, near_too, second = points["Inexact"]
+    assert near is points["Line"][1] and near_too is points["Line"][2] and near == near_too
+    for end, far in ((first, points["Line"][0]), (second, points["Line"][3])):
+        assert 0 < (end - near).length < .46 * (far - near).length and (end - near).angle(far - near) < 1e-3
+    assert overlay._STYLE["Spine"][2] > overlay._STYLE["Rib"][2] > overlay._STYLE["Free"][2]
     assert overlay._STYLE["Rib"][2] > overlay._STYLE["Rim"][2]
     with patch.object(overlay.scaffold_graph, "quilt_faces", side_effect=ValueError("NO_QUILTS")):
         try:
@@ -757,11 +746,96 @@ def _automatic_bevels():
         plans.assert_called_once()
         solve.assert_not_called()
         stage.assert_not_called()
-        _, base, graph, _, labels, _ = geometry.call_args.args
+        _, base, graph, _, labels, *_ = geometry.call_args.args
         inspect_traits.assert_called_once_with(base, graph)
         assert base.topology_snapshot.patches == accepted.patches
         assert labels == api.chain_labels(accepted)
         assert before == (_maps(mesh), [e.use_seam for e in mesh.edges])
+
+
+def _folded_face_keeps_its_scale():
+    """A strip, one face, folded square: sewn it would lie on the wall above the notch, so it is a quilt without pins.
+
+    Its scale comes from its area on the surface. The length of its area vector is a quarter smaller.
+    """
+    points = ((0, 0, 0), (2, 0, 0), (2, 1, 0), (1, 1, 0), (1, 2, 0), (2, 2, 0), (2, 3, 0), (0, 3, 0),
+              (2, 1, .5), (2, 0, .5), (1, 0, .5), (1, 1, .5))
+    mesh = bpy.data.meshes.new("notch")
+    mesh.from_pydata(points, [], [tuple(range(8)), (3, 2, 8, 9, 10, 11)])
+    for edge in mesh.edges:
+        edge.use_seam = set(edge.vertices) == {2, 3}
+    obj = bpy.data.objects.new("notch", mesh)
+    bpy.context.scene.collection.objects.link(obj)
+    for other in tuple(bpy.context.selected_objects):
+        other.select_set(False)
+    obj.select_set(True)
+    bpy.context.view_layer.objects.active = obj
+    assert bpy.ops.hotspotuv.unwrap_scaffold() == {"FINISHED"}
+    uv = mesh.uv_layers.active.uv
+    scales = []
+    for polygon in mesh.polygons:
+        loops = list(polygon.loop_indices)
+        for a, b in zip(loops, loops[1:] + loops[:1]):
+            p, q = (mesh.vertices[mesh.loops[i].vertex_index].co for i in (a, b))
+            scales.append((uv[a].vector - uv[b].vector).length / (p - q).length)
+    assert max(scales) - min(scales) < 1e-4 * max(scales), scales
+    bpy.data.objects.remove(obj)
+    bpy.data.meshes.remove(mesh)
+
+
+def _up_is_the_vertical_of_the_scene():
+    """A hall without a floor turned as an object is cut like the same hall with the turn applied to its mesh."""
+    from math import radians
+    from mathutils import Matrix, Vector
+
+    points = [(x, y, z) for x in (0, 12) for y in (0, 10) for z in (0, 4)]
+    faces = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (1, 5, 7, 3)]
+
+    def cuts(matrix, apply):
+        mesh = bpy.data.meshes.new("hall")
+        mesh.from_pydata([matrix @ Vector(p) for p in points] if apply else points, [], faces)
+        for edge in mesh.edges:
+            edge.use_seam = True
+        obj = bpy.data.objects.new("hall", mesh)
+        bpy.context.scene.collection.objects.link(obj)
+        obj.matrix_world = Matrix() if apply else matrix
+        for other in tuple(bpy.context.selected_objects):
+            other.select_set(False)
+        obj.select_set(True)
+        bpy.context.view_layer.objects.active = obj
+        bpy.context.view_layer.update()
+        try:
+            assert bpy.ops.hotspotuv.unwrap_scaffold(straighten_strips=False) == {"FINISHED"}
+            uv = mesh.uv_layers.active.uv
+            sides = {}
+            for polygon in mesh.polygons:
+                loops = list(polygon.loop_indices)
+                for a, b in zip(loops, loops[1:] + loops[:1]):
+                    ends = {mesh.loops[i].vertex_index: tuple(uv[i].vector) for i in (a, b)}
+                    sides.setdefault(frozenset(ends), []).append(ends)
+            return {edge for edge, uses in sides.items() if len(uses) == 2 and uses[0] != uses[1]}
+        finally:
+            bpy.data.objects.remove(obj)
+            bpy.data.meshes.remove(mesh)
+
+    standing, side = Matrix(), Matrix.Rotation(radians(90), 4, "X")
+    quarter = Matrix.Rotation(radians(90), 4, "Z")
+    mirror = Matrix.Diagonal((-1, 1, 1, 1))
+    found = {}
+    for name, matrix in (("standing", standing), ("turned", Matrix.Rotation(radians(37), 4, "Z")), ("mirrored", mirror),
+                         ("on its side", side), ("on its side and turned", quarter @ side), ("mirrored on its side", side @ mirror), ("tripled", Matrix.Scale(3, 4))):
+        found[name] = cuts(matrix, False)
+        assert found[name] == cuts(matrix, True), name
+    assert found["standing"] == found["turned"] == found["mirrored"] == found["tripled"] != found["on its side"]
+    assert found["on its side"] == found["on its side and turned"]
+    for matrix, reason in ((Matrix.Diagonal((1, 1, 0, 1)), "SCAFFOLD_UV_INVALID_TRANSFORM zero scale"),
+                           (Matrix.Diagonal((1, 1, 1.5, 1)), "HEIGHT_NON_UNIFORM_TRANSFORM")):
+        try:
+            cuts(matrix, False)
+        except RuntimeError as exc:
+            assert reason in str(exc), exc
+        else:
+            raise AssertionError(f"expected {reason}")
 
 
 def _undo_overlay():
@@ -795,6 +869,8 @@ if __name__ == "__main__":
     cftuv.register()
     try:
         _run()
+        _folded_face_keeps_its_scale()
+        _up_is_the_vertical_of_the_scene()
         _undo_overlay()
     finally:
         cftuv.unregister()

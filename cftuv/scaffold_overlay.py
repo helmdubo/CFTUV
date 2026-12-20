@@ -28,7 +28,7 @@ _LAYERS = {
     "Quilts": (),
     "Patches": tuple(_PATCH_STYLES.values()),
     "pChains": ("Line", "Line · bends", "Turns", "Unknown"),
-    "Spines": ("Spine", "Deviation", "Rib", "Cross"),
+    "Spines": ("Spine", "Rib", "Free", "Inexact"),
     # Drawn first, so the wider seed stays visible under the group of each run.
     "Lattice": ("Seed", "Group 0", "Group 1", "No group", "Node pairs"),
     "Conflicts": ("Odd cycle", "Ring"),
@@ -55,11 +55,12 @@ _STYLE = {
     "Line · bends": ("COLLECTION_COLOR_05", (.52, .9, 1., 1.), 2),
     "Turns": ("COLLECTION_COLOR_07", (1., .32, .69, 1.), 2),
     "Unknown": ("DOT", (.72, .72, .72, 1.), 2),
-    # The narrower rib and rim strokes leave both sides of the spine visible.
+    # The roles of the lattice: a line of two or more sides, a line of one side that stands square to another, a
+    # piece nothing ties. Inexact marks, on both sides of a joint, a tie whose closure is not exact.
     "Spine": ("COLLECTION_COLOR_03", (1., .88, .14, 1.), 7),
-    "Deviation": ("COLLECTION_COLOR_05", (.04, .22, 1., 1.), 7),
     "Rib": ("COLLECTION_COLOR_02", (1., .45, .09, 1.), 4),
-    "Cross": ("COLLECTION_COLOR_02", (1., .64, .36, 1.), 2),
+    "Free": ("DOT", (.72, .72, .72, 1.), 2),
+    "Inexact": ("COLLECTION_COLOR_05", (.1, .95, 1., 1.), 4),
     # The lattice runs lie on an inner track, coloured by the skeleton. Group 0 is the group of the seed of
     # its skeleton region. Node pairs are a count only: no stroke.
     "Seed": ("COLLECTION_COLOR_04", (.72, 1., .8, 1.), 7),
@@ -116,7 +117,7 @@ def _loop_segments(loop, facts, coords, inside, pad, limit=.16):
         start = end
 
 
-def _geometry(obj, base, graph, traits, names, roles):
+def _geometry(obj, base, graph, traits, names, roles, openings):
     """Use the original oriented occurrences, including the two readings of a shared edge."""
     mesh, top = obj.data, base.topology_snapshot
     coords = [v.co.copy() for v in mesh.vertices]
@@ -129,7 +130,7 @@ def _geometry(obj, base, graph, traits, names, roles):
             counts.update(_PATCH_STYLES[tag] for tag in tags)
             fill = next(style for tag, style in _PATCH_STYLES.items() if tag in tags)
             faces.update((int(f[1:]), fill) for f in patch.source_face_ids)
-    holes = [o for o in graph.openings if o.status == "THROUGH_OPENING"]
+    holes = [o for o in openings if o.status == "THROUGH_OPENING"]
     reveals = {int(f[1:]) for o in holes for p in o.reveals for f in p.source_face_ids}
     inside = {}
     for tri in mesh.loop_triangles:
@@ -142,58 +143,38 @@ def _geometry(obj, base, graph, traits, names, roles):
             points["Reveal"].extend((coords[a], coords[b], coords[c]))
 
     pad = (Vector(obj.bound_box[6]) - Vector(obj.bound_box[0])).length * .003
-    paths = [s for s in graph.spines if len(s.uses) > 1]
-    highlights = {u.id: ("Cross",) for s in graph.spine_sections for u in (s.start, s.end)}
-    highlights.update(roles)
-    local = graph.span_roles
-    deviations = {u.id for s in paths for u in s.deviations}
     rims = {u.id for o in holes for pair in o.sides for u in pair}
-    labels = []
+    labels, slots = [], {}
     spans_of = base.relation_snapshot.patch_chain_spans
     for loop in graph.loops:
         lines = _loop_segments(loop, base.geometry_facts.chain_facts, coords, inside, pad)
         for use, status, segments in zip(loop.uses, loop.side_status, lines, strict=True):
-            # A side is drawn by its surface pieces (G0 DD-48); one surface line whole, with its bends if its
-            # turns are measurable.
+            # A side is drawn by its surface pieces (G0 DD-48), on the same inset and original edge slots, even across
+            # the loop origin: its shape, and its role in the lattice. One line whose turns are measurable bends.
             spans = spans_of.get(use.id, ())
-            if len(spans) == 1 and spans[0].kind.value == "SURFACE_LINE" and use.id not in local:
-                style = "Line · bends" if status == "SIDE_TURNS" else "Line"
-            else:
-                style = tuple(_PIECE_STYLES.get(span.kind.value, "Unknown") for span in spans) or "Unknown"
-            layers = {"pChains"}
-            for role in highlights.get(use.id, ()):
-                key = "Deviation" if role == "Spine" and use.id in deviations else role
-                points[key].extend(segments)
-                layers.add("Spines")
+            slots[use.id] = pairs = list(zip(segments[::2], segments[1::2]))[::use.orientation_sign]
+            pieces = [(_PIECE_STYLES.get(span.kind.value, "Unknown"), role or "Free",
+                       [p for i in span.segment_indices for p in pairs[i]])
+                      for span, role in zip(spans, roles.pieces.get(use.id, ()), strict=True)]
+            layers = frozenset(("pChains", "Spines", "Openings") if use.id in rims else ("pChains", "Spines"))
             if use.id in rims:
                 points["Rim"].extend(segments)
-                layers.add("Openings")
-            if isinstance(style, tuple):
-                # Keep the same inset and original edge slots, even across the loop origin.
-                pairs = list(zip(segments[::2], segments[1::2]))[::use.orientation_sign]
-                selections = local.get(use.id, {})
-                marks = {}
-                for (key, role), span in selections.items():
-                    part = [p for i in span.segment_indices for p in pairs[i]]
-                    points[role].extend(part)
-                    marks[key] = (span, part)
-                for number, (span, piece) in enumerate(zip(spans, style, strict=True), 1):
-                    part = [p for i in span.segment_indices for p in pairs[i]]
-                    points[piece].extend(part)
-                    suffix = f".{number}" if len(spans) > 1 else ""
-                    label = names[use.id] + suffix
-                    full = marks.pop(span.key, None)
-                    labels.append((label, part, frozenset(layers | {"Spines"} if full else layers)))
-                for span, part in marks.values():
-                    # Only a terminal run inside a curved piece is supported.
-                    labels.append((f"{names[use.id]} · {span.terminal_edges[0]}", part, frozenset({"Spines"})))
-            else:
-                points[style].extend(segments)
-                labels.append((names[use.id], segments, frozenset(layers)))
+            for number, (style, role, part) in enumerate(pieces or [("Unknown", "Free", segments)], 1):
+                if style == "Line" and len(pieces) == 1 and status == "SIDE_TURNS":
+                    style = "Line · bends"
+                points[style].extend(part)
+                points[role].extend(part)
+                if role != "Spine":  # the layer counts the compound lines, not their pieces
+                    counts[role] += 1
+                labels.append((names[use.id] + (f".{number}" if len(pieces) > 1 else ""), part, layers))
+    for tie in roles.inexact:
+        for use, i, last in tie:
+            # A short stroke from the corner along each of the two runs the tie joins.
+            near, far = slots[use][i][::-1 if last else 1]
+            points["Inexact"].extend((near, near + (far - near) * min(.45, pad * 2.5 / max((far - near).length, 1e-12))))
 
     counts.update(Patches=sum(bool(t["tags"]) for t in traits.values()), PatchTotal=len(top.patches),
-                  pChains=len(top.patch_chains), Spines=len(paths), Rib=sum("Rib" in r for r in roles.values())
-                  + sum(role == "Rib" for row in local.values() for _, role in row),
+                  pChains=len(top.patch_chains), Spines=roles.compound, Inexact=len(roles.inexact),
                   Openings=len(holes))
     labels.sort(key=lambda item: -len(item[2]))
     return points, counts, labels
@@ -259,13 +240,13 @@ def _lattice(obj, base, graph, view):
     """The lattice of the mesh on an inner track: each run in the group of the skeleton colouring, the seeds
     of the skeleton regions; the runs of each odd cycle and ring.
 
-    A line is captioned by its direction family, the same across hinges; a ring by its holonomy: the rotation
+    A line is captioned by its number, the same where it goes on through a hinge; a ring by its holonomy: the rotation
     of its closure in mrad and its drift in parts per million of its perimeter. Everything is computed here,
     once: the draw callback only draws these points.
     """
     pairs = _tracks(obj, base, graph, .0075, .3)
     runs = {e.id: e for e in base.relation_snapshot.patch_chain_directional_evidence}
-    group = view.mesh.group_by_run
+    group, numbers = view.mesh.group_by_run, view.line_numbers
     seeds = set(view.seed_line_ids)
     points = {key: [] for key in _LAYERS["Lattice"] + _LAYERS["Conflicts"]}
     counts, labels, track = Counter(), [], {}
@@ -281,7 +262,7 @@ def _lattice(obj, base, graph, view):
             if line.id in seeds:
                 points["Seed"].extend(drawn)
             counts[style] += 1
-            labels.append((f"F{line.direction_family_id.rpartition(':')[2]}", drawn, frozenset({"Lattice"})))
+            labels.append((f"L{numbers[line.run_ids[0]]}", drawn, frozenset({"Lattice"})))
     for key, conflicts in (("Odd cycle", view.odd_cycle_runs), ("Ring", view.ring_runs)):
         for conflict in conflicts:
             points[key].extend(p for run in conflict for p in track[run])
@@ -334,7 +315,8 @@ def _inspect(context):
     names = api.chain_labels(base.topology_snapshot)
     traits = api.patch_traits(base, graph)
     obj = context.active_object
-    points, counts, labels = _geometry(obj, base, graph, traits, names, api.patch_chain_roles(graph))
+    points, counts, labels = _geometry(
+        obj, base, graph, traits, names, api.patch_chain_roles(base.relation_snapshot), api.openings(base, graph))
     view = None
     try:
         view = api.lattice(base, graph)
@@ -629,9 +611,9 @@ def draw_panel(layout, context):
         row = box.row(align=True)
         count = _active.counts.get(name)
         filled = "Quilts" not in _active.hidden
-        # A lattice or mark row is enabled by what it draws: grey lines of a mesh without supports can be hidden.
+        # These rows are enabled by what they draw: grey lines of a mesh without supports can be hidden.
         drawn = (any(_active.points[key] for key in styles)
-                 if name in ("Lattice", "Conflicts", "Nodes", "Uncertain") else count != 0)
+                 if name in ("Spines", "Lattice", "Conflicts", "Nodes", "Uncertain") else count != 0)
         row.enabled = drawn and not (name == "Patches" and filled)
         icon = "HIDE_ON" if name in _active.hidden or not row.enabled else "HIDE_OFF"
         label = {"Spines": "Compound spines", "Lattice": "Patch lattice"}.get(name, name)
@@ -649,7 +631,4 @@ def draw_panel(layout, context):
         for key in styles:
             total = _active.counts.get(key)
             if (_active.points[key] or total) and (not filled or _STYLE[key][2] or name == "Nodes"):
-                text = "Via belt" if key == "Deviation" else key
-                if total:
-                    text += f" · {total}"
-                legend.label(text=text, icon=_STYLE[key][0] if _active.points[key] else "NONE")
+                legend.label(text=f"{key} · {total}" if total else key, icon=_STYLE[key][0] if _active.points[key] else "NONE")

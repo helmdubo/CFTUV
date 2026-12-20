@@ -5,19 +5,16 @@ Rules:
 - Per-axis least-squares solve of one island skeleton (G5a): nodes joined by
   cross-axis runs share one coordinate (a component); each own-axis run is
   one length equation between two components.
-- An equation's sign is its run's sign alone (rails, stitched and mark
+- An equation's sign is its run's sign alone (lines, stitched
   joins, corner orientation, or a frame or strip layout); the solve never
   turns a sign by a 3D direction (plan Slice AM).
-- Every connected group of equations is solved with its own gauge; no
-  singular block is left to the dense solver.
-- An OBLIQUE bridge run of a bridged right corner may add one equation
-  per axis with its given offset (frame-free islands; skeleton.py).
-- A run the skeleton names unmeasured (on a line the mark of a ladder
-  strip made from several lines that yielded its length, plan Slices AL,
-  AM) adds no equation; it keeps its role, so its line still joins its
-  nodes on the cross axis.
-- The solve names the runs of its contradictory equations, so the
-  skeleton can let a line the mark made yield its length and solve again.
+- Every connected group of equations stands on its own first component, so
+  none is singular. It is eliminated by degree: the order of the names or of
+  the source never decides how long it takes.
+- A run with a vector adds one equation per axis with its given offset and
+  joins no nodes: an OBLIQUE bridge run of a bridged right corner, or an
+  axis run of a line that leaves its axis (skeleton.py, _leaning_vectors).
+- The lengths of a declared form are asked, not measured: they share what the measured equations leave free.
 - An island with a rigid unfolded frame anchors every group to the frame:
   the mean of its nodes' solved coordinate equals the mean of their frame
   coordinate. Without a frame only the largest group keeps coordinates;
@@ -31,18 +28,13 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
+from heapq import heapify, heappop, heappush
 from math import isfinite
 from typing import Mapping
 
+from scaffold_core.layer_2_geometry.measures import RESIDUAL_TOLERANCE_PER_SPAN
+
 RESIDUAL_TOLERANCE = 1e-5
-# Modelling drift the solve absorbs: 1 mm per metre (plan Slice S) of the
-# island: of its rigid frame's extent, or without a frame of the larger of
-# its two axis spans (skeleton.py); larger residuals are contradictions.
-# The same budget bounds an angle defect at a stitch (islands.py, wall_belts.py):
-# a defect of d radians laid over a span L drifts by d * L (LAT-4: one name,
-# formerly also STITCH_DEFECT_TOLERANCE).
-RESIDUAL_TOLERANCE_PER_SPAN = 1e-3
-GAUGE_WEIGHT = 1e6
 
 
 @dataclass(frozen=True)
@@ -86,13 +78,13 @@ class AxisSolve:
     component_by_node: Mapping[str, str] = field(default_factory=dict, repr=False, compare=False)
 
 
-def axis_components(runs, roles, role_name, node_by_run_end):
+def axis_components(runs, roles, role_name, node_by_run_end, vectors=()):
     nodes, links = [], []
     for e in runs:
         start = node_by_run_end[(e.id, "START")]
         end = node_by_run_end[(e.id, "END")]
         nodes.extend((start, end))
-        if roles.get(e.id) == role_name:
+        if roles.get(e.id) == role_name and e.id not in vectors:
             links.append((start, end))
     return component_roots(links, nodes)
 
@@ -104,25 +96,21 @@ class AxisFit:
     axis: str
     components: Mapping[str, str]
     equations: tuple[tuple[str, str, float, str], ...]
-    length_count: int
     coords: Mapping[str, float]
     residuals: list[float]
     groups: list[list[str]]
+    # What the declared forms ask of this axis: (start, end, offset, weight) between components.
+    asked: tuple[tuple[str, str, float, float], ...] = ()
 
     @property
     def drift(self):
         return RESIDUAL_TOLERANCE_PER_SPAN * _span(self.coords, self.groups)
 
 
-def solve_axis(fit, diagnostics, drift=None, frame_coordinate_by_node=None, unmeasured_run_ids=frozenset()):
-    """Place one fit. Yielding removes measures only, never cross-axis identities."""
+def solve_axis(fit, diagnostics, drift=None, frame_coordinate_by_node=None):
+    """Place one fit."""
     axis_name, component_of, equations = fit.axis, fit.components, fit.equations
     coords, residuals, groups = fit.coords, fit.residuals, fit.groups
-    if unmeasured_run_ids:
-        # A yielded rail relinquishes its lengths, never a bridge offset.
-        equations = tuple(eq for i, eq in enumerate(equations)
-                          if i >= fit.length_count or eq[3] not in unmeasured_run_ids)
-        coords, residuals, groups = _lstsq(equations)
     if drift is None:
         drift = RESIDUAL_TOLERANCE_PER_SPAN * _span(coords, groups)
     # In a rigid frame the jog check and the solve share one drift (plan Slice U).
@@ -138,7 +126,8 @@ def solve_axis(fit, diagnostics, drift=None, frame_coordinate_by_node=None, unme
             f"{axis_name}: {len(bad)} contradictory equations -> UNCONSTRAINED components"
         )
         kept = [eq for eq in equations if eq[0] not in bad_components and eq[1] not in bad_components]
-        coords, residuals, groups = _lstsq(kept)
+        asked = [eq for eq in fit.asked if bad_components.isdisjoint(eq[:2])]
+        coords, residuals, groups = _lstsq(kept, asked)
     residual_max = max((abs(r) for r in residuals), default=0.0)
     coords, alone = _place_groups(
         axis_name, coords, groups, component_of, bad_components, frame_coordinate_by_node, diagnostics
@@ -163,34 +152,36 @@ def _span(coords, groups) -> float:
     )
 
 
-def fit_axis(axis_name, runs, roles, signs, node_by_run_end, length_of=None, bridge_offset_by_run=None):
+def fit_axis(axis_name, runs, roles, signs, node_by_run_end, bridge_offset_by_run=None, soft=frozenset(), asked=()):
     """Signed lengths act between components welded by cross-axis runs.
-    Oblique bridges supply signed offsets without welding their endpoints.
+    A run with a vector (an oblique bridge, or an axis run that leaves its axis) supplies signed offsets on both axes
+    and welds nothing.
+    A soft run measures nothing: its declared form asks for its length.
     """
     own_role = axis_name
     cross_role = "AXIS_B" if axis_name == "AXIS_A" else "AXIS_A"
-    component_of = axis_components(runs, roles, cross_role, node_by_run_end)
+    offsets = bridge_offset_by_run or {}
+    component_of = axis_components(runs, roles, cross_role, node_by_run_end, offsets)
     equations = []
     for e in runs:
-        if roles.get(e.id) != own_role or e.id not in signs:
-            continue  # an unsigned run (unordered island rail) adds no equation
+        if roles.get(e.id) != own_role or e.id not in signs or e.id in soft or e.id in offsets:
+            continue  # an unsigned run (a closed island line) adds no equation
         start = component_of.get(node_by_run_end[(e.id, "START")])
         end = component_of.get(node_by_run_end[(e.id, "END")])
         if start is None or end is None or start == end:
             continue
-        run_length = e.length if length_of is None else length_of[e.id]
-        equations.append((start, end, signs[e.id] * run_length, e.id))
-    length_count = len(equations)
+        equations.append((start, end, signs[e.id] * e.length, e.id))
     for e in runs:
-        offset = (bridge_offset_by_run or {}).get(e.id)
-        if offset is None or roles.get(e.id) in (own_role, cross_role):
+        offset = offsets.get(e.id)
+        if offset is None:
             continue
         start = component_of.get(node_by_run_end[(e.id, "START")])
         end = component_of.get(node_by_run_end[(e.id, "END")])
         if start is None or end is None or (start == end and abs(offset) <= RESIDUAL_TOLERANCE):
             continue
         equations.append((start, end, offset, e.id))
-    return AxisFit(axis_name, component_of, tuple(equations), length_count, *_lstsq(equations))
+    asked = tuple((component_of[a], component_of[b], *ask) for a, b, *ask in asked if component_of[a] != component_of[b])
+    return AxisFit(axis_name, component_of, tuple(equations), *_lstsq(equations, asked), asked)
 
 
 def _place_groups(axis_name, coords, groups, component_of, excluded, frame_coordinate_by_node, diagnostics):
@@ -199,8 +190,8 @@ def _place_groups(axis_name, coords, groups, component_of, excluded, frame_coord
     Framed island: a group is shifted so the mean of its nodes' solved
     coordinate equals the mean of their frame coordinate; a component with no
     equation takes the mean frame coordinate of its nodes. Without a frame the
-    largest group (by node count; tie: the group holding the lexically
-    smallest node id) keeps its coordinates and the other groups are dropped.
+    largest group (by node count; tie: the first in source order) keeps its
+    coordinates and the other groups are dropped.
     Dropped groups are counted in one diagnostic. Every equation comes from
     a framed run, so in a frame each group has framed nodes. UNCONSTRAINED
     components stay excluded.
@@ -209,23 +200,20 @@ def _place_groups(axis_name, coords, groups, component_of, excluded, frame_coord
     """
 
     nodes_by_component: dict[str, list[str]] = {}
-    for node, component in sorted(component_of.items()):
+    for node, component in component_of.items():
         nodes_by_component.setdefault(component, []).append(node)
     dropped: list[list[str]] = []
     placed: dict[str, float] = {}
     alone: set[str] = set()
     if frame_coordinate_by_node is None:
         if groups:
-            main = min(groups, key=lambda group: (
-                -sum(len(nodes_by_component[component]) for component in group),
-                min(node for component in group for node in nodes_by_component[component]),
-            ))
+            main = max(groups, key=lambda group: sum(len(nodes_by_component[component]) for component in group))
             placed = {component: coords[component] for component in main}
             dropped = [group for group in groups if group is not main]
     else:
         grouped = {component for group in groups for component in group}
         singles = [
-            [component] for component in sorted(nodes_by_component)
+            [component] for component in nodes_by_component
             if component not in grouped and component not in excluded
         ]
         for group in groups + singles:
@@ -250,8 +238,11 @@ def _place_groups(axis_name, coords, groups, component_of, excluded, frame_coord
     return placed, alone
 
 
-def _merge(parent, links, keys):
-    """Compress equivalences to their least key. The caller owns the choice of links."""
+def merge_sites(sites, links):
+    """Dense indices, initially distinct or already joined at a shared UV site, compressed to the least of each
+    component. The caller owns the choice of links."""
+    parent = list(sites)
+
     def root(i):
         while parent[i] != i:
             parent[i] = parent[parent[i]]
@@ -261,31 +252,24 @@ def _merge(parent, links, keys):
     for i, j in links:
         a, b = root(i), root(j)
         parent[max(a, b)] = min(a, b)
-    for key in keys:
-        parent[key] = root(key)
-
-
-def merge_sites(sites, links):
-    """Dense indices, initially distinct or already joined at a shared UV site."""
-    parent = list(sites)
-    _merge(parent, links, range(len(parent)))
-    return tuple(parent)
+    return tuple(map(root, range(len(parent))))
 
 
 def component_roots(links, nodes=()):
-    """Sparse occurrence keys, including any isolated nodes."""
+    """Sparse occurrence keys, including any isolated nodes, each with the first of its component in the order
+    given: a key is a label and is never compared."""
     pairs = tuple(links)
-    parent = {node: node for node in nodes}
-    parent.update((node, node) for pair in pairs for node in pair)
-    _merge(parent, pairs, parent)
-    return parent
+    place = {key: i for i, key in enumerate(dict.fromkeys((*nodes, *(node for pair in pairs for node in pair))))}
+    keys = tuple(place)
+    roots = merge_sites(range(len(keys)), ((place[a], place[b]) for a, b in pairs))
+    return {key: keys[root] for key, root in zip(keys, roots)}
 
 
 def _equation_groups(equations):
-    """Group in least-component order, retaining the original order of equations."""
-    roots = component_roots((a, b) for a, b, _, _ in equations)
+    """Group in the order of the equations, each component by its first one."""
+    roots = component_roots(eq[:2] for eq in equations)
     members, rows = defaultdict(list), defaultdict(list)
-    for item in sorted(roots):
+    for item in roots:
         members[roots[item]].append(item)
     for eq in equations:
         rows[roots[eq[0]]].append(eq)
@@ -360,6 +344,8 @@ def align_axis_rows(solve, frame, drift, equalities, locked):
     values = {components[n]: value for n, value in after.items()}
     worst = 0.0
     for a, b, length, _ in equations:
+        if a not in values:
+            continue  # a group without a frame and off the gauge has no place
         span = values[b] - values[a]
         if span * length <= 0.0:
             return solve, "DIRECTION"
@@ -369,28 +355,71 @@ def align_axis_rows(solve, frame, drift, equalities, locked):
     return replace(solve, coordinate_by_node=after, residual_max=worst), None
 
 
-def _lstsq(equations):
-    """Least squares per equation group; each group gauges its first component."""
+def _lstsq(equations, asked=()):
+    """The measured lengths first, then what the declared forms ask for in the freedom they leave.
+
+    A group of measured lengths is one rigid bar afterwards: no form moves it.
+    """
+    place, residuals, bars = _least_squares([(*eq[:3], 1.) for eq in equations])
+    if not asked:
+        return place, residuals, bars
+    bar = {node: group[0] for group in bars for node in group}
+    free = [(bar.get(a, a), bar.get(b, b), value + place.get(a, 0.) - place.get(b, 0.), weight)
+            for a, b, value, weight in asked]
+    shift, _, _ = _least_squares([eq for eq in free if eq[0] != eq[1]])
+    rows = [*equations, *asked]
+    coords = {n: place.get(n, 0.) + shift.get(bar.get(n, n), 0.) for eq in rows for n in eq[:2]}
+    return coords, residuals, [group for group, _ in _equation_groups(rows)]
+
+
+def _least_squares(equations):
+    """Least squares per equation group; the first component of each stands at zero."""
 
     coords: dict[str, float] = {}
     groups = []
     for nodes, rows in _equation_groups(equations):
         groups.append(nodes)
-        index = {node: i for i, node in enumerate(nodes)}
-        n = len(nodes)
-        ata = [[0.0] * n for _ in range(n)]
-        atb = [0.0] * n
-        for start, end, value, _eid in rows:
-            for (a, ca) in ((index[end], 1.0), (index[start], -1.0)):
-                atb[a] += ca * value
-                for (b, cb) in ((index[end], 1.0), (index[start], -1.0)):
-                    ata[a][b] += ca * cb
-        # gauge: pin the group's first node to zero
-        ata[0][0] += GAUGE_WEIGHT
-        solution = _solve_dense(ata, atb)
-        coords.update({node: solution[index[node]] for node in nodes})
-    residuals = [coords[end] - coords[start] - value for start, end, value, _eid in equations]
+        coords.update(_group_coordinates(nodes, rows))
+    residuals = [coords[end] - coords[start] - value for start, end, value, _ in equations]
     return coords, residuals, groups
+
+
+def _group_coordinates(nodes, equations):
+    """The component with the fewest neighbours left goes first, the first one at a tie; then the places are read back.
+
+    In another order each step joins more neighbours to each other, and the work grows with the cube of the group.
+    """
+    rows, right = {node: defaultdict(float) for node in nodes}, dict.fromkeys(nodes, 0.0)
+    for start, end, value, weight in equations:
+        if start != end:
+            for a, b, sign in ((start, end, -1.0), (end, start, 1.0)):
+                rows[a][a] += weight
+                rows[a][b] -= weight
+                right[a] += sign * value * weight
+    place = {node: i for i, node in enumerate(nodes)}
+    for node in nodes:
+        rows[node].pop(nodes[0], None)
+    heap = [(len(rows[node]), place[node], node) for node in nodes[1:]]
+    heapify(heap)
+    done = {}
+    while heap:
+        size, _, node = heappop(heap)
+        row = rows[node]
+        if node in done or size != len(row):
+            continue
+        done[node] = row
+        for other in row.keys() - {node}:
+            target = rows[other]
+            factor = target.pop(node) / row[node]
+            right[other] -= factor * right[node]
+            for k, v in row.items():
+                if k != node:
+                    target[k] -= factor * v
+            heappush(heap, (len(target), place[other], other))
+    coords = {nodes[0]: 0.0}
+    for node, row in reversed(done.items()):
+        coords[node] = (right[node] - sum(v * coords[k] for k, v in row.items() if k != node)) / row[node]
+    return coords
 
 
 def _solve_dense(matrix, vector):

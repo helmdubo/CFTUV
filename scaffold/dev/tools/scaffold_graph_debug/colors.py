@@ -8,7 +8,6 @@ import hashlib
 
 NEUTRAL_GRAY = (0.58, 0.58, 0.58, 1.0)
 BRANCH_COLOR = (1.0, 0.9, 0.05, 1.0)
-SCAFFOLD_NODE_COLOR = (1.0, 0.95, 0.22, 1.0)
 RUN_ENDPOINT_JUNCTION_COLOR = (0.95, 0.35, 1.0, 1.0)
 # Chain Shape layer: the meaning is the kind, so the colors are fixed by kind.
 CHAIN_SHAPE_COLORS = {

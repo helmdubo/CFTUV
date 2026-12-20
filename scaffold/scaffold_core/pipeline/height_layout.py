@@ -20,7 +20,7 @@ from scaffold_core.layer_2_geometry.measures import dot, float32_radius, length,
 from scaffold_core.layer_3_relations.roundoff import roundoff_match
 from scaffold_core.layer_5_runtime.pins import AXIS_PARALLEL_TOLERANCE, SolveResult
 from scaffold_core.layer_5_runtime.strip_development import DEVELOPED_FRAME
-from scaffold_core.layer_5_runtime.uv_quality import stored_uv
+from scaffold_core.layer_5_runtime.uv_quality import closed, stored_uv
 
 
 _UP = (0., 0., 1.)
@@ -30,7 +30,7 @@ _SEARCH_CONE = cos(radians(45)) - 1e-8
 
 @dataclass(frozen=True)
 class HeightLayout:
-    """Fill guides are intrinsic in automatic mode. Placement reads the completed charts."""
+    """Fill guides and placement read the same axis. Placement reads the completed charts."""
 
     place: Callable
     axis_edges: frozenset[tuple[str, int, int]]
@@ -279,7 +279,7 @@ def _edge_keys(faces, before, after):
             key = vs[m], vs[n], row[m], row[n]
             # A quilt may loop back to a cut of its own. A deterministic
             # similarity cannot split equal inputs, but rounding can join two.
-            if keys.setdefault(key, (old[m], old[n])) != (old[m], old[n]):
+            if not closed(keys.setdefault(key, (old[m], old[n])), (old[m], old[n])):
                 raise ValueError(f"HEIGHT_UV_CUT_LOST {fid}")
     return keys.keys()
 
@@ -454,36 +454,29 @@ def _wall_scales(chart, placed, heights, scale, patch_by_face, pinned):
 
 
 def make_height_layout(source: SourceMeshSnapshot, result: SolveResult, *, mode="OFF", matrix_world, scale=1., up=_UP,
-                       belt_anchors=(), band_axes=None, wall_islands=(), structural_axes=None):
+                       belt_anchors=(), band_axes=None, wall_islands=()):
     """Return a post-unwrap layout callback. The datum includes the full source selection even for a local cut."""
     if mode == "OFF":
         return None
     if not isfinite(scale) or scale <= 0:
         raise ValueError("HEIGHT_INVALID_SCALE")
     faces, points, translation, unit = _geometry(source, matrix_world)
-    axis, messages = _axis(faces, points, mode, up)
+    # A belt is cut where its witnesses stand against up itself, so its inclined rails do not vote for another axis.
+    axis, messages = _axis(faces, points, "WORLD" if belt_anchors else mode, up)
+
+    def uphill(direction):
+        """The sign of a direction of the mesh along the axis, 0 when it is another direction."""
+        rise = dot(axis, tuple(dot(row[:3], direction) for row in matrix_world[:3]))
+        return 0 if abs(rise) < _PARALLEL * unit else 1 if rise > 0 else -1
+
     local_axis = None
-    structural_axis = None
-    if structural_axes:
-        # A shared datum requires evidence on every participating patch.
-        axes = {structural_axes.get(pid) for pid in result.patch_by_source_face.values()}
-        if len(axes) == 1:
-            structural_axis, = axes
-    if structural_axis:
-        directions = {c.station_axis for c in getattr(result, "constraints", ())
-                      if getattr(c, "station_axis", None)}
-        if len(directions) == 1:
-            # Use the measured station direction, not the mean of a family
-            # which may also contain slightly tapered chains.
-            structural_axis, = directions
-        if belt_anchors or wall_islands or len(directions) == 1:
-            # One common datum even if the object is resting on its side.
-            guide = normalize(tuple(dot(row[:3], structural_axis) for row in matrix_world[:3]))
-            sign = -1 if dot(guide, up) < 0 else 1
-            local_axis = times(structural_axis, sign * unit)
-            axis, messages = times(guide, sign), []
-    if belt_anchors and messages:
-        raise ValueError(f"BELT_HEIGHT_AXIS {messages[0]}")
+    directions = {c.station_axis for c in getattr(result, "constraints", ()) if getattr(c, "station_axis", None)}
+    if len(directions) == 1 and (sign := uphill(*directions)):
+        # Use the measured station direction, not the mean of a family
+        # which may also contain slightly tapered chains.
+        station, = directions
+        local_axis = times(station, sign * unit)
+        axis, messages = normalize(tuple(sign * dot(row[:3], station) for row in matrix_world[:3])), []
     # Avoid a second projection through a rounded object matrix when
     # the station solver already supplied the direction in source space.
     projected = {v: dot(local_axis, source.vertices[v].position) if local_axis else dot(axis, p)
@@ -494,13 +487,11 @@ def make_height_layout(source: SourceMeshSnapshot, result: SolveResult, *, mode=
     station_frames = {}
     for snapshot in getattr(result, "constraints", ()):
         direction = getattr(snapshot, "station_axis", None)
-        if direction and not messages:
-            rise = dot(axis, tuple(dot(row[:3], direction) for row in matrix_world[:3]))
-            if abs(rise) >= _PARALLEL * unit:
-                # One datum per family. A fresh fit per quilt would move
-                # the stations to different heights on either bank of a cut.
-                dy = unit if rise > 0 else -unit
-                station_frames[snapshot.island_id] = (0., dy, dy * snapshot.station_origin - base, None)
+        if direction and not messages and (sign := uphill(direction)):
+            # One datum per family. A fresh fit per quilt would move
+            # the stations to different heights on either bank of a cut.
+            dy = sign * unit
+            station_frames[snapshot.island_id] = (0., dy, dy * snapshot.station_origin - base, None)
     snapshots = {s.island_id: s for s in getattr(result, "constraints", ())}
     charts = defaultdict(dict)
     for fid, patch in result.patch_by_source_face.items():
@@ -612,20 +603,9 @@ def make_height_layout(source: SourceMeshSnapshot, result: SolveResult, *, mode=
         return dict(mode=mode, axis=axis, origin=base + dot(axis, translation), scale=scale, aligned=aligned,
                     unsupported=len(charts) - aligned, max_error=worst, diagnostics=diagnostics, charts=notes)
 
-    guide_points, guide_heights = points, heights
-    if structural_axes is not None:
-        guide_points = {v: source.vertices[v].position for v in points}
-        guide_heights = {v: dot(structural_axis, p) for v, p in guide_points.items()} if structural_axis else {}
-    def face_levels(fid, vs):
-        if not structural_axes or structural_axis:
-            return guide_heights
-        direction = structural_axes.get(result.patch_by_source_face[fid])
-        return {v: dot(direction, guide_points[v]) for v in vs} if direction else {}
-
     support = frozenset(
         (fid, (i - 1) % len(vs), i) for fid, vs in faces.items()
-        if (levels := face_levels(fid, vs)) for i, b in enumerate(vs)
-        if _upright(vs[i - 1], b, guide_points, levels)
+        for i, b in enumerate(vs) if _upright(vs[i - 1], b, points, heights)
     )
     return HeightLayout(layout, support, measure, unit * scale)
 

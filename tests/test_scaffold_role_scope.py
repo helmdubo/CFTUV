@@ -90,6 +90,23 @@ def test_reject_only_the_bad_inferred_network_before_planning(host, confirmed, r
     assert len(snapshots) == 2
 
 
+@pytest.mark.parametrize("reason", ["BEVEL_JOIN_CONFLICT chain:e69", "BEVEL_JOIN_DETACHED patch:seed:f17"])
+def test_a_refusal_no_network_owns_drops_the_whole_guess(host, reason):
+    """Two networks are sound apart, the plan refuses them together: the guess goes, the unwrap stays."""
+    uv, ctx, roles, _ = host
+    seen = []
+
+    def inspect(part, inferred, warnings):
+        seen.append(part)
+        if part is not None:
+            raise ValueError(reason)
+        return inferred, warnings
+
+    trace = scaffold_bevel.UVTrace({})
+    assert uv.with_bevel_roles(ctx, True, inspect, trace=trace) == (False, [reason])
+    assert seen == [roles, None] and [a["reason"] for a in trace.attempts] == [reason]
+
+
 def test_authored_failure_and_manual_requests_are_never_silently_dropped(host):
     uv, ctx, roles, read = host
     read.return_value = replace(roles, overrides={0: 1})

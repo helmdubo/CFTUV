@@ -20,7 +20,7 @@ scaffold_core/             # core implementation package
 **G5a — Skeleton Runtime** is active alongside **G4a — Strip and bevel features**.
 
 - Layers 0–3 capture the mesh and derive topology, geometry and relations.
-- Layer 4 recognises strips and bevels. Its constraints reach the solve through `FeatureConstraint`.
+- Layer 4 recognises strips and bevels. A strip to straighten reaches the solve as a `DeclaredForm`.
 - The `user_filters` stage runs between Layers 4 and 5 and emits `SeamDirective` records.
 - Layer 5 assembles quilts, solves the skeleton and writes UVs through `uv_transfer.py`.
 
@@ -80,8 +80,8 @@ feature facts, pin facts or UV solve facts.
 
 ## G3 relations policy
 
-Layer 3 derives relations including adjacency, continuation, alignment,
-junctions, direction families, traces and rails. Relation contracts remain
+Layer 3 derives relations: adjacency, the shape of a side, corners and the
+lattice of lines (DD-56). Relation contracts remain
 frozen under [G0.md](G0.md). `WorldOrientation` remains deferred. The world
 vertical is an option of the user-filter stage (DD-55).
 

@@ -172,7 +172,7 @@ def _verify(api, mesh, plan, result, info, notes, trace):
     if wanted - plan.walls:
         quality.update(api.measure(mesh, result, wanted - plan.walls))
     failed = (wanted ^ quality.keys()) | (checked - wanted) | errors.keys()
-    broken = {key for key, q in quality.items() if q.flipped or q.collapsed}
+    broken = {key for key, q in quality.items() if q.flipped or q.collapsed > q.unresolved}
     coupled = checked | plan.walls | set(plan.belt_islands) | {
         c.island_id for c in result.constraints if getattr(c, "station_axis", None)}
     retained = {}
@@ -192,20 +192,19 @@ def _verify(api, mesh, plan, result, info, notes, trace):
     records = info["quality"] = {}
     for key, q in quality.items():
         cross = sum(len({result.patch_by_source_face[f] for f in pair}) > 1 for pair in q.overlap_pairs)
-        if (q.flipped or q.collapsed or q.triangle_count <= q.source_degenerate
+        if (q.flipped or q.collapsed > q.unresolved or q.triangle_count <= q.source_degenerate
                 or (cross and key in plan.walls)
                 or (key in checked and not q.valid) or (key in plan.belt_islands and q.source_degenerate)):
             failed.add(key)
         level = "WALL" if key in plan.walls else "STRICT" if key in checked else "BASE"
         stretch = asdict(q.stretch_report) if q.stretch_report else {}
-        warning = q.source_degenerate or q.overlaps or stretch.get("stretch_warning")
+        warning = q.source_degenerate or q.unresolved or q.overlaps or stretch.get("stretch_warning")
         records[key] = dict(level=level, triangles=q.triangle_count, source_degenerate=q.source_degenerate,
-                            flipped=q.flipped, collapsed=q.collapsed, between_patches=cross,
+                            flipped=q.flipped, collapsed=q.collapsed, unresolved=q.unresolved, between_patches=cross,
                             within_patch=len(q.overlap_pairs) - cross,
                             stretch_p95=q.stretch_p95, stretch_max=q.stretch_max, worst_face=q.worst_face,
                             self_seam_edges=0, self_seam_mismatches=0, self_seam_unmeasured=0,
                             refinement=info.get("conformal", {}).get(key, "BASE_FILL"),
-                            joined_guides=info.get("joined_guides", {}).get(key),
                             released_runs=info.get("released_runs", {}).get(key, ()),
                             verdict="REJECTED" if key in failed else
                             "WARNING" if warning else "ACCEPTED", **stretch)
@@ -231,6 +230,7 @@ def _verify(api, mesh, plan, result, info, notes, trace):
     within = sum(r["within_patch"] for r in records.values())
     between = sum(r["between_patches"] for r in records.values())
     return issues + [f"{name}: {count}" for name, count in (("Source degenerate triangles", defects),
+            ("UV triangles thinner than float32 can store", sum(q.unresolved for q in quality.values())),
             ("Overlapping face pairs within patches", within),
             ("Overlapping face pairs across patches", between)) if count]
 
@@ -239,11 +239,11 @@ def _prepare(context, straighten_strips, *, automatic, trace=None, inspection_ap
     """Resolve virtual seams and all local join refusals before inspection or quilt planning."""
     obj = context.active_object
     options = context.scene.hotspotuv_decal_mesh
-    if not automatic:
-        try:
-            up = obj.matrix_world.to_3x3().inverted() @ Vector((0., 0., 1.))
-        except ValueError as exc:
-            raise ValueError("SCAFFOLD_UV_INVALID_TRANSFORM") from exc
+    # Up is the scene's vertical in the space of the mesh. The shape of the mesh never decides it (LAT-8).
+    try:
+        up = obj.matrix_world.to_3x3().inverted() @ Vector((0., 0., 1.))
+    except ValueError as exc:
+        raise ValueError("SCAFFOLD_UV_INVALID_TRANSFORM zero scale: the object has no vertical") from exc
 
     original = None
 
@@ -260,8 +260,7 @@ def _prepare(context, straighten_strips, *, automatic, trace=None, inspection_ap
         base, status, binding = _relations(context, api, roles, warnings, review, original)
         features = api.features(straighten_strips=straighten_strips)
         second = _checked(api.passes.run_pass_2_features(base, features))
-        policy = api.filters(intrinsic=True) if automatic else api.filters(world_up=tuple(up.normalized()))
-        pipeline = _checked(api.passes.run_pass_3_filters(second, policy))
+        pipeline = _checked(api.passes.run_pass_3_filters(second, api.filters(world_up=tuple(up.normalized()))))
         if review and binding.strips:
             prepared = review.prepare_quilts(api, pipeline, binding)
         else:
@@ -294,7 +293,7 @@ def _unwrap(context, straighten_strips, trace):
         raise ValueError("SCAFFOLD_UV_INCOMPLETE")
     layout = api.layout(plan.context.source_snapshot, result, mode=mode, matrix_world=tuple(map(tuple, obj.matrix_world)),
                         scale=scale, belt_anchors=plan.belt_anchors, band_axes=dict(plan.axes),
-                        wall_islands=plan.walls, structural_axes=plan.context.filter_snapshot.axes if automatic else None)
+                        wall_islands=plan.walls)
     fill_options = {}
     if constrained:
         fill_options["constrained"] = True
@@ -324,10 +323,10 @@ def _unwrap(context, straighten_strips, trace):
             bevel_status += " | Bevels joined"
             if plan.belt_cuts:
                 bevel_status += ", inclined support separated"
-            if constrained and straighten_strips:
-                from .scaffold_bevel import finish_join
-                bevel_status += finish_join(api, mesh, plan.context, binding, result, info, trace)
         info["previous_map"] = prior
+        curved = [f"{o.patch_id} {o.reason}" for o in result.form_outcomes if o.status != "APPLIED"]
+        if curved:
+            warnings.append(f"{len(curved)} strips not straightened: {', '.join(curved[:3])}")
         issues = _verify(api, mesh, plan, result, info, notes, trace)
         warnings.extend(issues)
         if issues and not automatic:

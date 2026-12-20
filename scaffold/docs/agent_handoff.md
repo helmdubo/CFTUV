@@ -15,15 +15,12 @@ Current phase: G5a - Skeleton Runtime, plus G4a (Layer 4 v0, strip feature,
   and the bevel kinds BEVEL_STRIP / BEVEL_JUNCTION) and the user-filter
   stage scaffold_core/user_filters/ (pass 3, plan Slice AH)
 Architecture: immutable B-rep-inspired interpretation pipeline
-G0 contract: v1.21 (G0.md remains read-only for agents)
-Branch: claude/scaffold-g5a-research-8a1f57; main has everything up to
-  PR #45 (Slice AL: commit d3d766f, the slice, with its docs and G0
-  v1.20; merge commit 321fedf).
-  Slice AM (the axis solve takes signs as given; in a quilt a line the
-  mark made keeps its length unless it contradicts, the shorter yields;
-  G0 v1.21; commit 8868656) is PR #46, merged by the agent
-  after tests, Tier 3 and two rounds of the independent reviewer.
-Tests: 1070 passed, 4 skipped, 1 xfailed (python -m pytest from the root).
+G0 contract: v1.46 (its changelog says what each slice changed)
+Branch: claude/scaffold-ax4-1, the top of one stack of PRs: the reduction
+  slices CUT-0 ... CUT-8k, then AX-2 ... AX-4 (one colouring of lines, a run
+  keeps its lean, the direction of a quilt). main stands before the stack
+  until the user merges it.
+Tests: 2781 passed, 1 skipped (python -m pytest from scaffold/).
 ```
 
 Scaffold Core currently contains Layers 0-4, the user-filter stage, the G5a
@@ -91,6 +88,9 @@ Do not manually create separate Worker/Reviewer chats by default.
 
 ## Current G3/G5a status
 
+This list is of Slice AM. CUT-4 removed AlignmentClass, PatchAxes and the
+direction families since; AGENTS.md and G0 hold what stands now.
+
 Implemented:
 
 - PatchAdjacency / DihedralKind
@@ -119,11 +119,11 @@ Implemented:
 - Layer 5 v0 skeleton runtime:
   - `islands.py` spanning-tree Level A island assembly;
   - `skeleton.py` selection-wide AXIS_A / AXIS_B solve over island lines,
-    which are the pieces of the Layer 3 rail cut by the island (plan
-    Slices O, Q); axes and run orientation from the rigid unfolded island
+    which are the lines of the lattice (MeshLattice.following) cut by the
+    island (CUT-3); axes and run orientation from the rigid unfolded island
     frame when no island patch is curved (plan Slice N); an island without
-    one takes in-line run signs from its ordered island rails (plan
-    Slice Q); the rails are checked against the frame (plan Slice O);
+    one runs each line one way, along its uses; the lines of a framed
+    island are checked against the frame;
   - `frame_free.py` (plan Slices X, AA, AD, AK, AL, AM) the frame-free
     branch: the lines of the two sides of a stitched Chain over the same
     segments are joined into one (Slice AK), the stitched rail of a marked
@@ -164,11 +164,9 @@ Implemented:
   and `Write UV and unwrap quilts` buttons, and the user-filter options
   (on, +Z, 45 degrees by default in the panel). It computes display offsets and nothing else: do not add
   derived structure to it, add a record to the core instead.
-- ScaffoldTrace / ScaffoldRail v1 Layer 3 evidence views
-  (`layer_3_relations/scaffold_rails.py`): ordered through hinge stations;
-  closed loops stay non-consumable globally, and the pure cut view
-  `cut_scaffold_rail` opens them only where a caller's structural cut
-  (an island) opens them.
+- The line of the mesh each run goes on into: `MeshLattice.following`
+  (CUT-3), the one rule; `line_lattice.walks` gives the lines, cut where the
+  caller leaves a hinge out. It replaced ScaffoldRail (`scaffold_rails.py`).
 - PatchChainShapeRelation v0 (`layer_3_relations/patch_chain_shape.py`,
   G0 DD-48): per PatchChain use, each piece between surface corners is a
   surface line, a surface curve or unresolved, from Layer 2 chain plane
@@ -1397,8 +1395,8 @@ Findings to keep:
   that surface and lines on the rims. Without Straighten Strips CFTUV pins
   one V chain there and Blender's unwrap does the rest (user statement).
 - The CFTUV add-on installed in the user's Blender 4.3 is not the copy in
-  `dev/tools/CFTUV`: it has no `solve_skeleton.py` (P7 global solve). The
-  algorithm cards in `docs/migration/` describe the repo copy.
+  Git (`19381fd2:scaffold/dev/tools/CFTUV`): it has no `solve_skeleton.py`
+  (P7 global solve). The algorithm cards in `docs/migration/` describe the Git copy.
 - Branch rails: the 4 unordered island rails are forks (a line along a
   stitched hinge that parts into two continuations); two of the three
   distinct cases are an unwelded corner. Any ordering rule needs a DD-46 or
@@ -1425,7 +1423,7 @@ of duplicating core graph logic. Do not import Blender into Scaffold Core.
   `scaffold_core/user_filters/` (a guard test checks it) and reaches
   Layer 5 only as SeamDirectives.
 - Do not import higher layers from lower layers.
-- Do not import `pipeline.passes` or `pipeline.validator` from layer code.
+- Do not import `pipeline.passes` from layer code.
 - Do not touch `G0.md` unless the task is explicitly an architecture amendment.
 - For bug fixes, use Minimal Patch Protocol.
 

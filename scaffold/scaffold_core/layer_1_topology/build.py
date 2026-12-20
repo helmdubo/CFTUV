@@ -164,7 +164,7 @@ def _order_boundary_cycles(
     sides: tuple[_BoundarySide, ...],
 ) -> tuple[tuple[tuple[_BoundarySide, ...], bool], ...]:
     cycles: list[tuple[tuple[_BoundarySide, ...], bool]] = []
-    remaining = sorted(sides, key=lambda side: (str(side.face_id), side.edge_index, str(side.edge_id)))
+    remaining = list(sides)  # in source order, as build_topology_snapshot reads the faces: a loop starts at its first
 
     while remaining:
         cycle = [remaining.pop(0)]
@@ -261,7 +261,7 @@ def _materialized_vertex_ids_by_face(
                 faces_by_vertex[source_vertex_id].append(face_id)
 
         for source_vertex_id, vertex_face_ids in faces_by_vertex.items():
-            face_set = set(vertex_face_ids)
+            face_set = dict.fromkeys(vertex_face_ids)  # in source order
             if len(face_set) <= 1:
                 continue
 
@@ -301,11 +301,7 @@ def _materialized_vertex_ids_by_face(
             if len(components) <= 1:
                 continue
 
-            sorted_components = sorted(
-                (tuple(sorted(component, key=str)) for component in components.values()),
-                key=lambda component: str(component[0]),
-            )
-            for component_index, component in enumerate(sorted_components):
+            for component_index, component in enumerate(components.values()):
                 vertex_id = VertexId(f"vertex:{source_vertex_id}:patch_chain:{patch_id}:{component_index}")
                 vertices.setdefault(
                     vertex_id,
@@ -593,10 +589,7 @@ def build_topology_snapshot(source: SourceMeshSnapshot) -> SurfaceModel:
             for cycle, closed in ordered_cycles
             if closed
         ]
-        sorted_cycles = sorted(
-            closed_cycles,
-            key=lambda item: (-len(item[0]), str(item[0][0].edge_id) if item[0] else ""),
-        )
+        sorted_cycles = sorted(closed_cycles, key=lambda item: -len(item[0]))  # a tie stays in source order
         sorted_cycles.extend((cycle, closed) for cycle, closed in ordered_cycles if not closed)
 
         for cycle, closed in sorted_cycles:

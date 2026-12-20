@@ -12,7 +12,6 @@ import ast
 from pathlib import Path
 
 from scaffold_core.layer_1_topology.build import build_topology_snapshot
-from scaffold_core.layer_1_topology.queries import patch_chains_for_chain
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
 from scaffold_core.tests.fixtures.closed_shared_loop import make_closed_shared_boundary_loop_source
 from scaffold_core.tests.fixtures.l_shape import make_two_quad_l_source_with_seam_on_shared_edge
@@ -28,8 +27,6 @@ FORBIDDEN_TOKENS = frozenset({
     "WALL",
     "FLOOR",
     "SLOPE",
-    "AlignmentClass",
-    "PatchAxes",
     "WorldOrientation",
     "ChainContinuationRelation",
     "Feature",
@@ -51,7 +48,7 @@ def test_chain_incidence_index_preserves_scan_query_order_and_content() -> None:
 
         assert set(incidence_index) == set(topology.chains)
         for chain_id in topology.chains:
-            scanned_uses = patch_chains_for_chain(topology, chain_id)
+            scanned_uses = [use for use in topology.patch_chains.values() if use.chain_id == chain_id]
             indexed_uses = incidence_index[chain_id]
 
             assert [use.id for use in indexed_uses] == [use.id for use in scanned_uses]

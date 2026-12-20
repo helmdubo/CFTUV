@@ -17,7 +17,8 @@ from scaffold_core.layer_5_runtime.islands import (
     StitchOutcome, is_rigid_seam, normalize, rotate, rotation_about, seam_rigidity,
 )
 from scaffold_core.pipeline import passes
-from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
+from scaffold_core.pipeline.quilt_plan import solve_quilts
+from scaffold_core.tests.fixtures.planning import plan_quilts
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.user_filters.model import FilterOptions, SeamDirective, SeamDirectiveKind
 
@@ -58,7 +59,7 @@ def _contacts(context):
     assert result.assembly is plan.topology.assembly
     assert result.uv_cut_source_edge_ids == plan.topology.uv_cut_source_edge_ids
     assert not result.axis_parallel_violations and not result.seam_length_mismatches
-    assert not result.node_frame_mismatches and not result.rail_frame_conflicts
+    assert not result.node_frame_mismatches and not result.line_frame_conflicts
     contacts = {edge: d for d in result.assembly.decisions
                 for edge in context.topology_snapshot.chains[d.chain_id].source_edge_ids}
     return tuple(contacts[m.target_id] for m in context.source_snapshot.marks)

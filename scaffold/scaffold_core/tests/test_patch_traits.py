@@ -13,10 +13,10 @@ from math import cos, pi, sin, sqrt
 import pytest
 
 from scaffold_core.layer_4_features.model import FeatureOptions
-from scaffold_core.pipeline.chain_relations import chain_relations
-from scaffold_core.pipeline.inspection import inspect_chain_structure
+from scaffold_core.pipeline.display.chain_relations import chain_relations
+from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features
-from scaffold_core.pipeline.patch_traits import patch_traits
+from scaffold_core.pipeline.display.patch_traits import patch_traits
 from scaffold_core.tests.fixtures.chain_shape_surfaces import make_cone_frustum_band_source
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.fixtures.strip_patches import (

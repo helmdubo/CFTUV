@@ -176,14 +176,8 @@ PatchChains:
 
 LocalFaceFanGeometryFacts:
   many, not 2
-  not ScaffoldJunctions
   not expected to be 2
 
-Future ScaffoldJunction:
-  likely 2 seam endpoint groups
-
-Future ScaffoldCircuit:
-  likely 2 cap/border circuits
 ```
 
 Final PatchChain may be the same as the draft run, or may be split/coalesced.
@@ -203,7 +197,7 @@ SEAM_SELF.
 Current G3a Chain identity is topological. A coalesced Chain represents a
 shared boundary region between Patches. It is correct for `PatchAdjacency`.
 
-It is **not** guaranteed direction-stable for AlignmentClass.
+It is **not** guaranteed direction-stable.
 
 A coalesced Chain may be:
 
@@ -211,11 +205,11 @@ A coalesced Chain may be:
 - turning (multiple direction segments through corners);
 - direction-ambiguous (no stable chord direction).
 
-Before AlignmentClass / PatchAxes, such Chains require Layer 2
-geometry-based refinement.
+Before the lattice reads them, such Chains are split into directional runs by
+their Layer 2 geometry.
 
 Refinement does not change Layer 1 Chain identity. It produces derived
-Layer 3 entities or alignment groupings consumed by AlignmentClass.
+Layer 3 entities that the lattice consumes.
 
 See DD-29, DD-30, OQ-11.
 

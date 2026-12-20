@@ -12,13 +12,15 @@ from unittest.mock import patch
 
 import pytest
 
+from scaffold_core.layer_5_runtime.islands import build_islands
 from scaffold_core.layer_5_runtime.pins import solve_quilt_topology
 from scaffold_core.pipeline import quilt_plan
 from scaffold_core.pipeline.bevel_binding import BevelBinding, bind_bevels
 from scaffold_core.pipeline.height_layout import make_height_layout
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.profile_rails import apply_profile_rails
-from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
+from scaffold_core.pipeline.quilt_plan import solve_quilts
+from scaffold_core.tests.fixtures.planning import plan_quilts
 from scaffold_core.tests.fixtures.strip_patches import _mesh
 from scaffold_core.tests.test_bevel_joins import _corner, _curved_input
 from scaffold_core.tests.test_height_layout import _belt, _matrix, _mesh as _layout_mesh, _result
@@ -70,8 +72,8 @@ def test_an_independent_bevel_preserves_all_profile_proposals_pins_and_coordinat
     joined = plan_quilts(context, binding)
     assert joined.profiles == original.profiles and len(joined.profiles.proposals) == 4
     owners = {p.patch_id for p in original.profiles.proposals}
-    assert {s.kind for s in joined.scopes} == {"JOIN_BEVELS", "PROFILE_RAIL"}
-    for scope in joined.scopes:
+    assert {p.scope.kind for p in joined.accepted} == {"JOIN_BEVELS", "PROFILE_RAIL"}
+    for scope in (p.scope for p in joined.accepted):
         assert scope.patch_ids <= set(context.topology_snapshot.shells[scope.shell_id].patch_ids)
         assert scope.patch_chain_ids and scope.chain_ids
         assert scope.chain_ids == {context.topology_snapshot.patch_chains[k].chain_id for k in scope.patch_chain_ids}
@@ -111,12 +113,12 @@ def test_a_stale_profile_family_does_not_cancel_another_shell(stale):
 
 
 def test_standalone_junction_survives_inspection_without_requesting_an_attachment():
-    from scaffold_core.pipeline.uv_graph import build_uv_graph
+    from scaffold_core.pipeline.display.uv_graph import build_uv_graph
 
     context, binding = _corner()
     observed = replace(binding, strips=(), junctions=(binding.strips[0].patch,), feature_roles=())
     plan = plan_quilts(context, observed)
-    assert plan.binding is None and not plan.scopes and "BEVEL_JOIN_NO_STRIPS" in plan.notes
+    assert plan.binding is None and not plan.accepted and "BEVEL_JOIN_NO_STRIPS" in plan.notes
     result, _ = solve_quilts(plan, structural_rows=True)
     graph = build_uv_graph(plan.context, observed, result, quilt_plan=plan)
     assert any("BEVEL_JUNCTION" in n["attrs"]["patch_traits"] for n in graph["nodes"] if n["kind"] == "pChain")
@@ -125,9 +127,9 @@ def test_standalone_junction_survives_inspection_without_requesting_an_attachmen
 def test_bevel_intent_and_inspection_share_one_pre_cut_graph():
     context, binding = _curved_input()
     from scaffold_core.pipeline import chain_structure
-    from scaffold_core.pipeline.uv_graph import build_uv_graph
+    from scaffold_core.pipeline.display.uv_graph import build_uv_graph
 
-    with (patch.object(chain_structure, "bevel_chain_roles", wraps=chain_structure.bevel_chain_roles) as roles,
+    with (patch.object(chain_structure, "bevel_transitions", wraps=chain_structure.bevel_transitions) as transitions,
           patch.object(quilt_plan, "bevel_proposals", wraps=quilt_plan.bevel_proposals) as join,
           patch.object(quilt_plan, "build_islands", wraps=quilt_plan.build_islands) as build):
         prepared = quilt_plan.prepare_quilts(context, binding)
@@ -137,7 +139,7 @@ def test_bevel_intent_and_inspection_share_one_pre_cut_graph():
         assert plan.structure is prepared.structure and plan.belt
         result, _ = solve_quilts(plan, structural_rows=True)
         build_uv_graph(plan.context, binding, result, quilt_plan=plan)
-        assert roles.call_count == join.call_count == build.call_count == 1
+        assert transitions.call_count == join.call_count == build.call_count == 1
         with pytest.raises(ValueError, match="UV_GRAPH_PLAN_MISMATCH"):
             build_uv_graph(plan.context, replace(binding), result, quilt_plan=plan)
 
@@ -151,9 +153,10 @@ def test_two_buildings_and_a_slope_use_one_structure_and_one_assembly():
         plan = plan_quilts(context)
         result, _ = solve_quilts(plan, structural_rows=True)
     assert structure.call_count == build.call_count == 1 and plan.structure is not None
-    assert len(plan.wall_belts) == len(plan.walls) == 2 and len(plan.slopes) == 1
-    assert len({s.shell_id for s in plan.scopes}) == 3
-    for belt in plan.wall_belts:
+    belts = [p.evidence for p in plan.accepted if p.scope.kind == "WALL_BELT"]
+    assert len(belts) == len(plan.walls) == 2 and len(plan.slopes) == 1
+    assert len({p.scope.shell_id for p in plan.accepted}) == 3
+    for belt in belts:
         assert belt.cut in result.uv_cut_chain_ids
         assert belt.rails - {belt.cut} <= result.stitched_chain_ids
 
@@ -179,7 +182,7 @@ def test_connected_window_can_keep_its_wall_belt_and_an_independently_sewn_lip()
     context = run_pass_3_filters(run_pass_2_features(base), FilterOptions((0., 0., 1.)))
     plan = plan_quilts(context, binding)
     assert len(plan.walls) == 1
-    bevel, wall, opening = plan.scopes
+    bevel, wall, opening = (p.scope for p in plan.accepted)
     assert opening.kind == "CYCLE_CUT" and opening.patch_ids <= wall.patch_ids
     assert bevel.shell_id == wall.shell_id and bevel.patch_ids.isdisjoint(wall.patch_ids)
     result, _ = solve_quilts(plan, structural_rows=True)
@@ -195,6 +198,8 @@ def test_independent_inclined_ends_move_only_their_own_provisional_opening():
         assert cut.plan is plan.context
         assert cut.outer_cuts <= set(plan.topology.uv_cut_chain_ids)
         assert cut.rejoined <= plan.topology.stitched_chain_ids
+    # An opening that moved is no opening any more: its seam is sewn in its own turn, not last.
+    assert plan.topology.assembly == build_islands(plan.context, transitions=plan.structure.transitions)
     solve_quilts(plan, structural_rows=True)
 
 
@@ -225,7 +230,7 @@ def test_unrelated_skeleton_errors_do_not_invalidate_a_wall_or_a_slope(monkeypat
     def inject(owner):
         changed = replace(result, axis_parallel_violations=("axis error",), seam_length_mismatches=("seam error",),
                           skeleton_issues=((owner, "axis error"), (owner, "seam error")),
-                          skeletons=tuple(replace(s, rail_frame_conflicts=("conflict",)) if s.island_id == owner else s
+                          skeletons=tuple(replace(s, line_frame_conflicts=("conflict",)) if s.island_id == owner else s
                                           for s in result.skeletons))
         monkeypatch.setattr(quilt_plan, "solve_quilt_topology", lambda *a, **kw: changed)
         return solve_quilts(plan, structural_rows=True)

@@ -14,7 +14,7 @@ differ):
   tilt is the cross-check, run at interior vertices of a piece only;
 - UNRESOLVED means a failed cross-check or a vertex with no single face
   fan for the use. A spatial piece still gets SURFACE_LINE or
-  SURFACE_CURVE from its surface turns and records `is_planar = False`; a
+  SURFACE_CURVE from its surface turns; a
   tilt that changes along a piece is not checked by itself;
 - a closed Chain is read from the use's own start vertex;
 - Layer 2 also stores the side face and its normal for every chain segment
@@ -97,17 +97,11 @@ other. No world axis, no H/V, no patch type takes part.
 `ChainGeometryFacts` gains, per Chain:
 
 ```text
-plane_normal        unit normal of the best-fit plane, or none for a straight chain
-plane_deviation     largest distance of a chain vertex from that plane
 chord_deviation     largest distance of a chain vertex from the chord
 ```
 
-A per-side fact, one per PatchChain:
-
-```text
-tilt_min, tilt_max  range of the angle between the chain's plane and the
-                    normals of the patch faces along the chain on this side
-```
+The plane of a Chain and the tilt of its side were stored here too; nothing
+read them and CUT-6 removed them. Layer 3 measures both per piece.
 
 These are measurements. Layer 2 does not classify a line or a curve, and the
 existing `shape_hint` stays as it is.
@@ -121,10 +115,10 @@ kind: SURFACE_LINE | SURFACE_CURVE | UNRESOLVED
 surface_turn_max, surface_turning_total, tilt range, piece vertices
 ```
 
-Since plan Slice AJ (G0 DD-48) the evidence data of a piece also records
-`accumulated_turn`. The bound is tau_line, 15 degrees: since LAT-4 it is
+Since plan Slice AJ (G0 DD-48) the accumulated turn of a piece is judged
+too. It is not stored (CUT-6). The bound is tau_line, 15 degrees: since LAT-4 it is
 `roundoff.LINE_TURN_TOLERANCE`, read only by `roundoff.line_measures`
-(`roundoff.is_line` decides), and the evidence does not store it. A piece
+(`roundoff.is_line` decides). A piece
 whose every vertex turn is within tau_angle but whose accumulated turn
 exceeds tau_line is a SURFACE_CURVE: a slow arc. Over the
 801 SURFACE_LINE pieces with inner vertices on all captures and the
@@ -145,8 +139,7 @@ vertex, never a silent choice of one of the two.
 1. The chord shortcut is taken per side (Stage B). A zigzag piece is one run
    only for a side where it is a surface line. On a side where it bends in
    the surface it is split at its corners like any other chain.
-2. A surface curve is one record, not N single-run families (Stage C). It is
-   not a member of a ConnectedDirectionFamily: a family is a line.
+2. A surface curve is one record, not N single-run lines (Stage C).
 
 Rule 1 needs a user decision between two measured options:
 

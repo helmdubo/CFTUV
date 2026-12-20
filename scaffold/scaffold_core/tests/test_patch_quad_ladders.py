@@ -33,7 +33,6 @@ from scaffold_core.layer_3_relations.quad_ladders import (
     build_patch_quad_ladder_relations,
     patch_quad_ladder_relations_with_reasons,
 )
-from scaffold_core.pipeline.inspection import inspect_pipeline_context
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.cylinder_tube import (
     make_cylinder_tube_without_caps_with_one_seam_source,
@@ -73,7 +72,6 @@ def _faces(reading) -> list[str]:
 def test_quad_grid_has_two_readings_across_and_along() -> None:
     relation = _only(make_quad_grid_source(3, 2))
     assert relation.face_count == 6
-    assert relation.closed_column_count == 0
     first, second = relation.readings
     # More columns first: three columns of two faces, then two columns of three.
     assert (len(first.columns), first.faces_per_column) == (3, 2)
@@ -118,7 +116,6 @@ def test_single_quad_reads_both_ways_with_one_column_each() -> None:
 
 def test_ring_is_one_closed_reading_and_its_along_rings_are_closed_columns() -> None:
     relation = _only(make_quad_ring_source(8, 2))
-    assert relation.closed_column_count == 2
     (reading,) = relation.readings
     assert reading.is_closed
     assert (len(reading.columns), reading.faces_per_column) == (8, 2)
@@ -226,12 +223,6 @@ def test_relation_snapshot_and_pass_1_carry_the_records() -> None:
     assert build_relation_snapshot(topology, geometry, source).patch_quad_ladder_relations == _relations(source)
     context = run_pass_1_relations(run_pass_0(source))
     assert context.relation_snapshot.patch_quad_ladder_relations == _relations(source)
-    summary = inspect_pipeline_context(context)["relations"]
-    assert summary["patch_quad_ladder_relation_count"] == 1
-    assert summary["patch_quad_ladder_two_reading_count"] == 1
-    assert summary["patch_quad_ladder_closed_count"] == 0
-    assert summary["patch_quad_ladder_patches_not_all_quads"] == 0
-    assert summary["patch_quad_ladder_quad_patches_without_reading"] == 0
 
 
 # --------------------------------------------------------------------------- bevel cases
