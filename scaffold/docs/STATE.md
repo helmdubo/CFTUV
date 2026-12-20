@@ -30,6 +30,9 @@ file when a gate closes. A test holds it to 60 lines.
 - Two sides of a wall can be stitched through a window; with pins on one side only, the fill turns the other over. Seen on main turned on its side.
 - On building_walls the stretch peak of one face depends on where the mesh stands: about 10 at the origin, 497 at (100, 100, 0). Cause not proven.
 - The stitch gate judges a Chain whole: it may cut a closed Chain around a cube corner that could be unfolded when the rest is one patch with its own seam (from a review, not measured).
+- A ring of walls whose curved panels have no frame keeps the frame of one rigid end panel and cuts the other off whole (FRAME_BARRIER). The 3D length of a seam chooses which (`_tree_edge_priority`), so a slanted end wins by millimetres and the wall rulings lean up to 9° in UV (rounded_wall.001).
+- The same choice splits such a ring in two when one end leans 0.7-0.9 of that slant. A probe moved it into the plan (breaks of lattice lines at the hinges, then up, then length): both gone, of the ten meshes only roof regrouped.
+- Up is no key: it exists only with the user filter on, and without it the probe split rings again. Next to measure: how close the corners of each rigid end are to right angles. Not yet run: a box of rigid panels, a ring with windows, button S, building_walls.
 - Button S builds a second lattice on the straightened form (`declared_relations`, `layer_4_features/form.py`).
 - Limits of quilts: G0 DD-55 ("stated limits"); of strips and bevels: `docs/phases/G4a_strip_feature.md`; open questions: G0 OQ-11.
 
