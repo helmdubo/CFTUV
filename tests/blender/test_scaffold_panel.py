@@ -267,6 +267,47 @@ def _overlay_uncertain(overlay, view, obj, base, graph):
         view.counts.update(saved_counts)
 
 
+def _overlay_joints(overlay, view, obj, toggle):
+    """The seams of the accepted plan, hidden until asked; Quilts after it reuses the same solve."""
+    from cftuv import envelope_wall_cut as bridge
+
+    styles = ("Sewn", "Must cut", "Cut by rule", "Cut by layout")
+    assert list(overlay._LAYERS)[:2] == ["Joints", "Quilts"] and overlay._LAYERS["Joints"] == styles
+    assert "Joints" in view.hidden and "Joints" not in view.counts and not any(view.points[key] for key in styles)
+    assert all(overlay._STYLE[key][2] > overlay._STYLE["Line"][2] for key in styles)
+    # An error of the layer leaves it hidden and the others as they were.
+    scaffold = bridge._scaffold
+
+    def failing(*args, **kwargs):
+        api = scaffold(*args, **kwargs)
+        api.joints = MagicMock(side_effect=ValueError("NO_JOINTS"))
+        return api
+
+    with patch.object(bridge, "_scaffold", side_effect=failing):
+        try:
+            toggle(layer="Joints")
+            raise AssertionError("Missing joints rejection")
+        except RuntimeError as exc:
+            assert "NO_JOINTS" in str(exc)
+    assert overlay._active is view and "Joints" in view.hidden and view.counts["Lattice"] == 6
+    assert toggle(layer="Joints") == {"FINISHED"} and "Joints" not in view.hidden
+    # The cube: the filter cuts its two rims, three sides are sewn, the fourth would close the ring.
+    assert [view.counts[key] for key in ("Joints", *styles)] == [12, 3, 0, 8, 1]
+    assert [len(view.points[key]) for key in styles] == [6, 0, 16, 2]
+    place = lambda p: tuple(round(c, 5) for c in p)
+    drawn = [p for key in styles for p in view.points[key]]
+    assert {frozenset(map(place, pair)) for pair in zip(drawn[::2], drawn[1::2])} == {
+        frozenset(place(obj.data.vertices[v].co) for v in e.vertices) for e in obj.data.edges}
+    captions = [text for text, _, layers in view.labels if layers == {"Joints"}]
+    assert sorted(captions) == ["line | line"] * 3 + ["line | line · cycle"] + [
+        "line | line · vertical apart from horizontal"] * 8
+    ui = MagicMock()
+    ui.box.return_value = ui.row.return_value = ui.grid_flow.return_value = ui
+    overlay.draw_panel(ui, bpy.context)
+    assert {"Sewn · 3", "Cut by rule · 8", "Cut by layout · 1"} <= {c.kwargs["text"] for c in ui.label.call_args_list}
+    assert toggle(layer="Joints") == {"FINISHED"} and "Joints" in view.hidden
+
+
 def _overlay_without_marks(overlay, toggle):
     """An error of the marks skips their layer; the lattice and the other layers are drawn and it is logged."""
     import contextlib
@@ -394,14 +435,15 @@ def _overlay(mesh):
         assert 0 < (end - near).length < .46 * (far - near).length and (end - near).angle(far - near) < 1e-3
     assert overlay._STYLE["Spine"][2] > overlay._STYLE["Rib"][2] > overlay._STYLE["Free"][2]
     assert overlay._STYLE["Rib"][2] > overlay._STYLE["Rim"][2]
-    with patch.object(overlay.scaffold_graph, "quilt_faces", side_effect=ValueError("NO_QUILTS")):
+    with patch.object(overlay.scaffold_graph, "accepted_quilts", side_effect=ValueError("NO_QUILTS")):
         try:
             toggle(layer="Quilts")
             raise AssertionError("Missing quilt rejection")
         except RuntimeError as exc:
             assert "NO_QUILTS" in str(exc)
         assert overlay._active is view and "Quilts" in view.hidden and view.quilts is None
-    with patch.object(overlay.scaffold_graph, "quilt_faces", wraps=overlay.scaffold_graph.quilt_faces) as solve:
+    with patch.object(overlay.scaffold_graph, "accepted_quilts", wraps=overlay.scaffold_graph.accepted_quilts) as solve:
+        _overlay_joints(overlay, view, obj, toggle)
         assert toggle(layer="Quilts") == {"FINISHED"}
         assert view.counts["Quilts"] == len(set(view.quilts["color"])) > 0
         assert len(view.quilts["pos"]) == len(view.quilts["color"]) == 3 * len(mesh.loop_triangles)
@@ -411,7 +453,7 @@ def _overlay(mesh):
     with patch.object(overlay, "_inspect") as inspect:
         for name in ("pChains", "Patches", "pChains"):
             assert toggle(layer=name) == {"FINISHED"}
-        assert view.hidden == {"Patches"} and overlay._active is view
+        assert view.hidden == {"Joints", "Patches"} and overlay._active is view
         _controls()
         assert toggle() == {"FINISHED"}
         inspect.assert_not_called()
@@ -616,7 +658,7 @@ def _inspection_modes(mesh, slots):
                 overlay._inspect(ctx)
                 assert prepare.call_args.kwargs["straighten_strips"] is expected
                 build.assert_not_called()
-                assert graph.quilt_faces(ctx)
+                assert graph.accepted_quilts(ctx)[0]
                 assert build.call_args.args[1] is expected
                 snapshot = graph.snapshot(ctx)
                 assert build.call_args.args[1] is expected

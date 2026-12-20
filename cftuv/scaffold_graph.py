@@ -143,12 +143,14 @@ def _accepted_solve(context, straighten):
         inspecting = False
 
 
-def quilt_faces(context):
+def accepted_quilts(context):
+    """The island of each face, and the pipeline context and the assembly they come from."""
     mode = scaffold_uv_operator.inspection_mode(context.view_layer.objects.active.data)
     with _accepted_solve(context, mode) as capture:
         result = capture["result"]
         islands = result.assembly.island_by_patch_id
-        return {int(fid[1:]): islands[pid] for fid, pid in result.patch_by_source_face.items()}
+        faces = {int(fid[1:]): islands[pid] for fid, pid in result.patch_by_source_face.items()}
+        return faces, capture["plan"], result.assembly
 
 
 def snapshot(context, straighten=None):

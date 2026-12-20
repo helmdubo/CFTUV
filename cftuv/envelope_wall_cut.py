@@ -80,7 +80,9 @@ def _scaffold(*, bevels=False, join_bevels=False, marks=False, inspection=False,
         if not graph:
             return api
         from scaffold_core.pipeline.display.chain_relations import patch_chain_roles
-        from scaffold_core.pipeline.display.inspection import inspect_lattice, inspect_nodes, inspect_uncertain
+        from scaffold_core.pipeline.display.inspection import (
+            inspect_joints, inspect_lattice, inspect_nodes, inspect_uncertain,
+        )
         from scaffold_core.pipeline.display.openings import through_openings
         from scaffold_core.pipeline.display.patch_traits import patch_traits
         from scaffold_core.pipeline.display.uv_graph import build_uv_graph, patch_chain_labels
@@ -93,6 +95,8 @@ def _scaffold(*, bevels=False, join_bevels=False, marks=False, inspection=False,
         api.uncertain = inspect_uncertain
         # Every node of the lattice, the border nodes with the turn of the border (display only).
         api.nodes = inspect_nodes
+        # The seam decisions of the accepted plan: sewn, or what cuts it (display only).
+        api.joints = inspect_joints
         return api
     except ImportError as exc:
         if graph:
