@@ -1503,6 +1503,16 @@ def test_snapshot_lines_are_short():
         assert not long, f"{path.name}: строки {long} длиннее {SNAPSHOT_LINE_CHARACTERS} знаков"
 
 
+G0_CHANGELOG_LINE_LIMIT = 120
+
+
+def test_g0_changelog_keeps_the_latest_versions():
+    """Changelog G0 занимал 734 строки из 2338: история версий лежит в git."""
+    text = _source_text(REPO_ROOT / "scaffold" / "G0.md")
+    changelog = text.split("\n# Changelog\n", 1)[1].split("\n# 0. Executive Summary", 1)[0]
+    assert len(changelog.splitlines()) <= G0_CHANGELOG_LINE_LIMIT
+
+
 LONG_DECISION_CHARACTERS = 400
 KNOWN_LONG_DECISION_COUNT = 493
 
