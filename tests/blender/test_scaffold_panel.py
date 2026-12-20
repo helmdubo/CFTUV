@@ -272,7 +272,7 @@ def _overlay_joints(overlay, view, obj, base, toggle):
     vertical edges can be sewn."""
     from cftuv import envelope_wall_cut as bridge
 
-    styles = ("Can sew", "Must cut", "Cut by rule", "Sewn by rule")
+    styles = ("Can sew", "Must cut", "Cut by rule", "Sew by rule")
     layers = list(overlay._LAYERS)
     assert layers.index("Quilts") == layers.index("Joints") + 1 and overlay._LAYERS["Joints"] == styles
     assert "Joints" in view.hidden and all(overlay._STYLE[key][2] > overlay._STYLE["Line"][2] for key in styles)
@@ -286,7 +286,7 @@ def _overlay_joints(overlay, view, obj, base, toggle):
     assert sorted(captions) == ["line | line"] * 4 + ["line | line · vertical apart from horizontal"] * 8
     # One joint of each kind goes to its own style; only a cut by a short rule name is captioned by it.
     one = bridge._scaffold(graph=True).joints(base)[0]
-    kinds = ("CAN_SEW", "MUST_CUT", "CUT_BY_RULE", "SEWN_BY_RULE")
+    kinds = ("CAN_SEW", "MUST_CUT", "CUT_BY_RULE", "SEW_BY_RULE")
     points, counts, labels = overlay._joints(base, [replace(one, kind=kind, rule="SHORT") for kind in kinds])
     assert counts == {"Joints": 4, **dict.fromkeys(styles, 1)} and all(len(points[key]) == 2 for key in styles)
     assert [text for text, _, _ in labels] == ["line | line", "line | line", "line | line · SHORT", "line | line"]
@@ -300,7 +300,7 @@ def _overlay_joints(overlay, view, obj, base, toggle):
     rows = [c.kwargs["text"] for c in ui.operator.call_args_list if "text" in c.kwargs]
     assert rows[:2] == ["Joints  ·  12", "Quilts"]
     legend = {c.kwargs["text"] for c in ui.label.call_args_list}
-    assert {"Can sew · 4", "Cut by rule · 8"} <= legend and not {"Must cut", "Sewn by rule"} & legend
+    assert {"Can sew · 4", "Cut by rule · 8"} <= legend and not {"Must cut", "Sew by rule"} & legend
 
 
 def _overlay_without_joints(overlay, toggle):

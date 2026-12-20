@@ -217,7 +217,7 @@ def inspect_uncertain(context, graph, lattice: LatticeView | None = None) -> Unc
 class Joint:
     """One Chain between two patches, as the Joints layer of the overlay draws it.
 
-    kind: SEWN_BY_RULE a JOIN directive asks for the seam, whatever its angles; MUST_CUT the angles do not let it
+    kind: SEW_BY_RULE a JOIN directive asks for the seam, whatever its angles, and a later cut may still win; MUST_CUT the angles do not let it
     close, with or without a SPLIT; CUT_BY_RULE they do and a SPLIT directive cuts it; CAN_SEW they do and nothing
     cuts it here: the assembly may still cut it, for an overlap or a cycle. shapes: the shape of each of its two
     sides on its own patch (G0 DD-48), a caption that decides nothing. rule: the rule of the directive.
@@ -249,7 +249,7 @@ def inspect_joints(context) -> tuple[Joint, ...]:
     for key, adjacency in relations.patch_adjacencies.items():
         directive = directives.get(key)
         if directive and directive.kind is SeamDirectiveKind.JOIN:
-            kind = "SEWN_BY_RULE"
+            kind = "SEW_BY_RULE"
         elif not gates[key][0]:
             kind = "MUST_CUT"
         else:

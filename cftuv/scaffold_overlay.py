@@ -25,7 +25,7 @@ _PATCH_STYLES = {
 _PIECE_STYLES = {"SURFACE_LINE": "Line", "SURFACE_CURVE": "Turns"}
 # Each style belongs to one eye. Width zero means translucent triangles.
 _LAYERS = {
-    "Joints": ("Can sew", "Must cut", "Cut by rule", "Sewn by rule"),
+    "Joints": ("Can sew", "Must cut", "Cut by rule", "Sew by rule"),
     "Quilts": (),
     "Patches": tuple(_PATCH_STYLES.values()),
     "pChains": ("Line", "Line · bends", "Turns", "Unknown"),
@@ -43,7 +43,7 @@ _STYLE = {
     "Can sew": ("COLLECTION_COLOR_04", (.1, .85, .25, 1.), 6),
     "Must cut": ("COLLECTION_COLOR_01", (1., .1, .08, 1.), 6),
     "Cut by rule": ("COLLECTION_COLOR_05", (.1, .25, 1., 1.), 6),
-    "Sewn by rule": ("COLLECTION_COLOR_05", (.35, .85, 1., 1.), 6),
+    "Sew by rule": ("COLLECTION_COLOR_05", (.35, .85, 1., 1.), 6),
     "Bevel strip": ("COLLECTION_COLOR_05", (.12, .55, .98, .65), 0),
     "Junction": ("COLLECTION_COLOR_06", (.72, .28, 1., .78), 0),
     "Cylinder": ("COLLECTION_COLOR_04", (.11, .8, .37, .56), 0),

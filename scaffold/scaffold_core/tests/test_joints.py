@@ -101,7 +101,7 @@ def test_a_wall_and_its_ceiling_are_cut_by_the_rule_alone():
 def test_a_join_is_sewn_by_rule_whatever_its_angles(source):
     context = run_pass_2_features(run_pass_1_relations(run_pass_0(source)))
     joint, = inspect_joints(_directed(context, SeamDirectiveKind.JOIN))
-    assert (joint.kind, joint.rule) == ("SEWN_BY_RULE", "TEST")
+    assert (joint.kind, joint.rule) == ("SEW_BY_RULE", "TEST")
 
 
 @pytest.mark.parametrize("gap,kind", ((.0006, "CUT_BY_RULE"), (.0013, "MUST_CUT")))
