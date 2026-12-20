@@ -49,7 +49,8 @@ seam_self.py
 non_manifold.py
 ```
 
-Fixtures should not depend on large production assets.
+A contract is stated on meshes built in the test or stored in the repository,
+never on a local `.blend`.
 
 ## Test tiers
 

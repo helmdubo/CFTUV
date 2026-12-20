@@ -1463,7 +1463,9 @@ def test_mandatory_reading_stays_small():
 @pytest.mark.parametrize("name, limit", [
     ("scaffold/docs/STATE.md", 60),  # снимок, а не дневник: строку заменяют, а не дописывают
     ("scaffold/docs/GATES.md", 50),  # одна строка на гейт, закрытые удаляются
-    ("scaffold/AGENTS.md", 387),  # храповик: только вниз
+    ("scaffold/docs/ROLES.md", 90),
+    ("scaffold/AGENTS.md", 150),
+    ("scaffold/SKILL.md", 110),
 ])
 def test_scaffold_reading_stays_small(name, limit):
     """Снимок состояния был дневником на 1459 строк и говорил неправду о сегодняшнем дне."""

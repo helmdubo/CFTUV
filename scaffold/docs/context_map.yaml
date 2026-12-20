@@ -4,6 +4,7 @@ canonical_docs:
   architecture: G0.md
   agent_router: AGENTS.md
   core_work: SKILL.md
+  roles: docs/ROLES.md
   state: docs/STATE.md
   gates: docs/GATES.md
 
