@@ -1532,9 +1532,9 @@ def test_large_binary_count_does_not_grow():
     )
 
 
-# После CLEAN-2 в рабочем дереве осталось 40 документов.
-KNOWN_MARKDOWN_COUNT = 40
-SCAFFOLD_MARKDOWN_COUNT = 55  # SCAFFOLD 8df89ee, independent of the CLEAN-2 host budget
+# Столько документов в дереве сейчас: вне `scaffold/` и в нём. Удалили документ — опустите число.
+KNOWN_MARKDOWN_COUNT = 36
+SCAFFOLD_MARKDOWN_COUNT = 35
 
 
 def _markdown_in_worktree() -> tuple[str, ...]:

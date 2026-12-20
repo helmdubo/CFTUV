@@ -458,7 +458,7 @@ pinned-edge length error against 3D goes from a mean of 0.048 to 0.0077
 (max 0.624 to 0.084); after Blender's fill that quilt has 10 overlapping
 triangle pairs and 2 self-intersecting faces at the corner where f36's
 stitched rail turns around f111 over an unpinned 1.4 mm bridge run (none
-before the slice; a stated limit, see the plan). Resolved by Slice AK, see
+before the slice; a stated limit). Resolved by Slice AK, see
 below: the cause was that the two sides of the seam f36/f111 were two
 lines and the ladder was read along one axis only.
 
