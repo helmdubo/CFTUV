@@ -10,10 +10,11 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from math import fsum, pi, sin
+from math import fsum, isfinite, nan, pi, sin
 
 from scaffold_core.layer_3_relations.line_lattice import MeshLattice, NodeDefect, edge_sides, walks
-from scaffold_core.layer_3_relations.model import PatchChainEndpointRole
+from scaffold_core.layer_3_relations.model import PatchChainEndpointRole, PatchChainShapeKind
+from scaffold_core.layer_5_runtime.islands import StitchOutcome
 from scaffold_core.pipeline.display.chain_relations import chain_relations
 from scaffold_core.pipeline.display.compound_structures import compound_structures
 from scaffold_core.pipeline.display.patch_traits import patch_traits
@@ -209,3 +210,36 @@ def inspect_uncertain(context, graph, lattice: LatticeView | None = None) -> Unc
                   for pair in marked)
     links = tuple((walk_end(link.before, True), walk_end(link.after, False)) for link in graph.links if link.uncertain)
     return UncertainView(corners, pieces, pairs, links)
+
+
+def inspect_joints(context, assembly) -> tuple[tuple[str, str, str], ...]:
+    """Every seam decision of the accepted plan as the Joints layer draws it: (chain id, style, caption).
+
+    A seam inside one patch (SEAM_SELF), a mesh border and a Chain of three or more sides have no decision and are
+    not drawn. The caption is the shapes of the two sides (G0 DD-48), which decide nothing, and why it is cut.
+    A CYCLE is the layout even where the angles refuse it: they count the seams sewn before it (a box corner).
+    Limit: under a SPLIT the plan does not ask the paired line proof, so a borderline line reads Must cut there.
+    """
+    def shape(use):
+        kinds = [span.kind for span in context.relation_snapshot.patch_chain_spans.get(use, ())]
+        if PatchChainShapeKind.SURFACE_CURVE in kinds:
+            return "curve"
+        if not kinds or PatchChainShapeKind.UNRESOLVED in kinds:
+            return "unknown"
+        return "line" if len(kinds) == 1 else "corners"
+
+    joints = []
+    for d in assembly.decisions:
+        if d.accepted:
+            style, why = "Sewn", ""
+        elif (not d.gate_accepted and d.outcome is not StitchOutcome.CYCLE
+              and all(isfinite(d.vertex_defects.get(v, nan)) for v in d.gate_vertex_ids)):
+            style, why = "Must cut", " · angles"
+        elif d.gate_accepted and d.outcome is StitchOutcome.SPLIT:
+            style, why = "Cut by rule", f" · {d.directive.rule}"
+        else:
+            named = d.gate_accepted or d.outcome is StitchOutcome.CYCLE
+            reason = d.outcome.value.lower().replace("_", " ") if named else d.gate_reason
+            style, why = "Cut by layout", f" · {reason}"
+        joints.append((d.chain_id, style, f"{shape(d.first_patch_chain_id)} | {shape(d.second_patch_chain_id)}{why}"))
+    return tuple(joints)
