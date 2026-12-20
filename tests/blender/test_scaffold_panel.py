@@ -267,6 +267,68 @@ def _overlay_uncertain(overlay, view, obj, base, graph):
         view.counts.update(saved_counts)
 
 
+def _overlay_joints(overlay, view, obj, base, toggle):
+    """Each joint is one stroke on its edge, hidden by default: on the cube the filter cuts the two rims, the four
+    vertical edges can be sewn."""
+    from cftuv import envelope_wall_cut as bridge
+
+    styles = ("Can sew", "Must cut", "Cut by rule", "Sewn by rule")
+    layers = list(overlay._LAYERS)
+    assert layers.index("Quilts") == layers.index("Joints") + 1 and overlay._LAYERS["Joints"] == styles
+    assert "Joints" in view.hidden and all(overlay._STYLE[key][2] > overlay._STYLE["Line"][2] for key in styles)
+    assert [len(view.points[key]) for key in styles] == [8, 0, 16, 0]
+    place = lambda p: tuple(round(c, 5) for c in p)
+    edges = {frozenset(place(obj.data.vertices[v].co) for v in e.vertices) for e in obj.data.edges}
+    drawn = view.points["Can sew"] + view.points["Cut by rule"]
+    assert {frozenset(map(place, pair)) for pair in zip(drawn[::2], drawn[1::2])} == edges and len(edges) == 12
+    assert all(a.z != b.z for a, b in zip(view.points["Can sew"][::2], view.points["Can sew"][1::2]))
+    captions = [text for text, _, layers in view.labels if layers == {"Joints"}]
+    assert sorted(captions) == ["line | line"] * 4 + ["line | line · vertical apart from horizontal"] * 8
+    # One joint of each kind goes to its own style; only a cut by a short rule name is captioned by it.
+    one = bridge._scaffold(graph=True).joints(base)[0]
+    kinds = ("CAN_SEW", "MUST_CUT", "CUT_BY_RULE", "SEWN_BY_RULE")
+    points, counts, labels = overlay._joints(base, [replace(one, kind=kind, rule="SHORT") for kind in kinds])
+    assert counts == {"Joints": 4, **dict.fromkeys(styles, 1)} and all(len(points[key]) == 2 for key in styles)
+    assert [text for text, _, _ in labels] == ["line | line", "line | line", "line | line · SHORT", "line | line"]
+    (text, _, _), = overlay._joints(base, [replace(one, kind="CUT_BY_RULE", rule="a rule name " * 4)])[2]
+    assert text == "line | line"
+    ui = MagicMock()
+    ui.box.return_value = ui.row.return_value = ui.grid_flow.return_value = ui
+    assert toggle(layer="Joints") == {"FINISHED"} and "Joints" not in view.hidden
+    overlay.draw_panel(ui, bpy.context)
+    assert toggle(layer="Joints") == {"FINISHED"} and "Joints" in view.hidden
+    rows = [c.kwargs["text"] for c in ui.operator.call_args_list if "text" in c.kwargs]
+    assert rows[:2] == ["Joints  ·  12", "Quilts"]
+    legend = {c.kwargs["text"] for c in ui.label.call_args_list}
+    assert {"Can sew · 4", "Cut by rule · 8"} <= legend and not {"Must cut", "Sewn by rule"} & legend
+
+
+def _overlay_without_joints(overlay, toggle):
+    """An error of the joints skips their layer; the other layers are drawn and it is logged."""
+    import contextlib
+    import io
+
+    from cftuv import bevel_native, envelope_wall_cut as bridge
+
+    scaffold = bridge._scaffold
+
+    def failing(*args, **kwargs):
+        api = scaffold(*args, **kwargs)
+        if hasattr(api, "joints"):
+            api.joints = MagicMock(side_effect=RuntimeError("TEST_JOINTS_FAILED"))
+        return api
+
+    log = io.StringIO()
+    with patch.object(bevel_native, "whole_mesh_roles", side_effect=RuntimeError("BEVEL_NATIVE_UNAVAILABLE")), \
+            patch.object(bridge, "_scaffold", side_effect=failing), contextlib.redirect_stdout(log):
+        assert toggle() == {"FINISHED"}
+    view = overlay._active
+    assert view is not None and "Joints skipped" in log.getvalue() and "TEST_JOINTS_FAILED" in log.getvalue()
+    assert view.counts["Joints"] == 0 and not any(view.points[key] for key in overlay._LAYERS["Joints"])
+    assert view.counts["Lattice"] == 6 and view.counts["Nodes"] == 8 and len(view.points["Line"]) == 48
+    assert toggle() == {"FINISHED"} and overlay._active is None
+
+
 def _overlay_without_marks(overlay, toggle):
     """An error of the marks skips their layer; the lattice and the other layers are drawn and it is logged."""
     import contextlib
@@ -353,7 +415,7 @@ def _overlay(mesh):
                            "Spines": 6, "Inexact": 0, "Openings": 0,
                            "Lattice": 6, "Seed": 1, "Group 0": 12, "Group 1": 12, "Node pairs": 120,
                            "Conflicts": 7, "Odd cycle": 1, "Ring": 6, "Nodes": 8, "Node": 8, "Defect +": 8,
-                           "Uncertain": 0}
+                           "Uncertain": 0, "Joints": 12, "Can sew": 4, "Cut by rule": 8}
     assert len(view.points["Rect"]) == 36 and len(view.points["Line"]) == 48
     assert not any(view.points[key] for key in ("Rim", "Rib", "Free", "Inexact"))
     assert view.points["Spine"] == view.points["Line"]  # six rings around the cube, G0 DD-56
@@ -367,6 +429,7 @@ def _overlay(mesh):
     _overlay_lattice(overlay, view, obj, base, graph)
     _overlay_nodes(overlay, view, obj, base, graph)
     _overlay_uncertain(overlay, view, obj, base, graph)
+    _overlay_joints(overlay, view, obj, base, toggle)
     uses = [u for loop in graph.loops for u in loop.uses]
     # One role per piece: a rib, a free side, and a tie marked at its corner.
     a, b, c, d = uses[:4]
@@ -411,7 +474,7 @@ def _overlay(mesh):
     with patch.object(overlay, "_inspect") as inspect:
         for name in ("pChains", "Patches", "pChains"):
             assert toggle(layer=name) == {"FINISHED"}
-        assert view.hidden == {"Patches"} and overlay._active is view
+        assert view.hidden == {"Joints", "Patches"} and overlay._active is view
         _controls()
         assert toggle() == {"FINISHED"}
         inspect.assert_not_called()
@@ -445,6 +508,7 @@ def _overlay(mesh):
         assert overlay._active is None and source.select_get() and not source.hide_get()
     _overlay_without_lattice(overlay, toggle)
     _overlay_without_marks(overlay, toggle)
+    _overlay_without_joints(overlay, toggle)
 
 
 def _run():

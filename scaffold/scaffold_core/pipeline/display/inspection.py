@@ -13,10 +13,12 @@ from dataclasses import dataclass
 from math import fsum, pi, sin
 
 from scaffold_core.layer_3_relations.line_lattice import MeshLattice, NodeDefect, edge_sides, walks
-from scaffold_core.layer_3_relations.model import PatchChainEndpointRole
+from scaffold_core.layer_3_relations.model import PatchChainEndpointRole, PatchChainShapeKind
+from scaffold_core.layer_5_runtime.islands import seam_directives, seam_gates
 from scaffold_core.pipeline.display.chain_relations import chain_relations
 from scaffold_core.pipeline.display.compound_structures import compound_structures
 from scaffold_core.pipeline.display.patch_traits import patch_traits
+from scaffold_core.user_filters.model import SeamDirectiveKind
 
 
 def inspect_semantics(context, graph):
@@ -209,3 +211,49 @@ def inspect_uncertain(context, graph, lattice: LatticeView | None = None) -> Unc
                   for pair in marked)
     links = tuple((walk_end(link.before, True), walk_end(link.after, False)) for link in graph.links if link.uncertain)
     return UncertainView(corners, pieces, pairs, links)
+
+
+@dataclass(frozen=True)
+class Joint:
+    """One Chain between two patches, as the Joints layer of the overlay draws it.
+
+    kind: SEWN_BY_RULE a JOIN directive asks for the seam, whatever its angles; MUST_CUT the angles do not let it
+    close, with or without a SPLIT; CUT_BY_RULE they do and a SPLIT directive cuts it; CAN_SEW they do and nothing
+    cuts it here: the assembly may still cut it, for an overlap or a cycle. shapes: the shape of each of its two
+    sides on its own patch (G0 DD-48), a caption that decides nothing. rule: the rule of the directive.
+    """
+
+    chain_id: str
+    kind: str
+    shapes: tuple[str, str]
+    rule: str = ""
+
+
+def inspect_joints(context) -> tuple[Joint, ...]:
+    """The joints before the assembly: the angle verdict and the directives build_islands reads. A seam inside one
+    patch (SEAM_SELF), a mesh border and a Chain of three or more sides have no PatchAdjacency and are no joint.
+    The angles are asked as if no directive were there: a SPLIT does not make a seam that would close a must."""
+    relations = context.relation_snapshot
+    directives = seam_directives(context, relations.patch_adjacencies.values())
+    gates, _ = seam_gates(context)
+
+    def shape(use):
+        kinds = [span.kind for span in relations.patch_chain_spans.get(use, ())]
+        if PatchChainShapeKind.SURFACE_CURVE in kinds:
+            return "curve"
+        if not kinds or PatchChainShapeKind.UNRESOLVED in kinds:
+            return "unknown"
+        return "line" if len(kinds) == 1 else "corners"
+
+    joints = []
+    for key, adjacency in relations.patch_adjacencies.items():
+        directive = directives.get(key)
+        if directive and directive.kind is SeamDirectiveKind.JOIN:
+            kind = "SEWN_BY_RULE"
+        elif not gates[key][0]:
+            kind = "MUST_CUT"
+        else:
+            kind = "CUT_BY_RULE" if directive else "CAN_SEW"
+        shapes = shape(adjacency.first_patch_chain_id), shape(adjacency.second_patch_chain_id)
+        joints.append(Joint(adjacency.chain_id, kind, shapes, directive.rule if directive else ""))
+    return tuple(joints)
