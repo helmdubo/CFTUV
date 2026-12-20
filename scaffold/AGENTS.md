@@ -97,10 +97,6 @@ Before coding, read only the routed docs needed for the task.
 | Any change or review of the core: order of work, proof, report | `SKILL.md` |
 | Any architecture question | `G0.md` |
 | What is open, known debts, traps | `docs/agent_handoff.md` |
-| Planning / Architect workflow | `docs/agent_rules/planning_workflow.md` |
-| Codex workflow | `docs/agent_rules/codex_workflow.md` |
-| Codex subagent workflow | `docs/agent_rules/codex_subagents.md` |
-| Prompt templates | `docs/agent_rules/codex_prompt_library.md` |
 | CFTUV migration / bridge | `docs/migration/cftuv_lessons.md` + `docs/migration/cftuv_bridge.md` |
 | CFTUV parity fixtures | `docs/migration/cftuv_parity_fixtures.md` |
 | G1 topology work | `docs/phases/G1_topology_snapshot.md` + `docs/layers/layer_1_topology.md` + `docs/architecture/segmentation_shell_policy.md` |
@@ -114,7 +110,6 @@ Before coding, read only the routed docs needed for the task.
 | Patch segmentation / shell detection | `docs/architecture/segmentation_shell_policy.md` |
 | Source mesh snapshot | `docs/layers/layer_0_source.md` |
 | Import rule / new file | `docs/agent_rules/import_boundaries.md` |
-| Bug fix / regression | `docs/agent_rules/minimal_patch_protocol.md` |
 | New test | `docs/agent_rules/testing_rules.md` |
 | Blender IO | `docs/agent_rules/blender_boundaries.md` |
 | File split / new abstraction | `docs/agent_rules/anti_overengineering.md` |
@@ -341,12 +336,6 @@ For bug fixes, regressions and small corrections:
 - do not rename;
 - do not reformat unrelated code;
 - separate `PATCH` from `NOTES`.
-
-Full protocol:
-
-```text
-docs/agent_rules/minimal_patch_protocol.md
-```
 
 ---
 

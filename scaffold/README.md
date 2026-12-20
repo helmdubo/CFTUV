@@ -8,9 +8,9 @@ The current implementation focus is **Scaffold Core**: an immutable B-rep-inspir
 
 ```text
 AGENTS.md                  # agent router and operating rules
+SKILL.md                   # order of work, proof and report
 G0.md                      # canonical architecture contract
-Scaffold_G0.md             # G0 entry point and archive reference
-docs/context_map.yaml      # machine-readable routing/index
+docs/context_map.yaml      # phase directories and layer order, read by a test
 docs/                      # modular architecture, phase, layer and agent-rule docs
 scaffold_core/             # core implementation package
 ```
@@ -99,7 +99,7 @@ G0.md = constitution
 phase docs = what we are doing now
 layer docs = contract of a specific layer
 agent_rules = operational guardrails
-docs/context_map.yaml = machine-readable index
+docs/context_map.yaml = phase directories and layer order, read by a test
 ```
 
 ## Core package
@@ -164,4 +164,3 @@ scaffold_core/tests/test_module_docstrings.py
 | Layer 1 contract | `docs/layers/layer_1_topology.md` |
 | Import boundaries | `docs/agent_rules/import_boundaries.md` |
 | Anti-overengineering | `docs/agent_rules/anti_overengineering.md` |
-| Bug fix protocol | `docs/agent_rules/minimal_patch_protocol.md` |

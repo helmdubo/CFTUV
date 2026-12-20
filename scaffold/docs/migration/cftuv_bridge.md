@@ -25,7 +25,6 @@ Migration/process documents live in:
 
 ```text
 docs/migration/
-docs/reference/cftuv/
 ```
 
 These are SCAFFOLD-side documents: lessons, bridge rules, fixture plans, and
