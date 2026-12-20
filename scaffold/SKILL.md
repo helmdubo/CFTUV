@@ -62,7 +62,7 @@ python -B -m pytest -p no:cacheprovider -q
 
 Корневым тестам нужен `kernel/src` в `PYTHONPATH`. Ядро гоняй и на Python 3.11: он внутри Blender 4.5. Код возврата сохраняй сразу (`rc=$?`): следующая команда его затрёт. Менял разрезы или запись UV — прогони в Blender `tests/blender/test_scaffold_panel.py` и три `test_wall_cut*.py`.
 
-`G0.md` и `DECISIONS.md` открывай по разделу: `git grep -n "^## DD-" scaffold/G0.md`. Blender — только фоновый, `--factory-startup`, пустая папка в `BLENDER_USER_EXTENSIONS`, сцену не сохранять.
+`G0.md` открывай по разделу: `git grep -n "^## DD-" scaffold/G0.md`. Решения — `DECISIONS.md`; старые записи ищи командой из его начала, целиком старый файл не открывай. Blender — только фоновый, `--factory-startup`, пустая папка в `BLENDER_USER_EXTENSIONS`, сцену не сохранять.
 
 ## Перед сдачей
 
