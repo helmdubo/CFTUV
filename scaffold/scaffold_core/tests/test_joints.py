@@ -84,8 +84,9 @@ def test_a_wall_and_its_ceiling_are_cut_by_the_rule_alone():
     assert _joints(room, UP) == [("Cut by rule", BY_RULE)] and _joints(room) == [("Sewn", "line | line")]
 
 
-def test_the_last_seam_of_a_box_corner_is_refused_by_the_angles_the_others_leave():
-    assert _joints(make_box_corner_source()) == [("Must cut", "line | line · angles")] + [("Sewn", "line | line")] * 2
+def test_the_last_seam_of_a_box_corner_is_cut_by_the_layout():
+    # Any two of the three can be sewn: the form does not force the one that is left.
+    assert _joints(make_box_corner_source()) == [("Cut by layout", "line | line · cycle")] + [("Sewn", "line | line")] * 2
 
 
 def test_a_cut_the_plan_adds_while_assembling_is_shown():

@@ -217,6 +217,7 @@ def inspect_joints(context, assembly) -> tuple[tuple[str, str, str], ...]:
 
     A seam inside one patch (SEAM_SELF), a mesh border and a Chain of three or more sides have no decision and are
     not drawn. The caption is the shapes of the two sides (G0 DD-48), which decide nothing, and why it is cut.
+    A CYCLE is the layout even where the angles refuse it: they count the seams sewn before it (a box corner).
     Limit: under a SPLIT the plan does not ask the paired line proof, so a borderline line reads Must cut there.
     """
     def shape(use):
@@ -231,12 +232,14 @@ def inspect_joints(context, assembly) -> tuple[tuple[str, str, str], ...]:
     for d in assembly.decisions:
         if d.accepted:
             style, why = "Sewn", ""
-        elif not d.gate_accepted and all(isfinite(d.vertex_defects.get(v, nan)) for v in d.gate_vertex_ids):
+        elif (not d.gate_accepted and d.outcome is not StitchOutcome.CYCLE
+              and all(isfinite(d.vertex_defects.get(v, nan)) for v in d.gate_vertex_ids)):
             style, why = "Must cut", " · angles"
         elif d.gate_accepted and d.outcome is StitchOutcome.SPLIT:
             style, why = "Cut by rule", f" · {d.directive.rule}"
         else:
-            reason = d.outcome.value.lower().replace("_", " ") if d.gate_accepted else d.gate_reason
+            named = d.gate_accepted or d.outcome is StitchOutcome.CYCLE
+            reason = d.outcome.value.lower().replace("_", " ") if named else d.gate_reason
             style, why = "Cut by layout", f" · {reason}"
         joints.append((d.chain_id, style, f"{shape(d.first_patch_chain_id)} | {shape(d.second_patch_chain_id)}{why}"))
     return tuple(joints)
