@@ -2,9 +2,8 @@
 Layer: tests
 
 Rules:
-- The Joints layer of the overlay: each Chain between two patches by what decides it, the angles, then the directive.
-- The angles decide, never the shape: a flat sheet cut along an arc closes, the rim of a capped cylinder does not.
-- The assembly is the witness: no must is sewn, and a seam that can be sewn and is cut has its reason there.
+- The Joints layer of the overlay shows the decisions of the assembled plan, never an answer of its own.
+- The angles decide, never the shape: a flat sheet cut along an arc is sewn, the rim of a capped cylinder is not.
 - No production logic here.
 """
 
@@ -15,27 +14,30 @@ import pytest
 
 from scaffold_core.layer_5_runtime.islands import StitchOutcome, build_islands
 from scaffold_core.pipeline.display.inspection import inspect_joints
-from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
+from scaffold_core.pipeline.passes import run_pass_3_filters
 from scaffold_core.tests.fixtures.capped_cylinder import make_capped_cylinder_source
+from scaffold_core.tests.fixtures.lattice_meshes import make_box_corner_source
+from scaffold_core.tests.fixtures.planning import plan_quilts
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
+from scaffold_core.tests.test_bevel_joins import _curved_input
+from scaffold_core.tests.test_declared_form import _features
 from scaffold_core.tests.test_profile_hinge import _corner
-from scaffold_core.user_filters.model import (
-    RULE_VERTICAL_APART_FROM_HORIZONTAL, FilterOptions, FilterSnapshot, SeamDirective, SeamDirectiveKind,
-)
+from scaffold_core.tests.test_strip_profile import _sector
+from scaffold_core.user_filters.model import FilterOptions, FilterSnapshot, SeamDirective, SeamDirectiveKind
 
 UP = (0., 0., 1.)
+BY_RULE = "line | line · vertical apart from horizontal"
 
 
-def _joints(source, up):
-    context = run_pass_2_features(run_pass_1_relations(run_pass_0(source)))
-    context = run_pass_3_filters(context, FilterOptions(world_up=up))
-    return inspect_joints(context), {d.chain_id: d for d in build_islands(context).decisions}
+def _planned(context, binding=None):
+    plan = plan_quilts(context, binding)
+    joints = inspect_joints(plan.context, plan.topology.assembly)
+    assert {c for c, style, _ in joints if style == "Sewn"} == plan.topology.stitched_chain_ids
+    return {chain: (style, caption) for chain, style, caption in joints}, plan
 
 
-def _directed(context, kind):
-    adjacency, = context.relation_snapshot.patch_adjacencies.values()
-    directive = SeamDirective(adjacency.chain_id, adjacency.first_patch_id, adjacency.second_patch_id, kind, "TEST")
-    return replace(context, filter_snapshot=FilterSnapshot(directives=(directive,)))
+def _joints(source, up=None):
+    return sorted(_planned(run_pass_3_filters(_features(source), FilterOptions(world_up=up)))[0].values())
 
 
 def _arc_cut_sheet(steps=8):
@@ -53,64 +55,73 @@ def _coin(steps=12):
     return _mesh("coin", points, [tuple(rim), tuple(rim[::-1])], tuple(zip(rim, rim[1:] + rim[:1])))
 
 
+def _directed(context, kind):
+    adjacency, = context.relation_snapshot.patch_adjacencies.values()
+    directive = SeamDirective(adjacency.chain_id, adjacency.first_patch_id, adjacency.second_patch_id, kind, "TEST")
+    return replace(context, filter_snapshot=FilterSnapshot(directives=(directive,)))
+
+
 @pytest.mark.parametrize("up", (None, UP))
-def test_a_flat_sheet_cut_along_an_arc_can_be_sewn(up):
-    (joint,), decisions = _joints(_arc_cut_sheet(), up)
-    assert (joint.kind, joint.shapes) == ("CAN_SEW", ("curve", "curve"))
-    assert decisions[joint.chain_id].accepted
-
-
-def test_two_curves_that_bend_the_same_way_must_stay_cut():
-    (joint,), decisions = _joints(_coin(), None)
-    assert joint.kind == "MUST_CUT" and joint.shapes == ("curve", "curve")
-    assert decisions[joint.chain_id].outcome is StitchOutcome.GATE
+def test_two_curves_are_sewn_or_cut_by_their_angles(up):
+    assert _joints(_arc_cut_sheet(), up) == [("Sewn", "curve | curve")]
+    assert _joints(_coin(), up) == [("Must cut", "curve | curve · angles")]
 
 
 @pytest.mark.parametrize("lying", (False, True))
 @pytest.mark.parametrize("up", (None, UP))
 def test_the_rims_of_a_capped_cylinder_must_be_cut_standing_and_lying(lying, up):
+    # Standing, the filter cuts both rims too. The tube's own vertical seam is no joint: one patch on both sides.
     source = make_capped_cylinder_source()
     if lying:
         source = replace(source, vertices={k: replace(v, position=v.position[2:] + v.position[:2])
                                            for k, v in source.vertices.items()})
-    joints, decisions = _joints(source, up)
-    # The tube's own vertical seam is no joint: one patch on both sides.
-    assert len(joints) == 2 and len(source.marks) == 33
-    for joint in joints:
-        assert joint.kind == "MUST_CUT" and sorted(joint.shapes) == ["curve", "line"]
-        assert not decisions[joint.chain_id].accepted
-    # Standing, the filter cuts both rims too: the angles are named first.
-    assert {j.rule for j in joints} == ({RULE_VERTICAL_APART_FROM_HORIZONTAL} if up and not lying else {""})
-
-
-def _wall_and_ceiling():
-    points = dict(a=(0., 0., 0.), b=(3., 0., 0.), c=(3., 0., 2.), d=(0., 0., 2.), e=(3., 4., 2.), f=(0., 4., 2.))
-    return _mesh("room", points, [tuple("abcd"), tuple("dcef")], (tuple("cd"),))
+    assert _joints(source, up) == [("Must cut", "line | curve · angles")] * 2
 
 
 def test_a_wall_and_its_ceiling_are_cut_by_the_rule_alone():
-    (joint,), decisions = _joints(_wall_and_ceiling(), UP)
-    assert (joint.kind, joint.shapes, joint.rule) == (
-        "CUT_BY_RULE", ("line", "line"), RULE_VERTICAL_APART_FROM_HORIZONTAL)
-    assert decisions[joint.chain_id].outcome is StitchOutcome.SPLIT
-    (joint,), decisions = _joints(_wall_and_ceiling(), None)
-    assert (joint.kind, joint.rule) == ("CAN_SEW", "") and decisions[joint.chain_id].accepted
+    points = dict(a=(0., 0., 0.), b=(3., 0., 0.), c=(3., 0., 2.), d=(0., 0., 2.), e=(3., 4., 2.), f=(0., 4., 2.))
+    room = _mesh("room", points, [tuple("abcd"), tuple("dcef")], (tuple("cd"),))
+    assert _joints(room, UP) == [("Cut by rule", BY_RULE)] and _joints(room) == [("Sewn", "line | line")]
 
 
-@pytest.mark.parametrize("source", (_arc_cut_sheet(), _coin()))
-def test_a_join_is_sewn_by_rule_whatever_its_angles(source):
-    context = run_pass_2_features(run_pass_1_relations(run_pass_0(source)))
-    joint, = inspect_joints(_directed(context, SeamDirectiveKind.JOIN))
-    assert (joint.kind, joint.rule) == ("SEW_BY_RULE", "TEST")
+def test_the_last_seam_of_a_box_corner_is_refused_by_the_angles_the_others_leave():
+    assert _joints(make_box_corner_source()) == [("Must cut", "line | line · angles")] + [("Sewn", "line | line")] * 2
 
 
-@pytest.mark.parametrize("gap,kind", ((.0006, "CUT_BY_RULE"), (.0013, "MUST_CUT")))
-def test_a_split_does_not_turn_a_borderline_line_into_a_must(gap, kind):
-    # At 4096 m the paired line proof lets the first seam close without the directive; build_islands does not ask
-    # for that proof where a SPLIT cuts anyway, and the layer has to.
-    context = _corner(4096., gap)
-    without, = inspect_joints(context)
-    assert without.kind == ("CAN_SEW" if kind == "CUT_BY_RULE" else "MUST_CUT")
-    split = _directed(context, SeamDirectiveKind.SPLIT)
-    joint, = inspect_joints(split)
-    assert joint.kind == kind and not build_islands(split).decisions[0].gate_accepted
+def test_a_cut_the_plan_adds_while_assembling_is_shown():
+    context, binding = _curved_input()
+    chain = "chain:e_v11_v51"
+    assert chain not in {d.chain_id for d in context.filter_snapshot.directives if d.kind is SeamDirectiveKind.SPLIT}
+    joints, _ = _planned(context, binding)
+    assert joints[chain][0] == "Cut by rule" and joints[chain][1].endswith(" · Join Bevels: inclined belt support")
+
+
+def test_a_strip_that_leaves_its_neighbours_is_cut_by_the_layout():
+    assert _joints(_sector(False, .4)) == [("Cut by layout", "line | line · leaving strip")] * 2
+    assert _joints(_sector(False, 0.)) == [("Sewn", "line | line")] * 2
+
+
+def test_a_join_the_angles_refuse_is_no_seam():
+    joints, plan = _planned(_directed(_features(_coin()), SeamDirectiveKind.JOIN))
+    decision, = plan.topology.assembly.decisions
+    assert decision.directive.kind is SeamDirectiveKind.JOIN
+    assert list(joints.values()) == [("Must cut", "curve | curve · angles")]
+
+
+@pytest.mark.parametrize("outcome", (StitchOutcome.GATE, StitchOutcome.SPLIT))
+def test_a_missing_angle_is_no_must(outcome):
+    context = _directed(_features(_coin()), SeamDirectiveKind.SPLIT)
+    assembly = build_islands(context)
+    decision, = assembly.decisions
+    missing = replace(decision, outcome=outcome, gate_accepted=False, gate_reason="missing angle data at a0",
+                      measured_defects=decision.measured_defects[1:])
+    (_, style, caption), = inspect_joints(context, replace(assembly, decisions=(missing,)))
+    assert (style, caption) == ("Cut by layout", "curve | curve · missing angle data at a0")
+
+
+def test_a_borderline_line_under_a_split_reads_must():
+    # The limit inspect_joints names: at 4096 m the paired line proof accepts the angles, a SPLIT skips it.
+    context = _corner(4096., .0006)
+    styles = [style for c in (context, _directed(context, SeamDirectiveKind.SPLIT))
+              for _, style, _ in inspect_joints(c, build_islands(c))]
+    assert styles == ["Cut by layout", "Must cut"]

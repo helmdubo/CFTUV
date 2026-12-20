@@ -25,7 +25,8 @@ _PATCH_STYLES = {
 _PIECE_STYLES = {"SURFACE_LINE": "Line", "SURFACE_CURVE": "Turns"}
 # Each style belongs to one eye. Width zero means translucent triangles.
 _LAYERS = {
-    "Joints": ("Can sew", "Must cut", "Cut by rule", "Sew by rule"),
+    # The seams of the accepted plan. A seam inside one patch and an edge of three patches are not drawn.
+    "Joints": ("Sewn", "Must cut", "Cut by rule", "Cut by layout"),
     "Quilts": (),
     "Patches": tuple(_PATCH_STYLES.values()),
     "pChains": ("Line", "Line · bends", "Turns", "Unknown"),
@@ -39,11 +40,11 @@ _LAYERS = {
 }
 # Legend icon, RGBA and width in screen pixels.
 _STYLE = {
-    # One stroke per joint on the edge itself, wider than a pChain: what the angles and the rules say of the seam.
-    "Can sew": ("COLLECTION_COLOR_04", (.1, .85, .25, 1.), 6),
+    # One stroke per joint on the edge itself, wider than a pChain: what the plan decided and why.
+    "Sewn": ("COLLECTION_COLOR_04", (.1, .85, .25, 1.), 6),
     "Must cut": ("COLLECTION_COLOR_01", (1., .1, .08, 1.), 6),
     "Cut by rule": ("COLLECTION_COLOR_05", (.1, .25, 1., 1.), 6),
-    "Sew by rule": ("COLLECTION_COLOR_05", (.35, .85, 1., 1.), 6),
+    "Cut by layout": ("COLLECTION_COLOR_02", (1., .55, .05, 1.), 6),
     "Bevel strip": ("COLLECTION_COLOR_05", (.12, .55, .98, .65), 0),
     "Junction": ("COLLECTION_COLOR_06", (.72, .28, 1., .78), 0),
     "Cylinder": ("COLLECTION_COLOR_04", (.11, .8, .37, .56), 0),
@@ -298,19 +299,15 @@ def _uncertain(obj, base, graph, view):
 
 
 def _joints(base, joints):
-    """Every joint once, along its Chain on the edges themselves (joints: inspection.inspect_joints), captioned by the
-    shapes of its two sides and, where a rule cuts it, by the rule if its name fits along an edge. Computed here,
-    once: the draw callback only draws these points."""
+    """Every joint once (joints: inspection.inspect_joints), along its Chain on the edges themselves."""
     vertices, chains = base.source_snapshot.vertices, base.geometry_facts.chain_facts
     points, counts, labels = {key: [] for key in _LAYERS["Joints"]}, Counter(Joints=len(joints)), []
-    for joint in joints:
-        key = joint.kind.replace("_", " ").capitalize()
-        drawn = [Vector(vertices[v].position) for edge in chains[joint.chain_id].segments
+    for chain, style, caption in joints:
+        drawn = [Vector(vertices[v].position) for edge in chains[chain].segments
                  for v in (edge.start_source_vertex_id, edge.end_source_vertex_id)]
-        points[key].extend(drawn)
-        counts[key] += 1
-        rule = joint.rule if joint.kind == "CUT_BY_RULE" and len(joint.rule) <= 30 else ""
-        labels.append((" | ".join(joint.shapes) + (f" · {rule}" if rule else ""), drawn, frozenset({"Joints"})))
+        points[style].extend(drawn)
+        counts[style] += 1
+        labels.append((caption, drawn, frozenset({"Joints"})))
     return points, counts, labels
 
 
@@ -361,23 +358,15 @@ def _inspect(context):
     except Exception as exc:
         print(f"[CFTUV] Uncertain marks skipped: {type(exc).__name__}: {exc}", flush=True)
         uncertain_points, uncertain_counts = {key: [] for key in _LAYERS["Uncertain"]}, Counter()
-    try:
-        # The joints are inspection only too.
-        joint_points, joint_counts, joint_labels = _joints(base, api.joints(base))
-    except Exception as exc:
-        print(f"[CFTUV] Joints skipped: {type(exc).__name__}: {exc}", flush=True)
-        joint_points, joint_counts, joint_labels = {key: [] for key in _LAYERS["Joints"]}, Counter(), []
-    points.update(joint_points)
     points.update(lattice_points)
     points.update(node_points)
     points.update(uncertain_points)
-    counts.update(joint_counts)
     counts.update(lattice_counts)
     counts.update(node_counts)
     counts.update(uncertain_counts)
-    for layer in ("Joints", "Lattice", "Conflicts", "Nodes", "Uncertain"):
+    for layer in ("Lattice", "Conflicts", "Nodes", "Uncertain"):
         counts.setdefault(layer, 0)
-    return points, counts, labels + lattice_labels + node_labels + joint_labels, warnings
+    return points, counts, labels + lattice_labels + node_labels, warnings
 
 
 def _restore(layer):
@@ -417,7 +406,7 @@ class _Overlay:
         self.straighten = uv.inspection_mode(self.mesh)
         self.selected = self.obj.select_get(view_layer=self.layer)
         self.masked = False
-        self.labels, self.quilts, self.surface = labels, None, None
+        self.labels, self.quilts, self.surface, self.accepted = labels, None, None, None
         self.points, self.counts = points, counts
         self.hidden, self.batches = {"Joints", "Quilts"}, {}
         self.error = ""
@@ -430,9 +419,16 @@ class _Overlay:
             raise
 
     def toggle(self, context, layer):
+        if layer in ("Joints", "Quilts") and self.accepted is None:
+            self.accepted = scaffold_graph.accepted_quilts(context)  # one solve for both
+        if layer == "Joints" and layer not in self.counts:
+            _, base, assembly = self.accepted
+            points, counts, labels = _joints(base, bridge._scaffold(graph=True).joints(base, assembly))
+            self.points.update(points)
+            self.counts.update(counts)
+            self.labels.extend(labels)
         if layer == "Quilts" and self.quilts is None:
-            faces = scaffold_graph.quilt_faces(context)
-            self.quilts, self.counts[layer], tree = _quilt_triangles(self.mesh, faces)
+            self.quilts, self.counts[layer], tree = _quilt_triangles(self.mesh, self.accepted[0])
             diagonal = (Vector(self.obj.bound_box[6]) - Vector(self.obj.bound_box[0])).length
             self.surface = tree, diagonal * .0004
         self.hidden.symmetric_difference_update((layer,))

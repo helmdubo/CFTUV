@@ -95,7 +95,7 @@ def _scaffold(*, bevels=False, join_bevels=False, marks=False, inspection=False,
         api.uncertain = inspect_uncertain
         # Every node of the lattice, the border nodes with the turn of the border (display only).
         api.nodes = inspect_nodes
-        # Each Chain between two patches: the angles let it close or not, a rule cuts or sews it (display only).
+        # The seam decisions of the accepted plan: sewn, or what cuts it (display only).
         api.joints = inspect_joints
         return api
     except ImportError as exc:

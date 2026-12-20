@@ -10,15 +10,14 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from math import fsum, pi, sin
+from math import fsum, isfinite, nan, pi, sin
 
 from scaffold_core.layer_3_relations.line_lattice import MeshLattice, NodeDefect, edge_sides, walks
 from scaffold_core.layer_3_relations.model import PatchChainEndpointRole, PatchChainShapeKind
-from scaffold_core.layer_5_runtime.islands import seam_directives, seam_gates
+from scaffold_core.layer_5_runtime.islands import StitchOutcome
 from scaffold_core.pipeline.display.chain_relations import chain_relations
 from scaffold_core.pipeline.display.compound_structures import compound_structures
 from scaffold_core.pipeline.display.patch_traits import patch_traits
-from scaffold_core.user_filters.model import SeamDirectiveKind
 
 
 def inspect_semantics(context, graph):
@@ -213,32 +212,15 @@ def inspect_uncertain(context, graph, lattice: LatticeView | None = None) -> Unc
     return UncertainView(corners, pieces, pairs, links)
 
 
-@dataclass(frozen=True)
-class Joint:
-    """One Chain between two patches, as the Joints layer of the overlay draws it.
+def inspect_joints(context, assembly) -> tuple[tuple[str, str, str], ...]:
+    """Every seam decision of the accepted plan as the Joints layer draws it: (chain id, style, caption).
 
-    kind: SEW_BY_RULE a JOIN directive asks for the seam, whatever its angles, and a later cut may still win; MUST_CUT the angles do not let it
-    close, with or without a SPLIT; CUT_BY_RULE they do and a SPLIT directive cuts it; CAN_SEW they do and nothing
-    cuts it here: the assembly may still cut it, for an overlap or a cycle. shapes: the shape of each of its two
-    sides on its own patch (G0 DD-48), a caption that decides nothing. rule: the rule of the directive.
+    A seam inside one patch (SEAM_SELF), a mesh border and a Chain of three or more sides have no decision and are
+    not drawn. The caption is the shapes of the two sides (G0 DD-48), which decide nothing, and why it is cut.
+    Limit: under a SPLIT the plan does not ask the paired line proof, so a borderline line reads Must cut there.
     """
-
-    chain_id: str
-    kind: str
-    shapes: tuple[str, str]
-    rule: str = ""
-
-
-def inspect_joints(context) -> tuple[Joint, ...]:
-    """The joints before the assembly: the angle verdict and the directives build_islands reads. A seam inside one
-    patch (SEAM_SELF), a mesh border and a Chain of three or more sides have no PatchAdjacency and are no joint.
-    The angles are asked as if no directive were there: a SPLIT does not make a seam that would close a must."""
-    relations = context.relation_snapshot
-    directives = seam_directives(context, relations.patch_adjacencies.values())
-    gates, _ = seam_gates(context)
-
     def shape(use):
-        kinds = [span.kind for span in relations.patch_chain_spans.get(use, ())]
+        kinds = [span.kind for span in context.relation_snapshot.patch_chain_spans.get(use, ())]
         if PatchChainShapeKind.SURFACE_CURVE in kinds:
             return "curve"
         if not kinds or PatchChainShapeKind.UNRESOLVED in kinds:
@@ -246,14 +228,15 @@ def inspect_joints(context) -> tuple[Joint, ...]:
         return "line" if len(kinds) == 1 else "corners"
 
     joints = []
-    for key, adjacency in relations.patch_adjacencies.items():
-        directive = directives.get(key)
-        if directive and directive.kind is SeamDirectiveKind.JOIN:
-            kind = "SEW_BY_RULE"
-        elif not gates[key][0]:
-            kind = "MUST_CUT"
+    for d in assembly.decisions:
+        if d.accepted:
+            style, why = "Sewn", ""
+        elif not d.gate_accepted and all(isfinite(d.vertex_defects.get(v, nan)) for v in d.gate_vertex_ids):
+            style, why = "Must cut", " · angles"
+        elif d.gate_accepted and d.outcome is StitchOutcome.SPLIT:
+            style, why = "Cut by rule", f" · {d.directive.rule}"
         else:
-            kind = "CUT_BY_RULE" if directive else "CAN_SEW"
-        shapes = shape(adjacency.first_patch_chain_id), shape(adjacency.second_patch_chain_id)
-        joints.append(Joint(adjacency.chain_id, kind, shapes, directive.rule if directive else ""))
+            reason = d.outcome.value.lower().replace("_", " ") if d.gate_accepted else d.gate_reason
+            style, why = "Cut by layout", f" · {reason}"
+        joints.append((d.chain_id, style, f"{shape(d.first_patch_chain_id)} | {shape(d.second_patch_chain_id)}{why}"))
     return tuple(joints)

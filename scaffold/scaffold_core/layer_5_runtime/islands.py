@@ -244,6 +244,10 @@ def build_islands(context: Any, *, transitions=(), openings=()) -> IslandAssembl
 
     topology = context.topology_snapshot
     relations = context.relation_snapshot
+    source = context.source_snapshot
+    angle_by_source_vertex = _angle_by_source_vertex(context)
+    cut_chains_by_vertex = _chain_ids_by_source_vertex(source, topology)
+    border_vertices = _border_source_vertices(source)
 
     parents = {str(patch_id): str(patch_id) for patch_id in topology.patches}
 
@@ -256,16 +260,29 @@ def build_islands(context: Any, *, transitions=(), openings=()) -> IslandAssembl
     decisions: list[StitchDecision] = []
     rigidity = seam_rigidity(context)
     placements, invalid_transitions, refusals = _initial_placements(context, rigidity, transitions)
-    directive_by_adjacency = seam_directives(context, relations.patch_adjacencies.values())
+    directive_by_adjacency = _directives_by_adjacency(context, relations.patch_adjacencies.values())
     adjacencies, ties = _ordered_contacts(context, rigidity, directive_by_adjacency)
     adjacencies.sort(key=lambda a: a.chain_id in openings)
     history = defaultdict(list)
     for change in getattr(getattr(context, "filter_snapshot", None), "directive_changes", ()):
         history[(change.before or change.after).seam].append(change)
+    gate_by_adjacency = {}
+    ordinary = set()
     leaving = _leaving_ends(context)
-    gate_by_adjacency, gate = seam_gates(context, directive_by_adjacency)
-    ordinary = {a.chain_id for a in adjacencies
-                if a.id not in directive_by_adjacency and a.first_patch_id != a.second_patch_id}
+    lines = {uid: spans[0] for uid, spans in relations.patch_chain_spans.items()
+             if len(spans) == 1 and spans[0].kind is PatchChainShapeKind.SURFACE_LINE
+             and not spans[0].one_sided}
+    for adjacency in adjacencies:
+        key, chain_id = adjacency.id, adjacency.chain_id
+        gate = _gate(source, topology, chain_id, angle_by_source_vertex, cut_chains_by_vertex, border_vertices)
+        _, reason, defects, tested = gate
+        if (reason == STITCH_DEFECT_REASON and key not in directive_by_adjacency
+                and _paired_line_gate(context, adjacency, lines, dict(defects), tested)):
+            gate = True, STITCH_PAIRED_LINE_REASON, defects, tested
+        gate_by_adjacency[key] = gate
+        if key in directive_by_adjacency or adjacency.first_patch_id == adjacency.second_patch_id:
+            continue
+        ordinary.add(chain_id)
     supports = _partial_corners(context, adjacencies, gate_by_adjacency, rigidity)
     partial = {k: pair for k, pair in supports.items() if k in ordinary and ordinary.issuperset(pair)}
     if partial:
@@ -346,7 +363,9 @@ def build_islands(context: Any, *, transitions=(), openings=()) -> IslandAssembl
             continue
         root = find(d.first_patch_id)
         path = _tree_path(paths, d.first_patch_id, d.second_patch_id)
-        passed, gate_reason, _, tested = gate(d.chain_id, sewn)
+        passed, gate_reason, _, tested = _gate(
+            source, topology, d.chain_id, angle_by_source_vertex, cut_chains_by_vertex, border_vertices, sewn
+        )
         path_patches = {p for chain in path for p in banks[chain]}
         proof = _closure(context, rigidity, placements[root], path_patches, d, passed)
         accepted = proof.reason == "CLOSED"
@@ -372,33 +391,6 @@ def build_islands(context: Any, *, transitions=(), openings=()) -> IslandAssembl
         for index, root in enumerate(members)
     )
     return IslandAssembly(islands, tuple(decisions), tuple(sorted(refusals.items())))
-
-
-def seam_gates(context, directed=()):
-    """Whether the angles let each seam close, {adjacency id: verdict}, and the test itself, gate(chain_id, sewn).
-
-    The answer of the first pass, before anything is sewn: build_islands and the Joints layer of the overlay read it.
-    directed: the seams where a SeamDirective decides; build_islands does not read a borderline paired line there.
-    """
-    source, topology, relations = context.source_snapshot, context.topology_snapshot, context.relation_snapshot
-    angle_by_source_vertex = _angle_by_source_vertex(context)
-    cut_chains_by_vertex = _chain_ids_by_source_vertex(source, topology)
-    border_vertices = _border_source_vertices(source)
-
-    def gate(chain_id, sewn=frozenset()):
-        return _gate(source, topology, chain_id, angle_by_source_vertex, cut_chains_by_vertex, border_vertices, sewn)
-
-    lines = {uid: spans[0] for uid, spans in relations.patch_chain_spans.items()
-             if len(spans) == 1 and spans[0].kind is PatchChainShapeKind.SURFACE_LINE
-             and not spans[0].one_sided}
-    gates = {}
-    for adjacency in relations.patch_adjacencies.values():
-        verdict = _, reason, defects, tested = gate(adjacency.chain_id)
-        if (reason == STITCH_DEFECT_REASON and adjacency.id not in directed
-                and _paired_line_gate(context, adjacency, lines, dict(defects), tested)):
-            verdict = True, STITCH_PAIRED_LINE_REASON, defects, tested
-        gates[adjacency.id] = verdict
-    return gates, gate
 
 
 def _leaving_ends(context) -> set[str]:
@@ -617,7 +609,7 @@ def _tree_edge_priority(adjacency, rigidity: SeamRigidity, directive_by_adjacenc
 JOIN_SEAM_GROUP = 2  # after the rigid (0) and the other (1) seams
 
 
-def seam_directives(context, adjacencies) -> dict:
+def _directives_by_adjacency(context, adjacencies) -> dict:
     """The user filter's SeamDirective of each adjacency (plan Slice AH); empty without a filter."""
 
     filters = getattr(context, "filter_snapshot", None)
