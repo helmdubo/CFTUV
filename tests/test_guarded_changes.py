@@ -1,4 +1,4 @@
-"""tools/guarded_changes.py: что обязан увидеть владелец и о чём его не беспокоят."""
+"""tools/guarded_changes.py: что обязан увидеть Advisor и о чём его не беспокоят."""
 
 import importlib.util
 import json
@@ -58,7 +58,7 @@ def _found(tmp_path, monkeypatch, changes):
     (TEST, "import pytest\n@pytest.mark.xfail\n" + START[TEST], "+ @pytest.mark.xfail"),
     (TEST, None, "файл удалён"),
     ("tests/data/mesh.json", "[2]\n", "изменены эталонные данные"),
-    ("scaffold/G0.md", "v2\n", "меняются сами правила"),
+    ("scaffold/G0.md", "v2\n", guard.NOTE),
     (".github/workflows/new.yml", "on: push\n", "меняются сами правила"),
     ("scaffold/conftest.py", "collect_ignore = ['tests']\n", "меняются сами правила"),
     (guard.CORE + "solve.py", "DRIFT = 2.e-3\n", "- DRIFT = 1.e-3"),
@@ -67,7 +67,7 @@ def _found(tmp_path, monkeypatch, changes):
     (TEST, "pytest.importorskip('numpy')\n" + START[TEST], "+ pytest.importorskip('numpy')"),
     (guard.BUDGET, START[guard.BUDGET].replace("7", "8"), "solver / round_calls: 7 -> 8"),
 ])
-def test_a_weakened_check_is_shown_to_the_owner(tmp_path, monkeypatch, path, text, line):
+def test_a_weakened_check_is_shown(tmp_path, monkeypatch, path, text, line):
     assert _found(tmp_path, monkeypatch, {path: text}) == {path: [line]}
 
 
@@ -78,17 +78,36 @@ def test_a_weakened_check_is_shown_to_the_owner(tmp_path, monkeypatch, path, tex
     {TEST: "# moved\n" + "".join(reversed(START[TEST].splitlines(keepends=True)))},
     {guard.BUDGET: START[guard.BUDGET].replace("7", "6")},
 ])
-def test_ordinary_work_does_not_call_the_owner(tmp_path, monkeypatch, changes):
+def test_ordinary_work_calls_nobody(tmp_path, monkeypatch, changes):
     assert _found(tmp_path, monkeypatch, changes) == {}
 
 
 @pytest.mark.parametrize("changes, code", [({TEST: None}, 3), ({"core.py": "LIMIT = 2\n"}, 0)])
 def test_the_exit_code_tells_a_finding_from_a_failure(tmp_path, monkeypatch, changes, code):
-    """The label of the owner lets code 3 pass and nothing else; a Python error gives 1."""
+    """The label lets code 3 pass and nothing else; a Python error gives 1."""
     _found(tmp_path, monkeypatch, changes)
     assert guard.main("base", "work") == code
     with pytest.raises(subprocess.CalledProcessError):
         guard.main("base", "no-such-commit")
+
+
+@pytest.mark.parametrize("path", [
+    "AGENTS.md", "scaffold/AGENTS.md", "scaffold/SKILL.md", "scaffold/docs/ROLES.md", "tests/test_architecture.py", "tools/guarded_changes.py",
+    ".github/workflows/new.yml", "conftest.py", "scaffold/pytest.ini",
+])
+def test_a_change_of_the_rules_needs_the_label(tmp_path, monkeypatch, path):
+    assert _found(tmp_path, monkeypatch, {path: "x\n"}) == {path: ["меняются сами правила"]}
+    assert guard.main("base", "work") == 3
+
+
+@pytest.mark.parametrize("path", guard.NOTES)
+@pytest.mark.parametrize("more, code", [({}, 0), ({TEST: None}, 3)])
+def test_the_contract_of_the_core_is_a_note(tmp_path, monkeypatch, capsys, path, more, code):
+    """The coordinator changes it without the label, and it is printed; beside a weakened check it hides nothing."""
+    assert path in _found(tmp_path, monkeypatch, {path: "v2\n", **more})
+    assert guard.main("base", "work") == code
+    printed = capsys.readouterr().out
+    assert path in printed and guard.NOTE in printed
 
 
 def test_one_of_two_equal_checks_is_a_lost_check():
@@ -97,4 +116,4 @@ def test_one_of_two_equal_checks_is_a_lost_check():
 
 def test_every_guarded_file_exists():
     """A renamed file would drop out of the guard in silence."""
-    assert all((ROOT / name).is_file() for name in (*guard.RULES, guard.BUDGET))
+    assert all((ROOT / name).is_file() for name in (*guard.RULES, *guard.NOTES, guard.BUDGET))

@@ -26,6 +26,10 @@ scaffold_core/layer_5_runtime/uv_transfer.py
 
 No other runtime module should write UVs to BMesh.
 
+After `bmesh.update_edit_mesh` and after `bpy.ops.uv.unwrap` take the BMesh
+elements and the UV layer again: the old references are dead. `edge.smooth` is
+the inverse of Sharp.
+
 Current G5a behavior, two entry points:
 
 ```text

@@ -1,7 +1,8 @@
 name: Guarded changes
 
-# PR, который ослабляет проверки или меняет правила, ждёт владельца (tools/guarded_changes.py).
-# Решение владельца — метка `owner-approved`. Она действует на то, что он видел: после нового коммита
+# PR, который ослабляет проверки или меняет правила, ждёт второго голоса (tools/guarded_changes.py).
+# Advisor письменно назвал каждое ослабление обоснованным — координатор ставит метку `advisor-agreed`, автор правки
+# никогда. Она действует на то, что Advisor видел: после нового коммита
 # (или другой метки, или правки описания) её надо снять и поставить снова: пропускает только само событие установки.
 # Сбой скрипта метка не пропускает.
 #
@@ -25,13 +26,13 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
           persist-credentials: false
-      - name: What the owner has to see
+      - name: What the Advisor has to see
         shell: bash
         env:
           NUMBER: ${{ github.event.pull_request.number }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
-          APPROVED: ${{ github.event.action == 'labeled' && github.event.label.name == 'owner-approved' }}
+          APPROVED: ${{ github.event.action == 'labeled' && github.event.label.name == 'advisor-agreed' }}
         run: |
           git fetch --quiet origin "$BASE" "refs/pull/$NUMBER/head"
           status=0
@@ -39,7 +40,7 @@ jobs:
           cat found.txt
           { echo '```'; cat found.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           if [ "$status" = 3 ] && [ "$APPROVED" = true ]; then
-            echo "Владелец посмотрел и согласен."
+            echo "Advisor назвал ослабления обоснованными, координатор поставил метку."
             exit 0
           fi
           exit "$status"

@@ -49,7 +49,8 @@ seam_self.py
 non_manifold.py
 ```
 
-Fixtures should not depend on large production assets.
+A contract is stated on meshes built in the test or stored in the repository,
+never on a local `.blend`.
 
 ## Test tiers
 
@@ -92,7 +93,7 @@ python dev/tools/blender_smoke/run_smoke.py <file.blend> --seamed --write-uv \
 
 An unchanged run prints two lines. Rewrite the baseline with
 `--update-baseline` only when a behavior change is intended, and record the
-diff in the plan. Hard Tier 3 invariants: `axis_violations`,
+diff in the PR. Hard Tier 3 invariants: `axis_violations`,
  `seam_mismatches` and `foreign_loops_changed` are 0.
 
 Real-mesh Tier 2 captures from `buildings.blend` live in

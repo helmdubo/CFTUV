@@ -1460,6 +1460,76 @@ def test_mandatory_reading_stays_small():
     )
 
 
+@pytest.mark.parametrize("name, limit", [
+    ("scaffold/docs/STATE.md", 60),  # снимок, а не дневник: строку заменяют, а не дописывают
+    ("scaffold/docs/GATES.md", 50),  # одна строка на гейт, закрытые удаляются
+    ("scaffold/docs/ROLES.md", 95),
+    ("scaffold/AGENTS.md", 150),
+    ("scaffold/SKILL.md", 110),
+])
+def test_scaffold_reading_stays_small(name, limit):
+    """Снимок состояния был дневником на 1459 строк и говорил неправду о сегодняшнем дне."""
+    actual = _line_count(REPO_ROOT / name)
+    assert actual <= limit, f"{name}: {actual} строк при пределе {limit}."
+
+
+GATES_DIRECTORY = REPO_ROOT / "scaffold" / "docs" / "gates"
+OPEN_GATE_LIMIT = 5
+GATE_SPEC_LINE_LIMIT = 120
+SNAPSHOT_LINE_CHARACTERS = 300
+
+
+def _gate_specs():
+    return sorted(path for path in GATES_DIRECTORY.glob("*.md") if path.name != "TEMPLATE.md")
+
+
+def test_gate_specs_are_few_short_and_listed():
+    """Спека гейта живёт, пока гейт открыт: закрыли — удалили. Список `GATES.md` и папка говорят одно."""
+    specs = _gate_specs()
+    index = _source_text(REPO_ROOT / "scaffold" / "docs" / "GATES.md")
+    assert len(specs) <= OPEN_GATE_LIMIT, [path.name for path in specs]
+    for path in specs:
+        assert _line_count(path) <= GATE_SPEC_LINE_LIMIT, path.name
+    lines = index.split("\n## Гейты\n", 1)[1].splitlines()
+    gates = [line for line in lines if re.match(r"\s*([-*+]|\d+\.)\s", line)]
+    assert all(re.fullmatch(r"- (ACTIVE|NEXT) · [^·]+ · ветка [^·]+ · (gates/[\w.-]+\.md|—) · [^·]+", line) for line in gates), gates
+    listed = set(re.findall(r"gates/([\w.-]+\.md)", "\n".join(gates)))
+    assert listed == {path.name for path in specs}, "GATES.md и docs/gates/ расходятся"
+    assert sum(line.startswith("- ACTIVE") for line in gates) <= 1, "активный гейт один"
+
+
+def test_snapshot_lines_are_short():
+    """Предел в строках не ловит дневник в одну строку на десять тысяч знаков."""
+    for path in (REPO_ROOT / "scaffold/docs/STATE.md", REPO_ROOT / "scaffold/docs/GATES.md", *_gate_specs()):
+        long = [number for number, line in enumerate(_source_text(path).splitlines(), 1)
+                if len(line) > SNAPSHOT_LINE_CHARACTERS]
+        assert not long, f"{path.name}: строки {long} длиннее {SNAPSHOT_LINE_CHARACTERS} знаков"
+
+
+G0_CHANGELOG_LINE_LIMIT = 120
+
+
+def test_g0_changelog_keeps_the_latest_versions():
+    """Changelog G0 занимал 734 строки из 2338: история версий лежит в git."""
+    text = _source_text(REPO_ROOT / "scaffold" / "G0.md")
+    changelog = text.split("\n# Changelog\n", 1)[1].split("\n# 0. Executive Summary", 1)[0]
+    assert len(changelog.splitlines()) <= G0_CHANGELOG_LINE_LIMIT
+
+
+LONG_DECISION_CHARACTERS = 400
+KNOWN_LONG_DECISION_COUNT = 493
+
+
+def test_long_decisions_do_not_grow():
+    """Новая запись `DECISIONS.md` короткая. Старые никто не переписывает: они — основания допусков."""
+    lines = _source_text(REPO_ROOT / "DECISIONS.md").splitlines()
+    long = [number for number, line in enumerate(lines, 1) if len(line) > LONG_DECISION_CHARACTERS]
+    assert len(long) <= KNOWN_LONG_DECISION_COUNT, (
+        f"DECISIONS.md: строк длиннее {LONG_DECISION_CHARACTERS} знаков стало {len(long)} "
+        f"при пределе {KNOWN_LONG_DECISION_COUNT}. Сократите новую запись."
+    )
+
+
 # --------------------------------------------------------------------------
 # 5. Гигиена репозитория
 # --------------------------------------------------------------------------
@@ -1532,9 +1602,9 @@ def test_large_binary_count_does_not_grow():
     )
 
 
-# После CLEAN-2 в рабочем дереве осталось 40 документов.
-KNOWN_MARKDOWN_COUNT = 40
-SCAFFOLD_MARKDOWN_COUNT = 55  # SCAFFOLD 8df89ee, independent of the CLEAN-2 host budget
+# Вне `scaffold/` столько документов, сколько есть. Удалили документ — опустите число.
+KNOWN_MARKDOWN_COUNT = 36
+SCAFFOLD_MARKDOWN_COUNT = 35  # 30 постоянных и пять мест под спеки открытых гейтов (OPEN_GATE_LIMIT)
 
 
 def _markdown_in_worktree() -> tuple[str, ...]:
