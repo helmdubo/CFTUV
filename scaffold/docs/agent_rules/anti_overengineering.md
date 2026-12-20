@@ -58,7 +58,7 @@ Do not create abstractions unless there are at least two real implementations an
 
 `FeatureRule` is the single authorized extensibility Protocol, and only from G4 onward.
 
-## Do not add caching during G1
+## Do not add caching
 
 G0 v1 uses full rebuild.
 
@@ -66,6 +66,6 @@ No cache manager, invalidation graph, incremental recompute or dynamic connectiv
 
 ## Do not create future directories
 
-During G1, do not create future phase packages.
+Do not create future phase packages.
 
 Physical structure should prevent G0 violations, but must not invite framework building.
