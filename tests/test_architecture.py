@@ -1473,6 +1473,28 @@ def test_scaffold_reading_stays_small(name, limit):
     assert actual <= limit, f"{name}: {actual} строк при пределе {limit}."
 
 
+SCAFFOLD_ROUTE_WHOLE_FILE_LIMIT = 250
+
+
+def test_scaffold_routes_open_long_files_by_section():
+    """Маршрут в длинный файл без раздела заставлял читать 549 строк ради одной темы.
+
+    Файл длиннее предела в таблице маршрутов `scaffold/AGENTS.md` помечен
+    *by section*: его открывают по заголовку, как `G0.md`.
+    """
+    text = (REPO_ROOT / "scaffold" / "AGENTS.md").read_text(encoding="utf-8")
+    routes = text.split("## Routes", 1)[1]
+    unmarked = []
+    for row in routes.splitlines():
+        if not row.startswith("|"):
+            continue
+        for path, mark in re.findall(r"`([\w./-]+\.md)`( \*by section\*)?", row):
+            target = REPO_ROOT / "scaffold" / path
+            if target.is_file() and not mark and _line_count(target) > SCAFFOLD_ROUTE_WHOLE_FILE_LIMIT:
+                unmarked.append(f"{path}: {_line_count(target)} строк")
+    assert not unmarked, "Пометьте *by section* в маршрутах scaffold/AGENTS.md: " + ", ".join(unmarked)
+
+
 GATES_DIRECTORY = REPO_ROOT / "scaffold" / "docs" / "gates"
 OPEN_GATE_LIMIT = 5
 GATE_SPEC_LINE_LIMIT = 120

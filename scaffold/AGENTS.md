@@ -10,7 +10,7 @@ fail goes into a test, the reason of a decision into G0.
 | Role | Read, in this order | Do not read |
 |---|---|---|
 | Coordinator | this file, `docs/ROLES.md`, `docs/STATE.md`, `docs/GATES.md`, the spec of the active gate | raw test logs, spike code |
-| Gate Lead | this file, `SKILL.md`, `docs/ROLES.md`, `docs/STATE.md`, your gate spec, the DDs it names | other gates |
+| Gate Lead | this file, `SKILL.md`, `docs/ROLES.md` ("Жизнь гейта", "Stop & Escalate"), `docs/STATE.md`, your gate spec, the DDs it names | other gates |
 | Slice subagent | this file, `SKILL.md`, your slice in the gate spec, the DDs and files it names | `docs/STATE.md`, `docs/GATES.md`, `docs/ROLES.md`, other slices |
 | R&D subagent | this file, the question you were given | `docs/STATE.md`, `docs/GATES.md` |
 | Advisor | `SKILL.md`, the gate spec, the raw diff against main, the tests, the headings of `G0.md` and the DDs the diff touches | anybody's summary of the diff |
@@ -102,7 +102,8 @@ split: `docs/agent_rules/anti_overengineering.md`.
 
 ## Routes
 
-Read only what the task needs.
+Read only what the task needs. A file marked *by section* is opened like G0:
+`git grep -n "^## " <file>`, then the one section.
 
 | Task | Read |
 |---|---|
@@ -110,14 +111,14 @@ Read only what the task needs.
 | Roles, rights, the life of a gate, stop and escalate | `docs/ROLES.md` |
 | What is open, debts, traps | `docs/STATE.md` |
 | The epic and its gates | `docs/GATES.md`, then one file of `docs/gates/` |
-| An architecture question | `G0.md`, by section |
+| An architecture question | `G0.md` *by section* |
 | Layer 0, the source snapshot | `docs/layers/layer_0_source.md` |
 | Layer 1, segmentation, shells | `docs/phases/G1_topology_snapshot.md`, `docs/layers/layer_1_topology.md`, `docs/architecture/segmentation_shell_policy.md` |
 | Layer 2 facts | `docs/phases/G2_geometry_facts.md` |
-| Layer 3 relations, the lattice | `docs/phases/G3_derived_relations.md`, G0 DD-56 |
+| Layer 3 relations, the lattice | `docs/phases/G3_derived_relations.md` *by section*, G0 DD-56 |
 | Chain shape, line or curve per patch side | `docs/architecture/chain_shape_contract_draft.md`, G0 DD-48 |
 | Layer 4, strips, bevels, DeclaredForm | `docs/phases/G4a_strip_feature.md`, G0 DD-50, DD-54 |
-| Layer 5, quilts, user filters, the UV write | `docs/phases/G5a_skeleton_runtime.md`, G0 DD-55, `docs/agent_rules/blender_boundaries.md` |
+| Layer 5, quilts, user filters, the UV write | `docs/phases/G5a_skeleton_runtime.md` *by section*, G0 DD-55, `docs/agent_rules/blender_boundaries.md` |
 | A new file or import | `docs/agent_rules/import_boundaries.md` |
 | A new test, the test tiers, Blender smoke | `docs/agent_rules/testing_rules.md`, `dev/tools/blender_smoke/README.md` |
 | CFTUV as an algorithm oracle | `docs/migration/cftuv_bridge.md`, `docs/migration/cftuv_lessons.md` |
