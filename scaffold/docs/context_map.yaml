@@ -65,6 +65,8 @@ phase_forbidden_dirs:
 task_routes:
   architecture:
     - G0.md
+  current_state:
+    - docs/agent_handoff.md
   planning_workflow:
     - AGENTS.md
     - docs/agent_rules/planning_workflow.md
@@ -154,18 +156,15 @@ task_routes:
     - docs/architecture/segmentation_shell_policy.md
   continuation:
     - docs/phases/G3_derived_relations.md
-    - docs/agent_handoff.md
     - docs/architecture/design_decisions.md
   patch_chain:
     - docs/layers/layer_1_topology.md
     - docs/architecture/segmentation_shell_policy.md
     - docs/architecture/design_decisions.md
-    - docs/agent_handoff.md
   loop_corner:
     - docs/phases/G3_derived_relations.md
     - docs/architecture/design_decisions.md
     - docs/layers/layer_1_topology.md
-    - docs/agent_handoff.md
   lattice:
     - G0.md
     - docs/phases/G3_derived_relations.md

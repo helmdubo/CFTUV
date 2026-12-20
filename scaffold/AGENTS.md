@@ -96,6 +96,7 @@ Before coding, read only the routed docs needed for the task.
 |---|---|
 | Any change or review of the core: order of work, proof, report | `SKILL.md` |
 | Any architecture question | `G0.md` |
+| What is open, known debts, traps | `docs/agent_handoff.md` |
 | Planning / Architect workflow | `docs/agent_rules/planning_workflow.md` |
 | Codex workflow | `docs/agent_rules/codex_workflow.md` |
 | Codex subagent workflow | `docs/agent_rules/codex_subagents.md` |

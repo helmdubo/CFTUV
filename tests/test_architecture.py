@@ -1460,6 +1460,30 @@ def test_mandatory_reading_stays_small():
     )
 
 
+@pytest.mark.parametrize("name, limit", [
+    ("scaffold/docs/agent_handoff.md", 60),  # снимок, а не дневник: строку заменяют, а не дописывают
+    ("scaffold/AGENTS.md", 387),  # храповик: только вниз
+])
+def test_scaffold_reading_stays_small(name, limit):
+    """Снимок состояния был дневником на 1459 строк и говорил неправду о сегодняшнем дне."""
+    actual = _line_count(REPO_ROOT / name)
+    assert actual <= limit, f"{name}: {actual} строк при пределе {limit}."
+
+
+LONG_DECISION_CHARACTERS = 400
+KNOWN_LONG_DECISION_COUNT = 493
+
+
+def test_long_decisions_do_not_grow():
+    """Новая запись `DECISIONS.md` короткая. Старые никто не переписывает: они — основания допусков."""
+    lines = _source_text(REPO_ROOT / "DECISIONS.md").splitlines()
+    long = [number for number, line in enumerate(lines, 1) if len(line) > LONG_DECISION_CHARACTERS]
+    assert len(long) <= KNOWN_LONG_DECISION_COUNT, (
+        f"DECISIONS.md: строк длиннее {LONG_DECISION_CHARACTERS} знаков стало {len(long)} "
+        f"при пределе {KNOWN_LONG_DECISION_COUNT}. Сократите новую запись."
+    )
+
+
 # --------------------------------------------------------------------------
 # 5. Гигиена репозитория
 # --------------------------------------------------------------------------
