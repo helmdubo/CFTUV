@@ -41,7 +41,7 @@ form — it is the reason `AGENTS.md` can stay short.
 | [EngineSession](engine_session.json) | Current Rust migration plan and acceptance criteria |
 | [ROADMAP.md](ROADMAP.md) | Historical field benchmark and archive references |
 | `ACCEPTANCE.md` | What the owner checks in Blender |
-| `DECISIONS.md` | Why things are the way they are, one line per decision |
+| `DECISIONS.md` | The decisions in force and why, one entry each; older ones are in git, the search command is at its top |
 
 Everything under `docs/` is reference material for a specific task, not required
 reading. How the code works is answered by the code.

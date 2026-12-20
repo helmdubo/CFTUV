@@ -1516,18 +1516,32 @@ def test_g0_changelog_keeps_the_latest_versions():
     assert len(changelog.splitlines()) <= G0_CHANGELOG_LINE_LIMIT
 
 
-LONG_DECISION_CHARACTERS = 400
-KNOWN_LONG_DECISION_COUNT = 493
+DECISIONS_BYTE_LIMIT = 48 * 1024
+DECISION_CHARACTERS = 600
 
 
-def test_long_decisions_do_not_grow():
-    """Новая запись `DECISIONS.md` короткая. Старые никто не переписывает: они — основания допусков."""
-    lines = _source_text(REPO_ROOT / "DECISIONS.md").splitlines()
-    long = [number for number, line in enumerate(lines, 1) if len(line) > LONG_DECISION_CHARACTERS]
-    assert len(long) <= KNOWN_LONG_DECISION_COUNT, (
-        f"DECISIONS.md: строк длиннее {LONG_DECISION_CHARACTERS} знаков стало {len(long)} "
-        f"при пределе {KNOWN_LONG_DECISION_COUNT}. Сократите новую запись."
-    )
+def _lf_bytes(path: Path) -> int:
+    """Размер с LF: на Windows файл может лежать с CRLF."""
+    return len(_source_text(path).replace("\r\n", "\n").encode("utf-8"))
+
+
+def test_decisions_log_stays_concise_and_bounded():
+    """Журнал дорос до 2,5 МБ. В файле только действующие решения, прежние записи — в git."""
+    path = REPO_ROOT / "DECISIONS.md"
+    size = _lf_bytes(path)
+    assert size <= DECISIONS_BYTE_LIMIT, f"DECISIONS.md: {size} байт при пределе {DECISIONS_BYTE_LIMIT}. Удалите отменённое."
+    long = [number for number, line in enumerate(_source_text(path).splitlines(), 1) if len(line) > DECISION_CHARACTERS]
+    assert not long, f"DECISIONS.md: строки {long} длиннее {DECISION_CHARACTERS} знаков"
+
+
+def test_links_into_decisions_have_their_anchor():
+    """Ссылка на убранную запись молча ведёт в начало файла."""
+    anchors = set(re.findall(r'<a id="([^"]+)"></a>', _source_text(REPO_ROOT / "DECISIONS.md")))
+    assert "scaffold-editable-structure" in anchors, "пропал якорь цели SCAFFOLD"
+    linked = {name: set(re.findall(r"DECISIONS\.md#([\w-]+)", _source_text(REPO_ROOT / name))) for name in _markdown_in_worktree()}
+    assert linked["AGENTS.md"], "AGENTS.md больше не ведёт к решениям о SCAFFOLD"
+    missing = {name: sorted(links - anchors) for name, links in linked.items() if links - anchors}
+    assert not missing, f"нет якорей в DECISIONS.md: {missing}"
 
 
 # --------------------------------------------------------------------------
@@ -1540,7 +1554,7 @@ LARGE_FILE_BYTES = 512 * 1024
 # Крупные файлы, попавшие в git до введения правила. История их уже содержит,
 # переписывание истории — отдельное осознанное действие. Новые крупные файлы
 # должны идти через LFS (см. .gitattributes).
-KNOWN_LARGE_FILE_COUNT = 6
+KNOWN_LARGE_FILE_COUNT = 5
 SCAFFOLD_REFERENCE_CAPTURES = {
     "scaffold/dev/tools/cftuv_parity/reference/Main_wall.capture.json",
     "scaffold/dev/tools/cftuv_parity/reference/building_walls.capture.json",
@@ -1661,6 +1675,21 @@ def test_markdown_document_count_does_not_grow():
         "только строка в `DECISIONS.md`.\n"
         + "\n".join(f"  {name}" for name in documents)
     )
+
+
+# Объём с LF на 2026-12-20 плюс 2 % и 5 % (договор ядра растёт с гейтами). Удалили документ — опустите число.
+KNOWN_MARKDOWN_BYTES = 439_200
+SCAFFOLD_MARKDOWN_BYTES = 307_200
+
+
+def test_markdown_total_bytes_do_not_grow():
+    """Счётчик документов не видит, что растёт старый файл. У `DECISIONS.md` и спек открытых гейтов пределы свои."""
+    own = {"DECISIONS.md", *(_relative(path) for path in _gate_specs())}
+    sizes = {name: _lf_bytes(REPO_ROOT / name) for name in _markdown_in_worktree() if name not in own}
+    scaffold = sum(size for name, size in sizes.items() if name.startswith("scaffold/"))
+    assert scaffold <= SCAFFOLD_MARKDOWN_BYTES, f"scaffold/: {scaffold} байт при пределе {SCAFFOLD_MARKDOWN_BYTES}"
+    rest = sum(sizes.values()) - scaffold
+    assert rest <= KNOWN_MARKDOWN_BYTES, f"вне scaffold/: {rest} байт при пределе {KNOWN_MARKDOWN_BYTES}"
 
 
 # Конструкции, которых нет в Windows PowerShell 5.1. Ключ в том, что каждая из
