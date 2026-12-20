@@ -92,7 +92,7 @@ def test_the_exit_code_tells_a_finding_from_a_failure(tmp_path, monkeypatch, cha
 
 
 @pytest.mark.parametrize("path", [
-    "AGENTS.md", "scaffold/SKILL.md", "scaffold/docs/ROLES.md", "tests/test_architecture.py", "tools/guarded_changes.py",
+    "AGENTS.md", "scaffold/AGENTS.md", "scaffold/SKILL.md", "scaffold/docs/ROLES.md", "tests/test_architecture.py", "tools/guarded_changes.py",
     ".github/workflows/new.yml", "conftest.py", "scaffold/pytest.ini",
 ])
 def test_a_change_of_the_rules_needs_the_label(tmp_path, monkeypatch, path):
@@ -100,7 +100,7 @@ def test_a_change_of_the_rules_needs_the_label(tmp_path, monkeypatch, path):
     assert guard.main("base", "work") == 3
 
 
-@pytest.mark.parametrize("path", ["scaffold/G0.md", "scaffold/AGENTS.md"])
+@pytest.mark.parametrize("path", guard.NOTES)
 @pytest.mark.parametrize("more, code", [({}, 0), ({TEST: None}, 3)])
 def test_the_contract_of_the_core_is_a_note(tmp_path, monkeypatch, capsys, path, more, code):
     """The coordinator changes it without the label, and it is printed; beside a weakened check it hides nothing."""

@@ -13,7 +13,7 @@ fail goes into a test, the reason of a decision into G0.
 | Gate Lead | this file, `SKILL.md`, `docs/ROLES.md`, `docs/STATE.md`, your gate spec, the DDs it names | other gates |
 | Slice subagent | this file, `SKILL.md`, your slice in the gate spec, the DDs and files it names | `docs/STATE.md`, `docs/GATES.md`, `docs/ROLES.md`, other slices |
 | R&D subagent | this file, the question you were given | `docs/STATE.md`, `docs/GATES.md` |
-| Advisor | `SKILL.md`, the gate spec, the raw diff against main, the tests | anybody's summary of the diff |
+| Advisor | `SKILL.md`, the gate spec, the raw diff against main, the tests, the headings of `G0.md` and the DDs the diff touches | anybody's summary of the diff |
 
 Who may change, decide and merge: `docs/ROLES.md`.
 

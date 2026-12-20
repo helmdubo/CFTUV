@@ -2,9 +2,8 @@
 
 A snapshot, not a diary: only what the code, the tests, `G0.md` and git do not
 say. Replace a line when it stops being true, do not append. No commit of main,
-test count or list of finished work: git and the pull requests have them. The
-active gate and its branch are in `GATES.md`. The Coordinator rewrites this file
-when a gate closes. A test holds it to 60 lines.
+test count or list of finished work: git has them. The Coordinator rewrites this
+file when a gate closes. A test holds it to 60 lines.
 
 ## What the user wants
 
@@ -15,7 +14,7 @@ when a gate closes. A test holds it to 60 lines.
 
 ## For the user to look at
 
-- Nothing waits.
+- The layer Joints of the Structure Overlay on building.005: which orange seams should be sewn.
 
 ## Open, the user's word
 
@@ -26,20 +25,17 @@ when a gate closes. A test holds it to 60 lines.
 
 ## Known debts
 
-- `EPSILON = 1e-9` of `layer_2_geometry/measures.py` is absolute, so a mesh at
-  a very small scale can get other facts.
+- `EPSILON = 1e-9` of `layer_2_geometry/measures.py` is absolute: a very small mesh can get other facts.
 - A collapsed triangle whose repair makes new overlaps stays collapsed and the quilt is refused (`quilt_fill.py`, `_improved`); seen on building.005 and building_walls turned on their side.
 - Two sides of a wall can be stitched through a window; with pins on one side only, the fill turns the other over. Seen on main turned on its side.
 - On building_walls the stretch peak of one face depends on where the mesh stands: about 10 at the origin, 497 at (100, 100, 0). Cause not proven.
 - The stitch gate judges a Chain whole: it may cut a closed Chain around a cube corner that could be unfolded when the rest is one patch with its own seam (from a review, not measured).
 - Button S builds a second lattice on the straightened form (`declared_relations`, `layer_4_features/form.py`).
-- The limits of quilts are in G0 DD-55 ("stated limits"), those of strips and
-  bevels in `docs/phases/G4a_strip_feature.md`, the open questions in G0 OQ-11.
+- Limits of quilts: G0 DD-55 ("stated limits"); of strips and bevels: `docs/phases/G4a_strip_feature.md`; open questions: G0 OQ-11.
 
 ## Traps
 
-- Run `python -m pytest` from `scaffold/`: `scaffold_core/tests` alone leaves
-  out the tests under `dev/tools`.
+- Run `python -m pytest` from `scaffold/`: `scaffold_core/tests` alone leaves out the tests under `dev/tools`.
 - Pictures and scenes to keep go to `dev/tools/blender_smoke/reports/`
   (git-ignored). The temp folder of a session has been wiped before.
 - The CFTUV reference of `collumn` lays two patches as rectangles against a
@@ -47,8 +43,7 @@ when a gate closes. A test holds it to 60 lines.
 
 ## Where the past is
 
-"plan Slice X", "plan decision N" and "plan standing rule N" in the code and the
-documents name entries of the old plan. The old texts are in git:
+"plan Slice X", "plan decision N" and "plan standing rule N" name entries of the old plan. The old texts are in git:
 
 ```text
 git show df98f354:scaffold/docs/plans/uv_tracer_revision_plan.md

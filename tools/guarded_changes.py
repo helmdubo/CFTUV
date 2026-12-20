@@ -15,9 +15,9 @@ from collections import Counter
 from pathlib import PurePosixPath
 
 BUDGET = "scaffold/scaffold_core/tests/lattice_budget.json"
-RULES = ("AGENTS.md", "scaffold/SKILL.md", "scaffold/docs/ROLES.md", "tests/test_architecture.py",
+RULES = ("AGENTS.md", "scaffold/AGENTS.md", "scaffold/SKILL.md", "scaffold/docs/ROLES.md", "tests/test_architecture.py",
          "tools/guarded_changes.py")
-NOTES = ("scaffold/AGENTS.md", "scaffold/G0.md")  # printed, code 0
+NOTES = ("scaffold/G0.md",)  # printed, code 0
 NOTE = "сведение: меняется договор ядра"
 SETTINGS = ("conftest.py", "pytest.ini")  # wherever they are, new ones too: they can switch a whole folder off
 CORE = "scaffold/scaffold_core/"

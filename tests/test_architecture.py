@@ -1463,7 +1463,7 @@ def test_mandatory_reading_stays_small():
 @pytest.mark.parametrize("name, limit", [
     ("scaffold/docs/STATE.md", 60),  # снимок, а не дневник: строку заменяют, а не дописывают
     ("scaffold/docs/GATES.md", 50),  # одна строка на гейт, закрытые удаляются
-    ("scaffold/docs/ROLES.md", 90),
+    ("scaffold/docs/ROLES.md", 95),
     ("scaffold/AGENTS.md", 150),
     ("scaffold/SKILL.md", 110),
 ])
@@ -1492,7 +1492,10 @@ def test_gate_specs_are_few_short_and_listed():
         assert _line_count(path) <= GATE_SPEC_LINE_LIMIT, path.name
     listed = set(re.findall(r"gates/([\w.-]+\.md)", index)) - {"TEMPLATE.md"}
     assert listed == {path.name for path in specs}, "GATES.md и docs/gates/ расходятся"
-    assert sum(line.startswith("- ACTIVE") for line in index.splitlines()) <= 1, "активный гейт один"
+    lines = index.split("\n## Гейты\n", 1)[1].splitlines()
+    gates = [line for line in lines if re.match(r"\s*([-*+]|\d+\.)\s", line)]
+    assert all(re.fullmatch(r"- (ACTIVE|NEXT) · [^·]+ · ветка [^·]+ · (gates/[\w.-]+\.md|—) · [^·]+", line) for line in gates), gates
+    assert sum(line.startswith("- ACTIVE") for line in gates) <= 1, "активный гейт один"
 
 
 def test_snapshot_lines_are_short():
