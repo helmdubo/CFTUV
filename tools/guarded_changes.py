@@ -1,9 +1,10 @@
-"""Что в изменении ослабляет проверки: список для владельца.
+"""Что в изменении ослабляет проверки: список для координатора и Advisor.
 
     python tools/guarded_changes.py <base> <head>
 
-Печатает находки и выходит с кодом 3, если они есть (1 и 2 — сбой самого скрипта, метка его не пропускает). Решает владелец: .github/workflows/guarded-changes.yml
-пропускает такой PR только меткой. Находка не значит, что правка плоха: она значит, что её должен увидеть человек.
+Печатает находки и выходит с кодом 3, если они есть (1 и 2 — сбой самого скрипта, метка его не пропускает): .github/workflows/guarded-changes.yml
+пропускает такой PR только меткой. Её ставит координатор, когда Advisor письменно назвал ослабление обоснованным.
+Находка не значит, что правка плоха: она значит, что её должен проверить не автор. Правка договора ядра (NOTES) — сведение, кода 3 не даёт.
 """
 
 import json
@@ -14,8 +15,10 @@ from collections import Counter
 from pathlib import PurePosixPath
 
 BUDGET = "scaffold/scaffold_core/tests/lattice_budget.json"
-RULES = ("AGENTS.md", "scaffold/AGENTS.md", "scaffold/G0.md", "scaffold/SKILL.md", "tests/test_architecture.py",
+RULES = ("AGENTS.md", "scaffold/SKILL.md", "scaffold/docs/ROLES.md", "tests/test_architecture.py",
          "tools/guarded_changes.py")
+NOTES = ("scaffold/AGENTS.md", "scaffold/G0.md")  # printed, code 0
+NOTE = "сведение: меняется договор ядра"
 SETTINGS = ("conftest.py", "pytest.ini")  # wherever they are, new ones too: they can switch a whole folder off
 CORE = "scaffold/scaffold_core/"
 CHECKS = re.compile(r"\b(assert|raises|parametrize|approx)\b")
@@ -62,7 +65,7 @@ def moved_threshold(before, after):
 
 
 def findings(base, head):
-    """{path: [what the owner has to see]} of head against its merge base with base."""
+    """{path: [what has to be seen]} of head against its merge base with base."""
     start = _git("merge-base", base, head).decode().strip()
     fields = _git("diff", "--name-status", "--no-renames", "-z", start, head).decode("utf8").split("\0")
     found = {}
@@ -70,6 +73,8 @@ def findings(base, head):
         parts = PurePosixPath(path).parts
         if path in RULES or parts[0] == ".github" or parts[-1] in SETTINGS:
             found[path] = ["меняются сами правила"]
+        elif path in NOTES:
+            found[path] = [NOTE]
         elif status == "A":
             continue
         elif not {"tests", "fixtures"} & set(parts):
@@ -95,8 +100,9 @@ def main(base, head):
             print(f"    {line[:160]}")
         if len(lines) > shown:
             print(f"    ... ещё {len(lines) - shown} строк без проверок")
-    print(f"\nНужно решение владельца, файлов: {len(found)}" if found else "Проверки не ослаблены.")
-    return 3 if found else 0
+    weakened = sum(lines != [NOTE] for lines in found.values())
+    print(f"\nНужно «ослабление обосновано» от Advisor, файлов: {weakened}" if weakened else "\nПроверки не ослаблены.")
+    return 3 if weakened else 0
 
 
 if __name__ == "__main__":
