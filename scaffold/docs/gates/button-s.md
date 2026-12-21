@@ -96,12 +96,12 @@ DD-50); регионы листа в `islands._leaving_ends`. Остаётся: 
       новую функцию по строкам стража. Приёмка: полный набор зелёный; бюджеты
       `lattice_budget.json` не растут.
       Итог: лист, `declared_relations`, `sheet_relations`, `parallel=` удалены; 2936 passed, 0 red.
-- [ ] **S5 Поле.** Сборка `tools/build_blender_addon.py`, фоновый Blender:
+- [x] **S5 Поле.** Сборка `tools/build_blender_addon.py`, фоновый Blender:
       E:/testscene.blend, E:/building+.blend, E:/test_scene_straightenUV.blend,
       кнопки U и S. Сделать: таблица «до/после», картинки UV Horizontal_Seams до
       и после. Приёмка: «Готово, когда» по числам; всё в
       `E:/CFTUV-builds/<дата>/button-s/`.
-      Итог:
+      Итог: HS 6→12 кусков, 15→0 наложений, 4/4, 0,2957°, растяжение 1,194→1,290; 61/62 побитово.
 
 ## Проверка гейта
 
