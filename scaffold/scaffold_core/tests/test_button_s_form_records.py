@@ -17,7 +17,7 @@ import pytest
 
 from dev.tools.scaffold_graph_debug.snapshot_io import load_source_snapshot
 from scaffold_core.layer_3_relations.model import RunCornerKind
-from scaffold_core.layer_4_features.form import sheet_relations
+from scaffold_core.layer_4_features.form import form_relations
 from scaffold_core.layer_4_features.model import FeatureOptions
 from scaffold_core.layer_5_runtime import islands
 from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
@@ -31,7 +31,7 @@ CAPTURES = sorted((Path(__file__).parents[2] / "dev/tools/cftuv_parity/reference
 
 def _records(context):
     """The lattice the solver reads inside a patch with a form; the one line that changes with the gate."""
-    return sheet_relations(context).line_lattice
+    return form_relations(context).line_lattice
 
 
 def _stack(skew):

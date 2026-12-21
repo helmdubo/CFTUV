@@ -57,7 +57,7 @@ from scaffold_core.layer_3_relations.line_lattice import boundary_normals, walks
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind
 from scaffold_core.layer_3_relations.roundoff import is_parallel, relative_match
 from scaffold_core.layer_3_relations.run_corners import turns
-from scaffold_core.layer_4_features.form import declared_relations, sheet_relations
+from scaffold_core.layer_4_features.form import form_relations
 from scaffold_core.layer_4_features.model import DeclaredForm
 from scaffold_core.layer_5_runtime import frame_free
 from scaffold_core.layer_5_runtime.axis_solve import (
@@ -152,7 +152,7 @@ class _SelectionLookups:
 def build_island_skeletons(
     context: Any, assembly: IslandAssembly, *, row_solver=None, development=None,
 ) -> tuple[IslandSkeleton, ...]:
-    relations = sheet_relations(context)
+    relations = form_relations(context)
     geometry = context.geometry_facts
     lookups = _selection_lookups(context, relations)
     skeletons = []
@@ -169,8 +169,7 @@ def build_island_skeletons(
             # The patch of a form the island cannot lay keeps its measured shape.
             refused.update(skeleton.refused_forms)
             forms = tuple(form for form in forms if form.patch_id not in refused)
-            view = declared_relations(context.topology_snapshot, geometry, context.relation_snapshot,
-                                      context.source_snapshot, forms)
+            view = form_relations(context, forms)
             seen = replace(lookups, evidence_by_id={e.id: e for e in view.patch_chain_directional_evidence})
         skeletons.append(replace(skeleton, refused_forms=tuple(refused.items())))
     return tuple(skeletons)

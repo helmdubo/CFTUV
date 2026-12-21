@@ -342,7 +342,10 @@ def test_a_form_between_two_measured_lengths_is_refused_by_name():
 
 def test_a_rail_the_lattice_does_not_tie_is_refused_by_name():
     ctx = _features(make_cut_annulus_source())
-    untied = replace(ctx, feature_snapshot=replace(ctx.feature_snapshot, sheet=ctx.relation_snapshot))
+    form, = ctx.feature_snapshot.forms
+    # One rail named twice: the records of the form hold one line, so no line lies opposite another.
+    twice = replace(form, rails=(form.rails[0], form.rails[0]))
+    untied = replace(ctx, feature_snapshot=replace(ctx.feature_snapshot, forms=(twice,)))
     (outcome,) = run_skeleton_solve(untied).form_outcomes
     assert (outcome.status, outcome.reason) == ("REFUSED", "NOT_TIED_TO_THE_LATTICE")
     assert [o.status for o in run_skeleton_solve(ctx).form_outcomes] == ["APPLIED"]

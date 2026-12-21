@@ -423,7 +423,7 @@ def _root(parent, item):
 def _steps(relations: RelationSnapshot, topology: SurfaceModel) -> dict[str, tuple[str, ChainId | None]]:
     """The one run each run may go on into at its END, and the hinge Chain it would cross (None inside a patch).
 
-    The one rule of how a line goes on (G0 DD-56); _node_relations keeps the steps whose pair is STRAIGHT
+    The one rule of how a line goes on (G0 DD-56); node_steps keeps the steps whose pair is STRAIGHT
     (MeshLattice.following), so a run has one next run and one before it at most. Inside a patch a line goes on into
     the next run of its loop over a STRAIGHT corner, but not from a tangent into the bend of its own use: the two
     ends of a sampled bend are not one line. Where it does not, the next run of the loop may be a hinge run between
@@ -817,7 +817,7 @@ def mesh_lattice(
         patches.append(_patch_record(patch_id, view, classes, index, parallel_uncertain))
     patches = tuple(patches)
     line_of = {run: line.id for p in patches for line in p.lines for run in line.run_ids}
-    node_relations, following = _node_relations(index)
+    node_relations, following = node_steps(relations, geometry, topology, source, index)
     unmeasured = sorted(f"{node}:{r.first_run_id}:{r.second_run_id}" for node, found in node_relations.items()
                         for r in found if r.carries and r.closure is None
                         and r.kind in (LatticeRelationKind.CORNER, LatticeRelationKind.ACROSS_HINGE))
@@ -875,7 +875,8 @@ def _dihedral(index, first, second, edge):
     return signed_dihedral(*normals, scale(segment.direction, first.orientation_sign)), deviation
 
 
-def _node_relations(index: _Index):
+def node_steps(relations: RelationSnapshot, geometry: GeometryFactSnapshot, topology: SurfaceModel, source,
+               index: _Index | None = None):
     """The relation of every pair of run ends at each node (G0 DD-56), developed about the hinges.
 
     A node is a source vertex where runs end (RunEndpointJunction): a corner of a loop or a bend inside a Chain.
@@ -886,9 +887,10 @@ def _node_relations(index: _Index):
     Two ends whose corners hold partners are read across that hinge: each
     development is the sum of their corner angles to the hinge sides, zero
     where an end is the side itself. Returns the relations by node and the steps of a line (_steps) whose pair is
-    STRAIGHT.
+    STRAIGHT. The one place that rule is written: mesh_lattice calls it (index: the one it built) and so does
+    Layer 4 over the corners of a declared form (DD-26); pure, it changes no record.
     """
-    relations = index.relations
+    index = index or _Index(relations, geometry, topology, source)
     ends_by_node = defaultdict(list)
     for junction in relations.run_endpoint_junctions:
         ends_by_node[junction.id].extend(
