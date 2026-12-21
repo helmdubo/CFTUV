@@ -48,3 +48,4 @@
 ## Гейты
 
 - ACTIVE · automatic · ветка claude/gate-automatic · gates/automatic.md · ничего: U и S побитово как main
+- NEXT · lattice-display · ветка claude/gate-lattice-display · gates/lattice-display.md · слой Lattice без Seed, Ring и Odd cycle; U и S побитово как main
