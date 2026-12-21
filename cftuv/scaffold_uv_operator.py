@@ -172,7 +172,7 @@ def _verify(api, mesh, plan, result, info, notes, trace):
     if wanted - plan.walls:
         quality.update(api.measure(mesh, result, wanted - plan.walls))
     failed = (wanted ^ quality.keys()) | (checked - wanted) | errors.keys()
-    broken = {key for key, q in quality.items() if q.flipped or q.collapsed}
+    broken = {key for key, q in quality.items() if q.flipped or q.collapsed > q.unresolved}
     coupled = checked | plan.walls | set(plan.belt_islands) | {
         c.island_id for c in result.constraints if getattr(c, "station_axis", None)}
     retained = {}
@@ -192,7 +192,7 @@ def _verify(api, mesh, plan, result, info, notes, trace):
     records = info["quality"] = {}
     for key, q in quality.items():
         cross = sum(len({result.patch_by_source_face[f] for f in pair}) > 1 for pair in q.overlap_pairs)
-        if (q.flipped or q.collapsed or q.triangle_count <= q.source_degenerate
+        if (q.flipped or q.collapsed > q.unresolved or q.triangle_count <= q.source_degenerate
                 or (cross and key in plan.walls)
                 or (key in checked and not q.valid) or (key in plan.belt_islands and q.source_degenerate)):
             failed.add(key)

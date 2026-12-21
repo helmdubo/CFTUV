@@ -46,23 +46,6 @@ def storage_step(value):
     return 2. ** max(-149, frexp(value)[1]-24) if value else 2. ** -149
 
 
-def storage_height(points, k):
-    """Thinner than storage: the height of points[k] over the opposite edge that float32 rounding can hide.
-
-    UV: the storage step across the edge, each axis step of the three points weighed by the run of the edge along
-    the other axis. Source: the float32 half widths along the altitude of the tip and of the coarser end.
-    """
-    a, b, tip = points[k - 2], points[k - 1], points[k]
-    if len(tip) == 2:
-        du, dv = b[0] - a[0], b[1] - a[1]
-        steps = [max(storage_step(p[i]) for p in points) for i in (0, 1)]
-        return (abs(dv) * steps[0] + abs(du) * steps[1]) / hypot(du, dv)
-    edge = subtract(b, a)
-    normal = cross(edge, cross(subtract(tip, a), edge))
-    radius = [dot(tuple(map(abs, normal)), float32_half_widths(p)) for p in (a, b, tip)]
-    return (radius[2] + max(radius[:2])) / length(normal)
-
-
 def closed(first, second):
     """Two banks of one edge that no float32 coordinate of the edge tells apart."""
     step = storage_step(max(abs(x) for p in (*first, *second) for x in p))
@@ -379,8 +362,7 @@ class IslandQuality:
     worst_face: _Id | None = field(repr=False, compare=False, default=None)
     stretch_report: StretchReport | None = field(repr=False, compare=False, default=None)
     cell_stretch: tuple[float, ...] = field(repr=False, compare=False, default=())
-    # Not collapsed: thinner than the float32 step and no taller in the source. Valid, without a stretch sample.
-    unresolved: int = 0
+    unresolved: int = 0  # of the collapsed: too thin for float32 to keep their height
 
     @property
     def exceeds_guide_budget(self) -> bool:
@@ -426,7 +408,7 @@ def measure_uv_quality(triangles: Iterable[_Triangle | _LoopTriangle], *, track_
 
 
 def _measure(rows, track_pairs) -> IslandQuality:
-    source_degenerate = flipped = collapsed = unresolved = 0
+    source_degenerate = flipped = collapsed = 0
     kept = source = 0.
     thin, invalid = [], set()
     stretches, boxes = [], []
@@ -444,19 +426,14 @@ def _measure(rows, track_pairs) -> IslandQuality:
             continue
         x, y = subtract(xyz[1], xyz[0]), subtract(xyz[2], xyz[0])
         u, v = zip(*uv)
-        box = (min(u), max(u)), (min(v), max(v)), face, uv
         a, b = u[1] - u[0], v[1] - v[0]
         c, d = u[2] - u[0], v[2] - v[0]
         signed = a * d - b * c
         edges = hypot(a, b), hypot(c, d), hypot(a - c, b - d)
-        # The tip opposite the longest UV edge: edges[0] lies opposite vertex 2, edges[2] opposite vertex 0.
-        run = max(edges)
-        k = 2 - edges.index(run)
-        # Three coincident UV points have no step across: any source height collapses.
-        step = storage_height(uv, k) if run else 0.
-        if abs(signed) <= step * run:
-            height = area / length(subtract(xyz[k - 1], xyz[k - 2]))
-            thin.append((box, min(edges), height, abs(signed) / run if run else 0., step, storage_height(xyz, k)))
+        if abs(signed) <= _RELATIVE_EPS * max(edges) ** 2:
+            collapsed += 1
+            thin.append((xyz, uv))
+            invalid.add(face)
             continue
         kept += abs(signed)
         source += area
@@ -477,23 +454,8 @@ def _measure(rows, track_pairs) -> IslandQuality:
             peak, worst = stretches[-1], face
             if readback:
                 location = index, loops, area, span2
-        boxes.append((*box, min(edges)))
+        boxes.append(((min(u), max(u)), (min(v), max(v)), face, uv, min(edges)))
 
-    # A UV height within its own float32 step is judged once the chart's density is known: COLLAPSED_UV when the
-    # stored height is below the source's request rounded to the nearest step, unresolved when it keeps that
-    # rounding or the source lies within its own float32 half widths.
-    density = sqrt(kept / source) if source else None
-    for box, shortest, height, stored, step, rounded in thin:
-        # Storage keeps a request as the nearest whole number of steps, a half step rounding up.
-        if height <= rounded or (density is not None and step
-                                 and (height * density + step / 2) // step * step <= stored):
-            unresolved += 1
-            # A valid thin triangle still covers its neighbours; one without an edge covers nothing.
-            if shortest:
-                boxes.append((*box, shortest))
-        else:
-            collapsed += 1
-            invalid.add(box[2])
     pairs = set()
     overlaps = 0
     for first, second in _overlapping_faces(boxes):
@@ -507,8 +469,30 @@ def _measure(rows, track_pairs) -> IslandQuality:
     return IslandQuality(
         len(rows), source_degenerate, flipped, collapsed, overlaps, frozenset(invalid),
         _p95(stretches), peak, tuple(stretches), frozenset(pairs), worst,
-        _stretch_report(samples, _p95(stretches), location) if samples else None, cells, unresolved,
+        _stretch_report(samples, _p95(stretches), location) if samples else None, cells,
+        sum(_below_storage(xyz, uv, sqrt(kept / source)) for xyz, uv in thin) if source else 0,
     )
+
+
+def _below_storage(xyz, uv, density):
+    """Could float32 alone have flattened this triangle of a chart of this density?
+
+    A chart without one sound triangle has no density to ask with. A triangle whose longest edge is gone too is
+    no thin triangle but a lost one.
+    """
+    k = max(range(3), key=lambda i: length(subtract(xyz[i - 2], xyz[i - 1])))
+    a, b, tip = xyz[k - 2], xyz[k - 1], xyz[k]
+    edge, area = subtract(b, a), source_area(xyz)
+    (u, v), (x, y) = uv[k - 2], uv[k - 1]
+    run = hypot(x - u, y - v)
+    if not run:
+        return False
+    steps = [max(storage_step(p[i]) for p in uv) for i in (0, 1)]
+    if area / length(edge) * density <= (abs(y - v) * steps[0] + abs(x - u) * steps[1]) / run:
+        return True
+    normal = cross(edge, cross(subtract(tip, a), edge))
+    radius = [dot(tuple(map(abs, normal)), float32_half_widths(p)) for p in (a, b, tip)]
+    return area * length(normal) <= (radius[2] + max(radius[:2])) * length(edge)
 
 
 def _overlapping_faces(boxes):
@@ -539,7 +523,8 @@ def _overlapping_faces(boxes):
                 return tuple(((u - x) / size, (v - y) / size) for u, v in points)
 
             p, q = local(first[3]), local(second[3])
-            # A long shared diagonal of thin triangles can project several rounding units of the
-            # local coordinates apart even though both endpoints match exactly.
-            if _triangles_overlap(p, q, 8 * ulp(max(abs(t) for point in p + q for t in point))):
+            # A long shared diagonal of thin triangles can project several
+            # rounding units apart even though both endpoints match exactly.
+            tolerance = max(_RELATIVE_EPS, 8 * ulp(max(abs(t) for point in p + q for t in point)))
+            if _triangles_overlap(p, q, tolerance):
                 yield first[2], second[2]

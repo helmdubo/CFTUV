@@ -171,10 +171,11 @@ def test_precision_uses_the_final_storage_grid_and_keeps_the_tip_height():
     def layout(data):
         return {"f0": tuple((-y, x + 8.) for x, y in data["f0"])}, {}
     out, _, report = fill.refine_quilts(result, faces, points, tri, seed, layout)
-    # The ear lies within its own source rounding: unresolved, valid, no stretch peak, nothing to restore.
-    assert out == layout(seed)[0] and report == {}
-    quality = fill._score(points, tri["f0"], out["f0"])
-    assert quality.valid and quality.unresolved == 1 and quality.worst_face != 0
+    expected = list(layout(seed)[0]["f0"])
+    expected[1] = (expected[1][0], 9.)
+    assert out["f0"] == tuple(expected)
+    assert report["i"].startswith("LOCAL_PRECISION")
+    assert fill._score(points, tri["f0"], out["f0"]).valid
 
 
 @pytest.mark.parametrize("stop", ["authored", "guide", "real_slope", "far_slope", "offset", "shared"])
@@ -195,11 +196,7 @@ def test_precision_preserves_independent_constraints_and_measured_slope(stop):
         if stop == "far_slope":
             points = tuple((x, y, 100000.) for x, y, z in points)
     out, _, report = fill.refine_quilts(result, faces, points, tri, seed, layout)
-    if stop.endswith("slope"):
-        # A measured slope flattened in UV is COLLAPSED_UV, no stretch peak: the fill releases the station.
-        assert report == {"i": "SLIDING_RELEASED 1"} and fill._score(points, tri["f0"], out["f0"]).valid
-    else:
-        assert out == seed and report == {}
+    assert out == seed and "LOCAL_PRECISION" not in report.get("i", "")
 
 
 def test_precision_only_does_not_authorize_moving_an_endpoint_on_a_coarser_grid():
@@ -209,9 +206,40 @@ def test_precision_only_does_not_authorize_moving_an_endpoint_on_a_coarser_grid(
         return {"f0": tuple(fill._stored((x, y+8.)) for x, y in data["f0"])}, {}
 
     out, _, report = fill.refine_quilts(*args, layout)
-    # An unresolved ear asks for no repair at all.
     assert out == layout(args[-1])[0]
-    assert report == {}
+    assert report == {"i": "STORED_QUALITY"}
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("guard", ["free", "guide", "oblique", "unresolved"])
+def test_independent_thin_ears_share_a_support_without_moving_the_guides(reverse, guard):
+    height = 2.**-24
+    xyz = ((0., 1., 0.), (1., 1.-height, 0.), (2., 1., 0.), (2., 2., 0.),
+           (3., 1.-height, 0.), (4., 1., 0.))
+    uv = [(x, y) for x, y, _ in xyz]
+    uv[1] = 1. + 2.**-10, 1. - height
+    uv[4] = 3. - 2.**-11, 1. - height
+    tris = [(0, 1, 2), (2, 4, 5), (0, 2, 3), (2, 5, 3)]
+    if reverse:
+        tris.reverse()
+    snapshot = Record(runs=(), rows_a=(), rows_b=())
+    sites = {("p", i): i for i in range(6)}
+    pins = [Record(patch_id="p", vertex_id=i) for i in (0, 2, 3, 5)]
+    before = fill._score(xyz, tris, uv)
+    if guard in ("oblique", "unresolved"):
+        snapshot.runs = (Record(kind="OBLIQUE", start=Record(patch_id="p", vertex_id=4),
+                                end=Record(patch_id="p", vertex_id=5),
+                                stations=(None,) if guard == "unresolved" else ()),)
+    target = fill._precision_target(xyz, tris, before, snapshot, sites, pins, [(4, 5)] if guard == "guide" else [])
+    if guard == "unresolved":
+        assert target is None
+        return
+    out, after = fill._restore_precision(xyz, tris, uv, target, before)
+    assert after.valid and after.stretch_max < before.stretch_max
+    assert {i for i in range(6) if out[i] != uv[i]} == ({1, 4} if guard == "free" else {1})
+    assert out[1][0] == 1.
+    if guard == "free":
+        assert out[4][0] == 3. and after.stretch_max <= 2.
 
 
 def test_precision_never_repositions_a_station_on_a_slit():
@@ -219,6 +247,31 @@ def test_precision_never_repositions_a_station_on_a_slit():
     result.self_seam_edges = (SelfSeamEdge("slit", "e", "p", ("v1", "v0"), ("f0", None), slit=True),)
     out, _, report = fill.refine_quilts(result, {"f0": (0, 1, 2, 3)}, points, tri, seed, None)
     assert out == seed and "LOCAL_PRECISION" not in report.get("i", "")
+
+
+def test_tied_precision_peaks_never_choose_a_rail_by_face_order():
+    h = 2.**-24
+    xyz = ((0., 1., 0.), (1., 1.-h, 0.), (2., 1., 0.), (2., 2., 0.),
+           (3., 1.-h, 0.), (4., 1., 0.))
+    uv = [(x + (2.**-10 if i in (1, 4) else 0.), y) for i, (x, y, _) in enumerate(xyz)]
+    tris = [(0, 1, 2), (2, 4, 5), (0, 2, 3), (2, 5, 3)]
+    pins = [Record(patch_id="p", vertex_id=i) for i in (0, 2, 3, 4)]
+    snapshot = Record(runs=(), rows_a=(), rows_b=())
+    for order in [tris, tris[::-1]]:
+        before = fill._score(xyz, order, uv)
+        target = fill._precision_target(xyz, order, before, snapshot, {("p", i): i for i in range(6)}, pins, [(3, 4)])
+        out, after = fill._restore_precision(xyz, order, uv, target, before)
+        assert after.stretch_max <= 2.
+        assert {i for i in range(6) if out[i] != uv[i]} == {1, 5}
+
+
+def test_unrepresentable_precision_candidate_cannot_poison_the_other_support():
+    xyz = ((0., 1., 0.), (1./256., 1.-2.**-24, 0.), (1., 1., 0.))
+    tris = [(0, 1, 2)]
+    uv = list(map(fill._stored, [(0., 0.), (1.e37, 0.), (1.e37, 1.e36)]))
+    baseline = fill._score(xyz, tris, uv)
+    out, after = fill._restore_precision(xyz, tris, uv, ((), {0}), baseline)
+    assert after.valid and after.stretch_max < baseline.stretch_max and out[2] == uv[2]
 
 
 def test_precision_keeps_a_station_touching_a_degenerate_source_triangle():
@@ -229,6 +282,23 @@ def test_precision_keeps_a_station_touching_a_degenerate_source_triangle():
     triangles = {"f0": ((0, 1, 2), (1, 0, 3))}
     out, _, _ = fill.refine_quilts(result, faces, xyz, triangles, uv, None)
     assert out == uv
+
+
+def test_precision_checks_each_free_site_at_most_once(monkeypatch):
+    n = 16
+    xyz = [(0., 1., 0.)] + [(1., 1.+k*2.**-23, 0.) for k in range(n+1)]
+    uv = [(0., 1.)] + [(1., 1.+3*k*2.**-23) for k in range(n+1)]
+    tris = [(0, k, k+1) for k in range(1, n+1)]
+    visited = []
+    develop = fill._develop_tip
+
+    def counted(*args, **kwargs):
+        visited.append(kwargs["movable"])
+        develop(*args, **kwargs)
+
+    monkeypatch.setattr(fill, "_develop_tip", counted)
+    fill._precision_fans(xyz, tris, uv, {n+1}, fill._score(xyz, tris, uv))
+    assert len(visited) == len(set(visited)) == n+1
 
 
 def _slit(height=.4):
@@ -688,11 +758,7 @@ def test_a_repair_may_not_touch_a_neighbour_beyond_the_budget(width, scale):
     """On a face of a millimetre, or on a chart laid a thousand times smaller, one stored step is too much."""
     result, faces, xyz, tri, seed = _touching_slivers(width, scale)
     after, _, reasons = fill.refine_quilts(result, faces, xyz, tri, seed, None)
-    if scale < 1.:
-        # The smaller chart asks the ear for less than one stored step: unresolved, valid, nothing to repair.
-        assert after == seed and "i" not in reasons and _chart(faces, xyz, tri, seed).unresolved == 1
-    else:
-        assert after == seed and reasons["i"] == "STORED_QUALITY"
+    assert after == seed and reasons["i"] == "STORED_QUALITY"
 
 
 def test_the_budget_of_a_long_strip_is_taken_across_it():
