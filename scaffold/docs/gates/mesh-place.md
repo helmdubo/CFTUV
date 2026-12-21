@@ -45,22 +45,21 @@
 сшивки; Rust и `kernel/`.
 Обязательные DD: нет (качество UV Layer 5); правило — строкой `DECISIONS.md`.
 Удаляет: чтения `_RELATIVE_EPS` в `uv_quality.py:433` и `:528` (он остаётся
-только в `_source_metric`, нулевая площадь источника); `_SLIVER_HEIGHT_RATIO`;
-копии `1.e-12 · ребро²` в `conformal.py` и `relief_fill.py`; копию полуширин в
-`quilt_fill.py:286–299`. Поле `worst_source_sliver` остаётся, его правило —
-функция S2. `unresolved` остаётся счётом (его читает REJECTED в
-`cftuv/scaffold_uv_operator.py`), меняется его правило. Флаг sliver читают `scaffold_uv_operator.py:125`,
-`tools/blender_scaffold_variants.py:377`, `tests/test_scaffold_belt_cut.py:214`.
-Вывод спайка: сдвиг к местному началу на входе не лечит — квантование уже в
-Blender, его развёртка читает сам меш. Проба: `E:/CFTUV-builds/2026-12-21/MESH-PLACE/`.
+только в `_source_metric`, нулевая площадь источника); копии `1.e-12 · ребро²`
+в `conformal.py` и `relief_fill.py`; LOCAL_PRECISION в `quilt_fill.py`
+(`_precision_target`, `_precision_fans`, `_restore_precision`) — пик больше не
+бывает на неразрешённом источнике. `_SLIVER_HEIGHT_RATIO` и флаг sliver не
+меняются (форма, не хранение). `unresolved` — отдельный счёт, не часть
+`collapsed`; оператор (`cftuv/scaffold_uv_operator.py`) читает `collapsed`.
+Вывод спайка: сдвиг к местному началу не лечит (квантование уже в Blender). Проба: `E:/CFTUV-builds/2026-12-21/MESH-PLACE/`.
 Новые сущности: одна функция «тоньше шага хранения» рядом с `storage_step`
 (UV) и `float32_half_widths` (3D, `layer_2_geometry/measures.py`, только
 чтение); новых порогов нет — мера есть шаг float32 самих координат. Исход
 каждого решения назван (COLLAPSED_UV, DEGENERATE_SOURCE), тихого пропуска нет.
+Новых полей нет; бюджеты `lattice_budget.json` не растут.
 Объём: ≤ 4 файла и ≤ 200 строк нетто на срез; удаление без потолка.
-Проверочная пара: building_walls и построенный пятиугольник с узлом на почти
-прямой стороне: высота уха от 0 до 2000 шагов float32, на местах 0 и
-(100, 100, 0), в копиях ×0,01 и ×100.
+Проверочная пара: building_walls и пятиугольник с узлом на почти прямой стороне
+(ухо 0–2000 шагов float32) на местах 0 и (100, 100, 0), в копиях ×0,01 и ×100.
 
 ## Срезы
 
@@ -72,20 +71,20 @@ Blender, его развёртка читает сам меш. Проба: `E:/C
       масштабах. `xfail(strict=True)` с причиной на main.
       Приёмка: на main падают ровно по заявленной причине.
       Итог: `test_uv_quality_place.py`, 13 зелёных, 24 xfail; `--runxfail` на main — 24 падения по месту.
-- [ ] **S2 Одно правило в uv_quality.** Файлы: `layer_5_runtime/uv_quality.py`.
-      Сделать: ухо UV сплющено, если его высота на сырых UV укладывается в шаг
-      float32 его UV; треугольник источника в пределах полуширин float32
-      вершин не даёт только отсчёта растяжения и идёт в именованный счёт;
-      `_source_metric` и `source_degenerate` не меняются, flipped и наложения
-      считаются как раньше. `_RELATIVE_EPS` остаётся только в `_source_metric`;
-      удаляются чтения в 433 и 528 и `_SLIVER_HEIGHT_RATIO`.
-      Приёмка: xfail S1 сняты; полный набор зелёный.
+- [ ] **S2 Одно правило и ремонты.** Файлы: `layer_5_runtime/uv_quality.py`,
+      `layer_5_runtime/quilt_fill.py`, `cftuv/scaffold_uv_operator.py` (мера и
+      ремонты, которые ею себя проверяют, — один срез). Сделать: UV-высота ≤
+      шага: запрос источника (высота 3D × плотность) > шага — COLLAPSED_UV;
+      иначе, или источник в полуширинах, — `unresolved`, без отсчёта, не
+      invalid. `_source_metric`, `source_degenerate`, flipped и наложения — как
+      раньше. `_uncertain_tip` читает функцию S2; LOCAL_PRECISION удалён; ремонт
+      ориентации видит перенесённое схлопывание как `collapsed`. Тесты про
+      `unresolved` и LOCAL_PRECISION переворачиваются по строкам стража.
+      Приёмка: xfail S1 сняты; полный набор зелёный; бюджеты не растут.
       Итог:
 - [ ] **S3 Те же правила в развёртке.** Файлы: `layer_5_runtime/conformal.py`,
-      `layer_5_runtime/relief_fill.py`, `layer_5_runtime/quilt_fill.py`.
-      Сделать: `conformal.py:100` читает `_source_metric`, не правило
-      полуширин; `_source_domain` не меняется; копия полуширин
-      `quilt_fill.py:286–299` читает функцию S2; `conformal.py:237` и
+      `layer_5_runtime/relief_fill.py`. Сделать: `conformal.py:100` читает
+      `_source_metric`, не правило полуширин; `conformal.py:237` и
       `relief_fill.py:97,114` читают правило UV. Приёмка: полный набор
       зелёный; тонкий по полуширинам треугольник на (100, 100, 0) не даёт
       DEGENERATE_SOURCE; пара на COLLAPSED_UV — у тонкого и годного.
@@ -117,4 +116,5 @@ Blender, его развёртка читает сам меш. Проба: `E:/C
 Круг 2:
 
 ## Стоп
-S2 откатан (`E:/CFTUV-builds/2026-12-21/mesh-place/stop-S2/`): флаг сливера всегда False; ремонт заливок в один шаг — COLLAPSED_UV (18 падений).
+S2 попытка 1 откатан (`E:/CFTUV-builds/2026-12-21/mesh-place/stop-S2/`).
+Решение по Advisor: sliver — форма, не трогать; одношаговый ремонт — `unresolved`.
