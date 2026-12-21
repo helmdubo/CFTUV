@@ -65,10 +65,10 @@ UNREAD = {
         "LatticeRelation": "angle dihedral_kind node_id",
         "LatticeRing": "line_ids relations",
         "LatticeSupport": "line_ids odd_cycle",
-        "MeshLattice": "defects group_by_line rings",
+        "MeshLattice": "defects group_by_line regions rings",
         "NodeDefect": "defect error node_id source_vertex_id",
         "PatchLattice": "relations",
-        "SkeletonRegion": "odd_cycle seed_line_id",
+        "SkeletonRegion": "odd_cycle seed_line_id supports",
     },
     # Features. The height rules of user_filters read the neighbours of a bevel strip by mark, the manual unwrap;
     # the button reads no mark. The rest is for the overlay, the inspection and the UV graph.
@@ -111,7 +111,7 @@ UNREAD = {
         "VertexGeometryFacts": "vertex_id",
     },
 }
-UNREAD_COUNT = 98  # 146 of CUT-5; CUT-F removed the ladder layout and the feature constraint, CUT-6 the dump with their fields; CUT-8h: Shell.id
+UNREAD_COUNT = 100  # 146 of CUT-5; button-s (v6 end rule): MeshLattice.regions, SkeletonRegion.supports; CUT-F removed the ladder layout and the feature constraint, CUT-6 the dump with their fields; CUT-8h: Shell.id
 
 
 def _records():

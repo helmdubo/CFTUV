@@ -224,21 +224,20 @@ def test_a_sharp_corner_of_a_rail_never_turns_the_rail_back(inner):
     corner = [(i, 0., 0.), (0., i, 0.)] if inner else [(1e-6, 0., 0.), (0., 1e-6, 0.)]
     ctx, result = _solve(_strip([outer, [*((x, 0., 0.) for x in at), *corner, *((0., y, 0.) for y in at[::-1])]]))
     form, = _assert_laid(ctx, result)
-    assert not result.uv_cut_chain_ids  # a run of a rail lies in the region of the neighbour in pass 1: it holds both ends
+    assert len(result.uv_cut_chain_ids) == 2  # neither end is square: the rails are parallel, so both are left alike
     steps, _ = _steps(ctx, result, form)
     short = min((sorted(map(abs, side))[0] / abs(sum(side)) for side in steps))
     assert short == pytest.approx(sqrt(2) * corner[0][0] / (4. + sqrt(2) * corner[0][0]), rel=.01) or inner >= .04
 
 
-@pytest.mark.parametrize("skew, cuts", ((-12., 1), (-6., 1), (-4., 1), (0., 0), (2., 0), (4., 0), (6., 0), (12., 0)))
-def test_a_slightly_skewed_end_does_not_refuse_the_form(skew, cuts):
-    """The end is square to the rails within the corner tolerance. Its neighbour is not a rectangle: where it lies in
-    no region of pass 1 it holds no end, and that end is left."""
+@pytest.mark.parametrize("skew", (-12., -6., -4., 0., 2., 4., 6., 12.))
+def test_a_slightly_skewed_end_does_not_refuse_the_form(skew):
+    """The end is square to the rails within the corner tolerance, its neighbour is not a rectangle."""
     rows = [[(r * cos(pi / 24 * i), r * sin(pi / 24 * i), 0.) for i in range(13)] for r in (3., 3.45)]
     rows[1][0] = (3.45, .45 * tan(skew * pi / 180), 0.)
     ctx, result = _solve(_strip(rows))
     _assert_laid(ctx, result)
-    assert list(result.uv_cut_chain_ids) == (['chain:e_p0_0_p1_0'] if cuts else [])
+    assert not result.uv_cut_chain_ids
 
 
 @pytest.mark.parametrize("taper, cuts", ((0., 0), (.004, 0), (.006, 2), (.4, 2)))

@@ -4,7 +4,7 @@ Layer: tests
 Rules:
 - Gate button-s: inside a patch with a declared form the solver reads records that the declaration alone gives (both
   rails one parallel class, the runs of a rail one after another, an end run in group 1 where its corner with the
-  rail is RIGHT and in no group otherwise); the neighbour behind an end is tied by the lattice of pass 1; no lattice
+  rail is RIGHT and in no group otherwise); the neighbour behind an end is tied where a relation of DD-56 carries a direction across the end Chain; no lattice
   is built after pass 1.
 - The tests on the answer that changes with the gate are xfail(strict) until the gate lands.
 - No production logic.
@@ -23,7 +23,10 @@ from scaffold_core.layer_5_runtime import islands
 from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.tests.fixtures.strip_patches import _mesh
-from scaffold_core.tests.test_declared_form import CASES, _features, _solve
+from scaffold_core.tests.fixtures.strip_patches import (
+    make_ring_sector_between_quads_source, make_ring_sector_between_quads_with_band_source,
+)
+from scaffold_core.tests.test_declared_form import CASES, _features, _solve, _strip
 from scaffold_core.user_filters.model import FilterOptions
 
 CAPTURES = sorted((Path(__file__).parents[2] / "dev/tools/cftuv_parity/reference").glob("*.capture.json")) + sorted(CASES.glob("*.capture.json"))
@@ -76,7 +79,8 @@ def test_the_records_inside_a_formed_patch_are_the_declaration():
 
 
 @pytest.mark.parametrize("skew, answer", (
-    pytest.param((0, 0, 30, 30), ["APPLIED", "APPLIED"], id="tied through the end alone"),
+    pytest.param((0, 0, 30, 30), ["APPLIED", "APPLIED"], id="tied through the end alone", marks=pytest.mark.xfail(
+        strict=True, reason="open goal: the hinge of two forms, gate button-s, coordinator's decision")),
     pytest.param((30, 30, 0, 0), ["APPLIED", "APPLIED"], id="the mirrored column, answered alike before and after"),
     pytest.param((0, 0, 0, 0), ["CONTRADICTS_MEASURED_LENGTHS"] * 2, id="a refusal of lengths stays"),
 ))
@@ -87,45 +91,36 @@ def test_a_neighbour_tied_to_a_strip_only_through_its_end(skew, answer):
     assert [o.reason or o.status for o in result.form_outcomes] == answer
 
 
-def test_an_end_is_held_by_a_run_other_than_the_first_of_its_rails():
-    """The column behind an end of a strip lies in no region with the first run of its first rail, but in one with
-    other runs of its rails: the end is held (a rule on that first run alone leaves it)."""
-    ctx, result = _solve(_stack((30, 0, 0, -30)))
-    assert [o.status for o in result.form_outcomes] == ["APPLIED", "APPLIED"]
-    lattice, topology = ctx.relation_snapshot.line_lattice, ctx.topology_snapshot
-    region_of = {s: i for i, region in enumerate(lattice.regions) for s in region.supports}
-    region = {run: region_of.get((p.patch_id, line.support)) for p in lattice.patches for line in p.lines
-              for run in line.run_ids}
-    runs = ctx.relation_snapshot.patch_chain_directional_evidence
-    behind = {}
-    for seam in ctx.relation_snapshot.patch_adjacencies.values():
-        behind[seam.first_patch_chain_id], behind[seam.second_patch_chain_id] = seam.second_patch_id, seam.first_patch_id
-    other_runs = 0
-    for form in ctx.feature_snapshot.forms:
-        first = next(e.id for e in runs if e.patch_chain_id == form.rails[0][0])
-        held = {region[e.id] for rail in form.rails for use in rail for e in runs if e.patch_chain_id == use} - {None}
-        loop = topology.loops[topology.patch_chains[form.rails[0][0]].loop_id].patch_chain_ids
-        for use in loop:
-            if use not in form.rails[0] + form.rails[1] and behind.get(use, form.patch_id) != form.patch_id:
-                neighbour = {region[e.id] for e in runs if e.patch_id == behind[use]} - {None}
-                other_runs += region[first] not in neighbour and bool(held & neighbour)
-    assert other_runs == 1  # the premise: one end that the first run of the first rail does not tie
-    assert islands._leaving_ends(ctx) == set()
-
-
 def _d_cyl():
     path = CASES / "d_cyl_s2.capture.json"
     return run_pass_3_filters(_features(load_source_snapshot(path)), FilterOptions())
 
 
-def test_a_cylinder_leaves_the_ends_its_main_lattice_does_not_tie():
+def test_a_cylinder_is_laid_as_on_main_and_leaves_four_ends_by_name():
+    """Main leaves no end here and cuts 19 seams; no relation carries a direction across these four ends, so they are
+    left by name, and the seams they stand on were cut already: the layout is main's."""
     ctx = _d_cyl()
     result = run_skeleton_solve(ctx)
     assert [o.status for o in result.form_outcomes] == ["APPLIED"] * 4
-    assert sorted(islands._leaving_ends(ctx)) == [
-        "chain:e249:e252", "chain:e258:e254", "chain:e271:e268", "chain:e274:e276",
-        "chain:e371", "chain:e372", "chain:e380", "chain:e383"]
-    assert (len(result.assembly.islands), len(result.uv_cut_chain_ids)) == (10, 22)
+    assert sorted(islands._leaving_ends(ctx)) == ["chain:e249:e252", "chain:e258:e254", "chain:e271:e268", "chain:e274:e276"]
+    assert (len(result.assembly.islands), len(result.uv_cut_chain_ids)) == (7, 19)
+
+
+def _ring(n):
+    """A strip of two arcs of n segments, a quarter turn, the ends squared to the rails."""
+    return _strip([[(r * cos(pi / 2 * i / n), r * sin(pi / 2 * i / n), 0.) for i in range(n + 1)] for r in (3., 3.45)])
+
+
+@pytest.mark.parametrize("make", (
+    *(lambda n=n: _ring(n) for n in (2, 3, 4, 5, 6, 7, 8, 12, 24, 48)),
+    make_ring_sector_between_quads_source, make_ring_sector_between_quads_with_band_source,
+), ids=[f"strip_{n}" for n in (2, 3, 4, 5, 6, 7, 8, 12, 24, 48)] + ["between_quads", "between_quads_with_band"])
+def test_a_strip_between_two_quads_is_one_island_whatever_its_arc(make):
+    """The arc is coarse or fine, the rails bent or not: a run of a rail ties the end through the Chain itself."""
+    ctx, result = _solve(make())
+    assert len(ctx.feature_snapshot.forms) == 1
+    assert [o.status for o in result.form_outcomes] == ["APPLIED"]
+    assert (len(result.assembly.islands), len(result.uv_cut_chain_ids)) == (1, 0)
 
 
 def test_no_lattice_is_built_after_pass_1(monkeypatch):

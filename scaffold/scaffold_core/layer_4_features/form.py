@@ -2,12 +2,12 @@
 Layer: 4 - Features
 
 Rules:
-- A declared form says one thing of a patch: its two rails are straight and parallel on the sheet. It comes
+- A declared form says one thing of a patch: its two rails are straight and parallel in the layout. It comes
   from a recognised feature (a bevel strip by its role or mark, a strip), only under the straighten option.
 - The measured relations of Layer 3 never change: the plan reads them. form_relations reads the forms as a view of
   the same records: inside a patch with a form the lattice says what the declaration says, built from nothing but
   the declaration and the measured corners, no lattice is built; everywhere else it is that of pass 1. Following
-  at a hinge between two forms is stepped by the rule of DD-56 over the declared corners (node_steps). Only the
+  from or into a formed patch is stepped by the rule of DD-56 over the declared corners (node_steps). Only the
   solver reads it.
 - No length, position, axis, sign or coordinate: the solver shares what the rails measure (skeleton.py).
 """
@@ -103,9 +103,8 @@ def _formed_lattice(view, lattice, forms, steps):
     Nothing is measured and no lattice is built. The one rule of a formed patch: the runs of a rail follow one
     another and are one line, the two rails one parallel class (group 0); a run off the rails is in group 1 where
     a RIGHT corner of the form or a bridged corner joins it to a rail run, and in no group otherwise. Following
-    inside a formed patch, and at a hinge between two formed patches, is stepped by the rule of DD-56 over the
-    corners of the declaration (steps); across the border of a formed patch and everywhere else it is that of
-    pass 1, and so are the regions.
+    from a formed patch or into one is stepped by the rule of DD-56 over the corners of the declaration (steps);
+    following between two patches without a form is that of pass 1, and so are the regions.
     """
     uses, by_patch, patch_of = defaultdict(list), defaultdict(list), {}
     for e in view.patch_chain_directional_evidence:
@@ -114,12 +113,12 @@ def _formed_lattice(view, lattice, forms, steps):
         patch_of[e.id] = e.patch_id
     rails = {form.patch_id: [[run for use in rail for run in uses[use]] for rail in form.rails] for form in forms}
 
-    def declared(a, b, hinge):
-        """Whether the declaration steps it: inside a formed patch, or at a hinge between two formed patches."""
-        return patch_of[a] in rails and (hinge is None or patch_of[b] in rails)
+    def declared(a, b):
+        """Whether the declaration steps it: from a formed patch or into one."""
+        return patch_of[a] in rails or patch_of[b] in rails
 
-    following = {a: v for a, v in lattice.following.items() if not declared(a, *v)}
-    following.update((a, v) for a, v in steps.items() if declared(a, *v))
+    following = {a: v for a, v in lattice.following.items() if not declared(a, v[0])}
+    following.update((a, v) for a, v in steps.items() if declared(a, v[0]))
     old = {p.patch_id: p for p in lattice.patches}
     formed = {patch: _formed_patch(view, old[patch], sides, by_patch[patch], following, patch_of)
               for patch, sides in rails.items() if patch in old}

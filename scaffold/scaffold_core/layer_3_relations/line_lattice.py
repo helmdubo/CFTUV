@@ -422,7 +422,7 @@ def _root(parent, item):
 def _steps(relations: RelationSnapshot, topology: SurfaceModel) -> dict[str, tuple[str, ChainId | None]]:
     """The one run each run may go on into at its END, and the hinge Chain it would cross (None inside a patch).
 
-    The one rule of how a line goes on (G0 DD-56); node_steps keeps the steps whose pair is STRAIGHT
+    The one rule of how a line goes on (G0 DD-56); _node_relations keeps the steps whose pair is STRAIGHT
     (MeshLattice.following), so a run has one next run and one before it at most. Inside a patch a line goes on into
     the next run of its loop over a STRAIGHT corner, but not from a tangent into the bend of its own use: the two
     ends of a sampled bend are not one line. Where it does not, the next run of the loop may be a hinge run between
@@ -812,7 +812,7 @@ def mesh_lattice(
         patches.append(_patch_record(patch_id, view, classes, index, parallel_uncertain))
     patches = tuple(patches)
     line_of = {run: line.id for p in patches for line in p.lines for run in line.run_ids}
-    node_relations, following = node_steps(relations, geometry, topology, source, index)
+    node_relations, following = _node_relations(index)
     unmeasured = sorted(f"{node}:{r.first_run_id}:{r.second_run_id}" for node, found in node_relations.items()
                         for r in found if r.carries and r.closure is None
                         and r.kind in (LatticeRelationKind.CORNER, LatticeRelationKind.ACROSS_HINGE))
@@ -870,8 +870,15 @@ def _dihedral(index, first, second, edge):
     return signed_dihedral(*normals, scale(segment.direction, first.orientation_sign)), deviation
 
 
-def node_steps(relations: RelationSnapshot, geometry: GeometryFactSnapshot, topology: SurfaceModel, source,
-               index: _Index | None = None):
+def node_steps(relations: RelationSnapshot, geometry: GeometryFactSnapshot, topology: SurfaceModel,
+               source: SourceMeshSnapshot):
+    """The relations by node and the following of these relations (_node_relations): the one rule of DD-56, which
+    mesh_lattice applies to its own index and Layer 4 to the corners of a declared form (DD-26). Pure: it builds no
+    lattice and changes no record."""
+    return _node_relations(_Index(relations, geometry, topology, source))
+
+
+def _node_relations(index: _Index):
     """The relation of every pair of run ends at each node (G0 DD-56), developed about the hinges.
 
     A node is a source vertex where runs end (RunEndpointJunction): a corner of a loop or a bend inside a Chain.
@@ -882,10 +889,9 @@ def node_steps(relations: RelationSnapshot, geometry: GeometryFactSnapshot, topo
     Two ends whose corners hold partners are read across that hinge: each
     development is the sum of their corner angles to the hinge sides, zero
     where an end is the side itself. Returns the relations by node and the steps of a line (_steps) whose pair is
-    STRAIGHT. The one place that rule is written: mesh_lattice calls it (index: the one it built) and so does
-    Layer 4 over the corners of a declared form (DD-26); pure, it changes no record.
+    STRAIGHT. The one place that rule is written: mesh_lattice calls it, and node_steps for Layer 4.
     """
-    index = index or _Index(relations, geometry, topology, source)
+    relations = index.relations
     ends_by_node = defaultdict(list)
     for junction in relations.run_endpoint_junctions:
         ends_by_node[junction.id].extend(
@@ -1054,6 +1060,11 @@ def _closures(index: _Index):
     return closure
 
 
+def carries_a_direction(relation: LatticeRelation) -> bool:
+    """Whether a relation of DD-56 ties the direction of two lines: it carries a parity and is not a corner."""
+    return relation.kind is not LatticeRelationKind.CORNER and relation.parity is not None
+
+
 def _skeleton(patches, node_relations, line_of, order, run_order, errors=None):
     """Supports joined across straight hinge runs; one colouring per region without an odd cycle.
 
@@ -1077,8 +1088,7 @@ def _skeleton(patches, node_relations, line_of, order, run_order, errors=None):
     edges = defaultdict(list)
     for relation in _in_source_order((r for found in node_relations.values() for r in found), run_order):
         first, second = line_of.get(relation.first_run_id), line_of.get(relation.second_run_id)
-        if (relation.kind is LatticeRelationKind.CORNER or relation.parity is None
-                or first not in support_of or second not in support_of):
+        if not carries_a_direction(relation) or first not in support_of or second not in support_of:
             continue
         flip = group_of[first] ^ group_of[second] ^ relation.parity
         a, b = support_of[first], support_of[second]
