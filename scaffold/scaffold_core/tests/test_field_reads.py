@@ -51,6 +51,7 @@ UNREAD = {
         "ChainPlane": "deviation extent normal reason",
         "LoopSides": "angle_errors angles length_errors lengths loop opposites reason rectangular",
         "PatchChainDirectionalEvidence": "directional_run_id",
+        # The three tilt fields: read by dev/tools/scaffold_graph_debug/overlay_v2.py.
         "PatchChainShapeRelation": "end_source_vertex_id start_source_vertex_id surface_turn_max tilt_max "
                                    "tilt_min",
         "PatchChainSpan": "endpoints terminal_edges",
@@ -78,15 +79,14 @@ UNREAD = {
     # Features. The height rules of user_filters read the neighbours of a bevel strip by mark, the manual unwrap;
     # the button reads no mark. The rest is for the overlay, the inspection and the UV graph.
     "FEATURES": {
-        "BevelInstance": "column_count corner_kind end_a_patch_chain_ids end_b_patch_chain_ids faces_per_column "
-                         "joined_strips other_neighbour_patch_ids rail_a_neighbour_patch_ids "
-                         "rail_b_neighbour_patch_ids suppression_reason touches_mesh_border",
+        "BevelInstance": "corner_kind end_a_patch_chain_ids end_b_patch_chain_ids faces_per_column joined_strips "
+                         "rail_a_neighbour_patch_ids rail_b_neighbour_patch_ids suppression_reason",
         "BevelBoundary": "profile_vertex_ids",
         "BevelJunctionContact": "strip_patch_id",
-        "FeatureCandidate": "kind loop_id",
-        "FeatureInstance": "candidate_id id kind patch_id suppression_reason",
+        "FeatureCandidate": "id kind loop_id",
+        "FeatureInstance": "id kind patch_id suppression_reason",
+        # DD-20: the suppressed candidates are kept; the debug add-on reads them (overlay_v2.py:970, getattr).
         "FeatureSnapshot": "instances",
-        "PatchQuadLadderReading": "profile_edge_ids",
         "PatchQuadLadderRelation": "face_count",
         "StripSection": "chain_id end source_edge_ids start",
         "StripSide": "chain_id patch_chain_id position_in_loop",
@@ -116,7 +116,7 @@ UNREAD = {
         "VertexGeometryFacts": "vertex_id",
     },
 }
-UNREAD_COUNT = 100  # 146 of CUT-5; button-s (v6 end rule): MeshLattice.regions, SkeletonRegion.supports; CUT-F removed the ladder layout and the feature constraint, CUT-6 the dump with their fields; CUT-8h: Shell.id
+UNREAD_COUNT = 96  # dead-unread S2: five fields of layers 3-4 gone, FeatureCandidate.id left to the display; 146 of CUT-5; button-s (v6 end rule): MeshLattice.regions, SkeletonRegion.supports; CUT-F removed the ladder layout and the feature constraint, CUT-6 the dump with their fields; CUT-8h: Shell.id
 
 TOP = ("pipeline", "layer_5_runtime", "user_filters")
 

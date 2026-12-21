@@ -320,7 +320,6 @@ def _strip_record(mesh, patch_id: PatchId, source: BevelEvidenceSource, reading_
         source=source,
         reading_index=reading_index,
         faces_per_column=reading.faces_per_column if boundary is None else None,
-        column_count=len(reading.columns) if boundary is None else None,
         is_closed=reading.is_closed,
         rail_a_patch_chain_ids=reading.rail_a_patch_chain_ids,
         rail_b_patch_chain_ids=reading.rail_b_patch_chain_ids,
@@ -336,7 +335,7 @@ def _strip_record(mesh, patch_id: PatchId, source: BevelEvidenceSource, reading_
 
 
 def _with_junction_contacts(mesh, record: BevelInstance, accepted_strips: dict) -> BevelInstance:
-    """The accepted bevel strips met along each boundary loop in loop order, other neighbours, border.
+    """The accepted bevel strips met along each boundary loop in loop order.
 
     A junction never lies across a rail edge of a strip's chosen reading: by
     mark a rail has no bevel-marked face across, by structure a rail edge
@@ -344,20 +343,14 @@ def _with_junction_contacts(mesh, record: BevelInstance, accepted_strips: dict) 
     """
 
     contacts: list[BevelJunctionContact] = []
-    others: list[PatchId] = []
-    border = False
     for loop_edges in mesh.loop_edges(record.patch_id):
         loop_contacts: list[BevelJunctionContact] = []
         for edge_id in loop_edges:
             kind, other = mesh.across(record.patch_id, edge_id)
-            if kind == ACROSS_BORDER:
-                border = True
-            elif kind == ACROSS_PATCH and other in accepted_strips:
+            if kind == ACROSS_PATCH and other in accepted_strips:
                 contact = BevelJunctionContact(other)
                 if not loop_contacts or loop_contacts[-1] != contact:
                     loop_contacts.append(contact)
-            elif kind == ACROSS_PATCH and other not in others:
-                others.append(other)
         if len(loop_contacts) > 1 and loop_contacts[0] == loop_contacts[-1]:
             loop_contacts.pop()
         contacts.extend(loop_contacts)
@@ -368,8 +361,6 @@ def _with_junction_contacts(mesh, record: BevelInstance, accepted_strips: dict) 
         status=record.status,
         source=record.source,
         joined_strips=tuple(contacts),
-        other_neighbour_patch_ids=tuple(others),
-        touches_mesh_border=border,
     )
 
 

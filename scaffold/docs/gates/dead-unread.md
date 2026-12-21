@@ -54,6 +54,10 @@
       Приёмка: тест зелёный на main; поломка (новое поле без читателя в слое 5)
       краснеет. Итог: второй тест следит за 60 записями (269 чтений); KEPT 119 полей с читателем вне прогона,
       S3 19 полей, OPEN-5 11 (спека не называет, вопрос координатору); обе поломки красные; набор 2947 passed.
+      Расширено координатором: A (`BeltCut.plan`, `ConformalResult.steps`, `PanelRing.key / notes`,
+      `StitchDecision.shared_length / signed_angle_radians`, `StructuralIdentity.edges`) и C (`PassTiming`,
+      `pass_timings`) удаляются в S3; B (`PinChange.reason`, `SeamDirectiveChange.stage`) и D
+      (`StretchReport.stretch_area_over_2 / worst_source_area`) остаются (читатели вне ядра).
 - [ ] **S2 Слои 0–4.** Удалить перечисленные поля слоёв 0–4 с их расчётом; снять их
       с `UNREAD`, `UNREAD_COUNT` вниз. Приёмка: полный набор зелёный; снимки
       34 прогонов байт в байт. Итог:

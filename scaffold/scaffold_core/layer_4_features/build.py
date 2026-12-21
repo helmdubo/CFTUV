@@ -382,7 +382,6 @@ def resolve_strip(candidate: FeatureCandidate, options: FeatureOptions) -> Featu
         reason = None
     return FeatureInstance(
         id=f"feature_instance:strip:{candidate.patch_id}",
-        candidate_id=candidate.id,
         kind=FeatureKind.STRIP,
         patch_id=candidate.patch_id,
         status=FeatureInstanceStatus.ACCEPTED if reason is None else FeatureInstanceStatus.SUPPRESSED,
