@@ -493,7 +493,7 @@ def _run():
     from cftuv.scaffold_uv_marks import HOTSPOTUV_PT_ScaffoldRefine as refine
 
     uv = bpy.context.scene.hotspotuv_decal_mesh
-    assert uv.uv_mapping_mode == "LEGACY" and uv.uv_structural_rows and uv.uv_constrained_fill
+    assert uv.uv_mapping_mode == "LEGACY"
     _controls()
     prop = bpy.ops.hotspotuv.unwrap_scaffold.get_rna_type().properties["straighten_strips"]
     assert prop.is_hidden and prop.is_skip_save
@@ -510,19 +510,16 @@ def _run():
     seams = [e.use_seam for e in mesh.edges]
     before_redraw = _maps(mesh)
     attributes = list(mesh.attributes.keys())
-    uv.uv_respect_bevels = True
-    uv.uv_join_bevels = True
     _controls()
     assert [e.use_seam for e in mesh.edges] == seams and list(mesh.attributes.keys()) == attributes
     assert _maps(mesh) == before_redraw and mesh.uv_layers.active_index == 1
-    uv.uv_respect_bevels = False
     before = _maps(mesh)
     uv.uv_mapping_mode = "LEGACY"
     assert bpy.ops.hotspotuv.solve_phase1_preview.poll()
     uv.uv_mapping_mode = "SCAFFOLD"
     assert _maps(mesh) == before and mesh.uv_layers.active_index == 1
     try:
-        bpy.ops.hotspotuv.unwrap_scaffold()
+        bpy.ops.hotspotuv.unwrap_scaffold(straighten_strips=False)
     except RuntimeError as exc:
         assert "SCAFFOLD_UV_INVALID_STRUCTURE TOPOLOGY_PATCH_OUTER_LOOP_COUNT" in str(exc), exc
     else:
@@ -562,7 +559,7 @@ def _run():
     selection = [(edge.use_seam, edge.select) for edge in mesh.edges]
     with patch.object(bridge, "rows_status", side_effect=ValueError("TEST_LAYOUT_FAILED")):
         try:
-            bpy.ops.hotspotuv.unwrap_scaffold()
+            bpy.ops.hotspotuv.unwrap_scaffold(straighten_strips=False)
         except RuntimeError as exc:
             assert "TEST_LAYOUT_FAILED" in str(exc), exc
         else:
@@ -572,12 +569,11 @@ def _run():
     assert [(edge.use_seam, edge.select) for edge in mesh.edges] == selection
 
     with patch.object(bridge, "solve_rows", wraps=bridge.solve_rows) as solve:
-        for enabled in (False, True):
-            uv.uv_structural_rows = enabled
+        for straighten in (False, True):
             before = _maps(mesh)
-            assert bpy.ops.hotspotuv.unwrap_scaffold() == {"FINISHED"}
+            assert bpy.ops.hotspotuv.unwrap_scaffold(straighten_strips=straighten) == {"FINISHED"}
             assert _maps(mesh)[:-1] == before and mesh.uv_layers.active_index == len(before)
-            assert solve.call_args.kwargs["enabled"] is enabled
+            assert solve.call_args.kwargs["enabled"] is True
             uv.uv_mapping_mode = "LEGACY"
             assert _maps(mesh)[:-1] == before and mesh.uv_layers.active_index == len(before)
             uv.uv_mapping_mode = "SCAFFOLD"
@@ -812,7 +808,7 @@ def _folded_face_keeps_its_scale():
         other.select_set(False)
     obj.select_set(True)
     bpy.context.view_layer.objects.active = obj
-    assert bpy.ops.hotspotuv.unwrap_scaffold() == {"FINISHED"}
+    assert bpy.ops.hotspotuv.unwrap_scaffold(straighten_strips=False) == {"FINISHED"}
     uv = mesh.uv_layers.active.uv
     scales = []
     for polygon in mesh.polygons:

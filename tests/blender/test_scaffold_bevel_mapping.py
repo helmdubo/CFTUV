@@ -28,9 +28,6 @@ def _cube(segments, strength):
     layer.pin[0].value = True
     settings = bpy.context.scene.hotspotuv_decal_mesh
     settings.uv_mapping_mode = "SCAFFOLD"
-    settings.uv_height_mode = "NEAREST"
-    settings.uv_respect_bevels = True
-    settings.uv_join_bevels = False
     return obj
 
 
@@ -44,24 +41,25 @@ def _source(obj):
 
 def _unwrap(obj):
     before, maps = _source(obj), _maps(obj.data)
-    assert bpy.ops.hotspotuv.unwrap_scaffold() == {"FINISHED"}
+    assert bpy.ops.hotspotuv.unwrap_scaffold(straighten_strips=False) == {"FINISHED"}
     after = _maps(obj.data)
     assert _source(obj) == before and after[:-1] == maps
     assert obj.data.uv_layers.active_index == len(maps)
     return after[-1][2]
 
 
-def _physical_seams(segments):
+def _physical_seams(segments, native=True):
     obj = _cube(segments, "FSTR_NONE")
     _enter_face_selection(obj, set())
     assert bpy.ops.hotspotuv.select_bevel_faces() == {"FINISHED"}
     assert bpy.ops.hotspotuv.seam_bevel() == {"FINISHED"}
     assert bpy.ops.object.mode_set(mode="OBJECT") == {"FINISHED"}
     assert any(edge.use_seam for edge in obj.data.edges)
-    bpy.context.scene.hotspotuv_decal_mesh.uv_respect_bevels = False
-    with patch.object(bevel_native, "whole_mesh_roles") as read:
+    if native:
+        return _unwrap(obj)
+    with patch.object(bevel_native, "whole_mesh_roles", side_effect=RuntimeError("BEVEL_NATIVE_UNAVAILABLE")) as read:
         result = _unwrap(obj)
-        read.assert_not_called()
+        read.assert_called()
     return result
 
 
@@ -73,7 +71,7 @@ def _artist_cut():
     mesh.edges[next(i for i, n in edges.items() if n == 2)].use_seam = True
     before = _source(obj), _maps(mesh), mesh.uv_layers.active_index
     try:
-        bpy.ops.hotspotuv.unwrap_scaffold()
+        bpy.ops.hotspotuv.unwrap_scaffold(straighten_strips=False)
     except RuntimeError as exc:
         assert "BEVEL_BIND_PATCH_SPLIT" in str(exc), exc
     else:
@@ -107,10 +105,8 @@ def _joined_roles(api, context, binding, result):
 
 
 def _joined_and_rejected():
+    baseline = _physical_seams(3, native=False)
     obj = _cube(3, "FSTR_ALL")
-    baseline = _unwrap(obj)
-    settings = bpy.context.scene.hotspotuv_decal_mesh
-    settings.uv_join_bevels = True
     api = bridge._scaffold(bevels=True, join_bevels=True)
     with patch.object(bridge, "_scaffold", return_value=api):
         with (patch.object(api, "prepare_quilts", wraps=api.prepare_quilts) as planner,
@@ -129,7 +125,7 @@ def _joined_and_rejected():
                   patch.object(api, "solve_quilts", wraps=api.solve_quilts) as solve,
                   patch.object(api, "stage", wraps=api.stage) as stage):
                 try:
-                    bpy.ops.hotspotuv.unwrap_scaffold()
+                    bpy.ops.hotspotuv.unwrap_scaffold(straighten_strips=False)
                 except RuntimeError as exc:
                     assert reason in str(exc)
                 else:
