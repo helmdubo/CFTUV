@@ -2399,6 +2399,7 @@ def test_bridge_whose_ends_share_a_cross_component_is_judged_by_the_residual() -
     # residual is the offset, so the component goes UNCONSTRAINED, reported.
     solve, diagnostics = _bridge_on_one_component(0.5)
 
+    assert len(solve.equations) == 2
     assert diagnostics == ["AXIS_A: 1 contradictory equations -> UNCONSTRAINED components"]
     assert "n0" not in solve.coordinate_by_node and "n1" not in solve.coordinate_by_node
 
@@ -2406,6 +2407,7 @@ def test_bridge_whose_ends_share_a_cross_component_is_judged_by_the_residual() -
 def test_bridge_with_zero_offset_inside_one_component_adds_no_equation() -> None:
     solve, diagnostics = _bridge_on_one_component(1e-7)
 
+    assert len(solve.equations) == 1  # the AXIS_A run alone
     assert diagnostics == []
     assert solve.coordinate_by_node["n2"] - solve.coordinate_by_node["n0"] == pytest.approx(1.0)
 
@@ -2508,5 +2510,5 @@ def test_a_run_with_a_vector_gives_the_axis_its_vector_alone():
     for axis, step in (("AXIS_A", .6), ("AXIS_B", .8)):
         fit = fit_axis(axis, runs, {"r": "AXIS_A"}, {"r": 1.}, nodes, bridge_offset_by_run={"r": step})
         solve = solve_axis(fit, [], fit.drift, {"a": 0., "b": step})
-        assert not solve.contradiction_by_run
+        assert len(solve.equations) == 1 and not solve.contradiction_by_run
         assert solve.coordinate_by_node["b"] - solve.coordinate_by_node["a"] == pytest.approx(step)

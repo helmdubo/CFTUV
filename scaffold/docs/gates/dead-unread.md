@@ -52,8 +52,8 @@
       `user_filters/`; найденные непрочитанные — в отдельную группу с именем среза,
       который их снимет (S2 или S3). Поля с читателем через `getattr` — читаемые.
       Приёмка: тест зелёный на main; поломка (новое поле без читателя в слое 5)
-      краснеет. Итог: второй тест следит за 60 записями (269 чтений); KEPT 119 полей с читателем вне прогона,
-      S3 19 полей, OPEN-5 11 (спека не называет, вопрос координатору); обе поломки красные; набор 2947 passed.
+      краснеет. Итог: второй тест следит за 60 записями (269 чтений); после S3 — KEPT 126 полей с читателем вне
+      прогона (функция-читатель в комментарии), COORDINATOR 7; группа S3 пуста; обе поломки красные.
       Расширено координатором: A (`BeltCut.plan`, `ConformalResult.steps`, `PanelRing.key / notes`,
       `StitchDecision.shared_length / signed_angle_radians`, `StructuralIdentity.edges`) и C (`PassTiming`,
       `pass_timings`) удаляются в S3; B (`PinChange.reason`, `SeamDirectiveChange.stage`) и D
@@ -83,7 +83,8 @@
       `horizontal_angle_degrees` задаёт отладочный оверлей). Аудит ошибся насчёт `tolerance`: он читается в теле
       (`limit = tolerance`), его передают тесты. Не удалены `write_pinned_uvs` / `write_quilt_uvs` (стоп-кран S3b):
       их зовут кнопка записи UV отладочной панели (`scaffold_graph_debug/operators.py:201–242`), `cftuv_parity`
-      (`--pins-only`, у продукта аналога нет), `blender_smoke` и 4 теста; названы в G0.md:1403 — решать координатору.
+      (`--pins-only`, у продукта аналога нет), `blender_smoke` и 4 теста; названы в G0.md:1403. Решение координатора:
+      оставить (читатели в dev/tools, G0 их называет — тот же случай, что оверлей).
       Группа S1 в тесте пуста; 7 полей — в группе `COORDINATOR` с причиной.
 - [x] **S4 Поле.** Сборка `tools/build_blender_addon.py`, фоновый Blender, три
       сцены, кнопки U и S против main. Приёмка: всё побитово. Итог: 62 прогона (testscene 48, building+ 10,
@@ -97,7 +98,10 @@
 
 ## Аудит
 
-Круг 1:
+Круг 1: Blocker — `test_layer_5_runtime.py:2402, 2409, 2512` — ослабление без основания: сняты три
+`assert solve.equation_count == N`, хотя то же число осталось в `len(solve.equations)`. Исправлено:
+`len(solve.equations)` в трёх местах и в `test_structural_rows.py`; поломка (мост с нулевым смещением даёт
+уравнение) краснеет: `assert 2 == 1`.
 Круг 2:
 
 ## Стоп
