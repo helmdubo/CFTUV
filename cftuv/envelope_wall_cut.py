@@ -45,13 +45,12 @@ def _scaffold(*, bevels=False, join_bevels=False, marks=False, inspection=False,
         from scaffold_core.pipeline.wall_cut import plan_wall_cut
         from scaffold_core.pipeline import passes
         from scaffold_core.pipeline.height_layout import make_height_layout, resolve_height_axis
-        from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
         from scaffold_core.layer_4_features.model import FeatureOptions
         from scaffold_core.user_filters.model import FilterOptions
         from scaffold_core.layer_5_runtime.uv_transfer import staged_quilt_uvs
         from scaffold_core.layer_5_runtime.uv_quality import measure_uv_quality
         api = SimpleNamespace(read=read_source_mesh_from_blender, identify=build_structural_identity,
-                              plan=plan_wall_cut, stage=staged_quilt_uvs, passes=passes, solve=run_skeleton_solve,
+                              plan=plan_wall_cut, stage=staged_quilt_uvs, passes=passes,
                               features=FeatureOptions, filters=FilterOptions, layout=make_height_layout,
                               axis=resolve_height_axis, quality=measure_uv_quality)
         if not (bands or bevels or marks or inspection):

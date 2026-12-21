@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Mapping
 
-from scaffold_core.ids import ChainId, PatchChainId, PatchId, SourceEdgeId, SourceFaceId, SourceVertexId
+from scaffold_core.ids import ChainId, PatchChainId, PatchId, SourceFaceId, SourceVertexId
 from scaffold_core.layer_0_source.snapshot import SourceMeshSnapshot
 from scaffold_core.layer_1_topology.build import (
     is_patch_boundary_edge,
@@ -35,7 +35,6 @@ PatchChainKey = tuple[PatchKey, ChainKey, EdgeKey]
 @dataclass(frozen=True)
 class StructuralIdentity:
     mesh_id: str
-    edges: Mapping[SourceEdgeId, EdgeKey]
     faces: Mapping[SourceFaceId, FaceKey]
     patches: Mapping[PatchId, PatchKey]
     chains: Mapping[ChainId, ChainKey]
@@ -174,7 +173,7 @@ def _project(source, topology, ids, mesh_id):
     if actual != expected or sum(len(loop.patch_chain_ids) for loop in topology.loops.values()) != len(uses):
         raise ValueError("PATCH_CHAIN_COVERAGE_MISMATCH")
     return StructuralIdentity(
-        mesh_id, MappingProxyType(edges), MappingProxyType(faces), MappingProxyType(patches),
+        mesh_id, MappingProxyType(faces), MappingProxyType(patches),
         MappingProxyType(chains), MappingProxyType(uses),
     )
 

@@ -234,11 +234,6 @@ KEPT = {
 }
 
 UNREAD_TOP = {
-    # The gate dead-unread removes them in S3b (spec: docs/gates/dead-unread.md): the writers and the parameters.
-    "S3b": {
-        "PassTiming": "elapsed_seconds name",
-        "StructuralIdentity": "edges",
-    },
     # Left by S3a, the coordinator decides. PanelRing: DD-55 of G0.md names the keeper, the panels cut off, the key
     # and the tie as one record (and the note), tests read them. StitchDecision.signed_angle_radians copies
     # PatchAdjacency.signed_angle_radians, which only it and the display read: both go together or neither.
@@ -250,8 +245,8 @@ UNREAD_TOP = {
         "StitchDecision": "signed_angle_radians",
     },
 }
-UNREAD_TOP_COUNT = 10  # 133 fields the run and the display leave unread
-KEPT_COUNT = 123  # of the 133
+UNREAD_TOP_COUNT = 7  # 130 fields the run and the display leave unread
+KEPT_COUNT = 123  # of the 130
 
 
 def _records(layers=LAYERS):

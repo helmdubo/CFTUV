@@ -272,7 +272,6 @@ def test_pass_3_without_world_up_stores_an_empty_snapshot() -> None:
     filters = context.filter_snapshot
     assert filters == FilterSnapshot(diagnostics=filters.diagnostics)
     assert [d.code for d in filters.diagnostics] == ["FILTER_AXIS_AMBIGUOUS"]
-    assert context.pass_timings[-1].name == "pass_3.filter_snapshot"
 
 
 def test_a_zero_world_up_is_refused() -> None:

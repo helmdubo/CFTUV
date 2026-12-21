@@ -27,7 +27,6 @@ from scaffold_core.layer_5_runtime.islands import (
 )
 from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.layer_5_runtime.uv_transfer import (
-    LAYOUT_UV_PER_MESH_UNIT,
     chart_rescale_factor,
     polygon_uv_area,
 )
@@ -290,10 +289,6 @@ def test_a_quilt_is_connected_by_its_stitched_seams() -> None:
         assert len(island.stitched_chain_ids) == len(members) - 1  # a tree
 
 
-def test_the_layout_scale_is_one_uv_unit_per_mesh_unit() -> None:
-    assert LAYOUT_UV_PER_MESH_UNIT == 1.0
-
-
 def test_polygon_uv_area_is_unsigned_shoelace() -> None:
     square = [(0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (0.0, 2.0)]
     assert polygon_uv_area(square) == pytest.approx(4.0)
@@ -307,9 +302,8 @@ def test_chart_rescale_factor_gives_the_uv_area_its_3d_area() -> None:
     uv_area, area_3d = 0.147 ** 2 * 4.788, 4.788
     factor = chart_rescale_factor(uv_area, area_3d)
     assert factor == pytest.approx(1.0 / 0.147)
-    assert uv_area * factor ** 2 == pytest.approx(area_3d * LAYOUT_UV_PER_MESH_UNIT ** 2)
+    assert uv_area * factor ** 2 == pytest.approx(area_3d)
     assert chart_rescale_factor(area_3d, area_3d) == pytest.approx(1.0)
-    assert chart_rescale_factor(1.0, 9.0, layout_scale=0.25) == pytest.approx(0.75)
 
 
 @pytest.mark.parametrize("uv_area, area_3d", [(0.0, 1.0), (1.0, 0.0), (0.0, 0.0), (-1.0, 1.0)])

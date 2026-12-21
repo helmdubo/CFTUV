@@ -54,7 +54,7 @@ write_quilt_uvs (plan Slice AH): lays every quilt as one chart.
     the solved faces and runs bpy.ops.uv.unwrap(method="CONFORMAL",
     fill_holes=False, margin=0.0).
   - It rescales every chart with fewer than two distinct pins so that its
-    UV area is its 3D area times LAYOUT_UV_PER_MESH_UNIT squared (about its
+    UV area is its 3D area (about its
     one pin, or about the centre of its UVs); charts with two or more pins
     are not touched.
   - In finally blocks it restores the seam flags, the exact vertex, edge
