@@ -4,9 +4,9 @@ Layer: tests
 Rules:
 - Gate button-s: inside a patch with a declared form the solver reads records that the declaration alone gives (both
   rails one parallel class, the runs of a rail one after another, an end run in group 1 where its corner with the
-  rail is RIGHT and in no group otherwise); the neighbour behind an end is tied where a relation of DD-56 carries a direction across the end Chain; no lattice
-  is built after pass 1.
-- The tests on the answer that changes with the gate are xfail(strict) until the gate lands.
+  rail is RIGHT and in no group otherwise); the neighbour behind an end is tied where a relation of DD-56 carries a
+  direction across the end Chain; no lattice is built after pass 1.
+- One case is xfail(strict): an open goal, the hinge of two forms (`_stack` (0, 0, 30, 30)).
 - No production logic.
 """
 

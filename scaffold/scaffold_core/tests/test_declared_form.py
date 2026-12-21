@@ -126,16 +126,16 @@ def test_the_form_never_changes_the_measured_relations(make):
     off, on = _features(make(), straighten=False), _features(make())
     assert form_relations(off) is off.relation_snapshot and not off.feature_snapshot.forms
     assert on.relation_snapshot == off.relation_snapshot
-    (form,), sheet = on.feature_snapshot.forms, form_relations(on)
-    measured, declared = (turns(r.run_corner_relations) for r in (on.relation_snapshot, sheet))
-    patch_of = {e.id: (e.patch_id, e.patch_chain_id) for e in sheet.patch_chain_directional_evidence}
+    (form,), formed = on.feature_snapshot.forms, form_relations(on)
+    measured, declared = (turns(r.run_corner_relations) for r in (on.relation_snapshot, formed))
+    patch_of = {e.id: (e.patch_id, e.patch_chain_id) for e in formed.patch_chain_directional_evidence}
     for (a, b), corner in declared.items():
         if patch_of[a][0] != form.patch_id:
             assert corner == measured[a, b]
         elif any({patch_of[a][1], patch_of[b][1]} <= set(rail) for rail in form.rails):
             assert corner.kind is RunCornerKind.STRAIGHT and corner.interior_angle_sum == pi
     # Both rails are one group of the lattice of the form, whatever their directions in space.
-    group = {patch_of[run][1]: line.group for p in sheet.line_lattice.patches if p.patch_id == form.patch_id
+    group = {patch_of[run][1]: line.group for p in formed.line_lattice.patches if p.patch_id == form.patch_id
              for line in p.lines for run in line.run_ids}
     assert len({group[use] for rail in form.rails for use in rail}) == 1
 
@@ -242,7 +242,7 @@ def test_a_slightly_skewed_end_does_not_refuse_the_form(skew):
 
 @pytest.mark.parametrize("taper, cuts", ((0., 0), (.004, 0), (.006, 2), (.4, 2)))
 def test_a_strip_between_two_widths_leaves_both_neighbours(taper, cuts):
-    """The limit is the drift of the sheet, 1 mm per metre of the longer rail (5.4 m)."""
+    """The limit is the drift of the layout, 1 mm per metre of the longer rail (5.4 m)."""
     from scaffold_core.tests.test_strip_profile import _sector
     ctx, result = _solve(_sector(False, taper))
     _assert_laid(ctx, result)
@@ -319,7 +319,7 @@ def _between_bands():
 
 
 def _sewn(source):
-    """Every seam of the sheet sewn, as the bevels join does, then the skeleton."""
+    """Every seam of the mesh sewn, as the bevels join does, then the skeleton."""
     from scaffold_core.user_filters.model import FilterSnapshot, SeamDirective, SeamDirectiveKind
     ctx = _features(source)
     joins = tuple(SeamDirective(a.chain_id, a.first_patch_id, a.second_patch_id, SeamDirectiveKind.JOIN, "test")
