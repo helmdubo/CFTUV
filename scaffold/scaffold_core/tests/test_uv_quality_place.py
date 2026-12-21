@@ -119,9 +119,10 @@ def test_an_exactly_flat_ear_has_one_outcome_at_every_place(height):
         assert collapse_outcome(q) == expected
 
 
-_REASON = ("uv_quality.py:433 calls a UV triangle collapsed only when |signed| <= 1e-12 * edge**2, "
-           "~20 bits below the float32 step: an ear one float32 step off flat, as Blender leaves it at "
-           "(100, 100, 0), counts as sound and its stretch depends on the place")
+_REASON = ("not solved: the repair decides on the raw fill grid, the refusal on the final grid - STATE "
+           "(gate mesh-place); meanwhile uv_quality.py:433 calls a UV triangle collapsed only when "
+           "|signed| <= 1e-12 * edge**2, ~20 bits below the float32 step, so an ear one step off flat "
+           "counts as sound and its stretch depends on the place")
 
 
 def _ear_stored(height, places):
