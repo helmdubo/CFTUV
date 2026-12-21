@@ -224,13 +224,13 @@ def _keeper_order(context, panels, seams):
         if use_of[arriving] != use_of[leaving]:
             ends[use_of[arriving]].append(corner)
             ends[use_of[leaving]].append(corner)
-    departure, longest, notes = defaultdict(list), defaultdict(list), []
+    departure, lengths, notes = defaultdict(list), defaultdict(list), []
     for seam, panel, free in seams:
         corners = ends[seam.first_patch_chain_id if seam.first_patch_id == free else seam.second_patch_chain_id]
         if len(corners) != 2:  # an end without one fan of faces (RUN_CORNER_UNMEASURED) or a closed use
             notes.append(f"PANEL_RING_CORNER_UNMEASURED {panel}")
         departure[panel] += [development_residual(c.interior_angle_sum, RunCornerKind.RIGHT) for c in corners]
-        longest[panel].append(seam.shared_length)
+        lengths[panel].append(seam.shared_length)
     order, first = [], None
     while len(order) < len(panels):
         tied, key = [p for p in panels if p not in order], "CORNER"
@@ -239,8 +239,8 @@ def _keeper_order(context, panels, seams):
             tied = [p for p in tied if _equal(max(departure[p]) - best)]
         tie = len(tied) > 1
         if tie or notes:
-            top = max(max(longest[p]) for p in tied)
-            tied, key = [p for p in tied if _equal((top - max(longest[p])) / top)], "LENGTH"
+            top = max(max(lengths[p]) for p in tied)
+            tied, key = [p for p in tied if _equal((top - max(lengths[p])) / top)], "LENGTH"
         first = first or (key if len(tied) == 1 else "SOURCE_ORDER", tie)
         order.append(tied[0])  # the first in the source of the tie
     return order, *first, tuple(dict.fromkeys(notes))

@@ -83,7 +83,7 @@
       "tolerance_calls": 15,
       "float_thresholds": 25,
       "named_threshold_compares": 54,
-      "raw_value_keys": 6,
+      "raw_value_keys": 7,
       "round_calls": 7,
       "position_reads": 28
     },
@@ -198,6 +198,7 @@
         "pipeline/display/uv_graph.py": 1,
         "pipeline/height_layout.py": 1,
         "pipeline/profile_rails.py": 1,
+        "pipeline/seam_plan.py": 1,
         "pipeline/slope_bands.py": 1
       },
       "round_calls": {
