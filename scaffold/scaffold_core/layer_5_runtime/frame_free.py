@@ -354,7 +354,8 @@ def orient_lines_by_corners(
     factor_by_line: dict[str, float] = {}
     conflicts: set[str] = set()
     read: set[int] = set()
-    longest_first = sorted(length_by_line, key=lambda line_id: -length_by_line[line_id])
+    tier = _snap(length_by_line)  # a tie of lengths (DD-56) keeps the source order, not the rounding of the place
+    longest_first = sorted(length_by_line, key=lambda line_id: -tier[line_id])
     tied: set[str] = set()  # the lines the corners tie to the longest linked line
     for seed in longest_first:
         if seed not in links or seed in factor_by_line:

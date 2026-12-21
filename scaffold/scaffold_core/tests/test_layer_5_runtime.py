@@ -1255,6 +1255,32 @@ def test_corner_handedness_orients_lines_and_unsigns_a_contradicted_line() -> No
     assert signs["w1"] == 1.0
 
 
+def _rectangle_signs(lengths):
+    from scaffold_core.layer_5_runtime.frame_free import orient_lines_by_corners
+
+    signed_axes = {"a1": "AXIS_A", "b1": "AXIS_B", "c1": "AXIS_A", "d1": "AXIS_B"}
+    line_of = {run_id: run_id[0] for run_id in signed_axes}
+    signs = {run_id: 1.0 for run_id in signed_axes}
+    corners = tuple(_turn_corner(f"{a}1", f"{b}1", convex=True) for a, b in ("ab", "bc", "cd", "da"))
+    diagnostics: list[str] = []
+    orient_lines_by_corners(signed_axes, line_of, signs, corners, diagnostics, (), dict(zip("abcd", lengths)))
+    assert diagnostics == [] and len(signs) == 4
+    return signs
+
+
+@pytest.mark.parametrize("noise", (-1.e-11, 0., 1.e-11, -1.1e-5, 1.1e-5))
+def test_a_tie_of_the_longest_lines_is_seeded_in_source_order_not_by_rounding(noise) -> None:
+    # building_walls f1415, one face folded square, turned by 180 degrees when its two long sides, 2.499 m each,
+    # swapped order by the rounding of the place (6e-12 at the origin, 1.1e-5 at (100, 100, 0)).
+    signs = _rectangle_signs((2.499, .3, 2.499 + noise, .3))
+    assert signs == {"a1": 1.0, "b1": 1.0, "c1": -1.0, "d1": -1.0}
+
+
+def test_a_longer_line_seeds_the_corners_whatever_its_source_order() -> None:
+    signs = _rectangle_signs((2.499, .3, 2.5, .3))
+    assert signs == {"a1": -1.0, "b1": -1.0, "c1": 1.0, "d1": 1.0}
+
+
 def _skeleton_by_island(result):
     return {skeleton.island_id: skeleton for skeleton in result.skeletons}
 
