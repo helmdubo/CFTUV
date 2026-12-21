@@ -8,8 +8,8 @@ Rules:
 - The lattice (G0 DD-56) reads only the relation snapshot, the Layer 2 facts and the
   Layer 0 edge order: no drift or solver metric, plan, solver mode, feature or filter. It is built
   last in build_relation_snapshot and stored as RelationSnapshot.line_lattice; every reader
-  reads that record. Where a strip is straightened, Layer 4 builds it again on the sheet of the
-  declared form (form.declared_relations): a second record, for that sheet alone. Every pair has a relation; whether it carries a
+  reads that record. Where a strip is straightened, Layer 4 reads the patch of its declared form as
+  records of the declaration (form.form_relations): no second lattice. Every pair has a relation; whether it carries a
   group is a separate field. Conflicts (odd cycles, rings) are named, never resolved.
 - By rule C a tolerance alone decides a relation of the lattice. Lengths within the
   line tolerance tie and a tie is decided by source order (the smallest Layer 0 edge
@@ -27,7 +27,6 @@ from enum import Enum
 from heapq import heappop, heappush
 from itertools import combinations
 from math import atan2, fsum, pi
-from types import MappingProxyType
 from typing import Mapping, NamedTuple
 
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
@@ -783,7 +782,6 @@ def mesh_lattice(
     geometry: GeometryFactSnapshot,
     topology: SurfaceModel,
     source: SourceMeshSnapshot,
-    parallel: Mapping[PatchId, tuple[str, ...]] = MappingProxyType({}),
 ) -> MeshLattice:
     """Every patch lattice, the relations of every pair at each node, the skeleton and its conflicts.
 
@@ -800,9 +798,7 @@ def mesh_lattice(
     that is the solver's. The skeleton joins supports by carrying relations
     across straight hinge runs (of a SEAM_SELF Chain and of a slit too). Odd
     cycles and rings are named; choosing the hinge to cut is the planner's.
-    build_relation_snapshot calls it and stores the result; form.declared_relations calls it again for the
-    sheet of a declared form. parallel names, for a patch with a declared form
-    (Layer 4), its one parallel class: the directions in space of a bent rail say nothing of the sheet.
+    build_relation_snapshot calls it and stores the result: the one lattice of a mesh.
     """
     index = _Index(relations, geometry, topology, source)
     patches, views = [], []
@@ -811,9 +807,8 @@ def mesh_lattice(
         views.append(view)
         facts = geometry.patch_facts.get(patch_id)
         parallel_uncertain = {}
-        classes = (tuple((view.line_of[run], run) for run in parallel[patch_id]),) if patch_id in parallel else \
-            _parallel_classes(view, facts, boundary_normals(view.runs, geometry).get(patch_id), index,
-                              parallel_uncertain)
+        classes = _parallel_classes(view, facts, boundary_normals(view.runs, geometry).get(patch_id), index,
+                                    parallel_uncertain)
         patches.append(_patch_record(patch_id, view, classes, index, parallel_uncertain))
     patches = tuple(patches)
     line_of = {run: line.id for p in patches for line in p.lines for run in line.run_ids}
@@ -875,6 +870,14 @@ def _dihedral(index, first, second, edge):
     return signed_dihedral(*normals, scale(segment.direction, first.orientation_sign)), deviation
 
 
+def node_steps(relations: RelationSnapshot, geometry: GeometryFactSnapshot, topology: SurfaceModel,
+               source: SourceMeshSnapshot):
+    """The relations by node and the following of these relations (_node_relations): the one rule of DD-56, which
+    mesh_lattice applies to its own index and Layer 4 to the corners of a declared form (DD-26). Pure: it builds no
+    lattice and changes no record."""
+    return _node_relations(_Index(relations, geometry, topology, source))
+
+
 def _node_relations(index: _Index):
     """The relation of every pair of run ends at each node (G0 DD-56), developed about the hinges.
 
@@ -886,7 +889,7 @@ def _node_relations(index: _Index):
     Two ends whose corners hold partners are read across that hinge: each
     development is the sum of their corner angles to the hinge sides, zero
     where an end is the side itself. Returns the relations by node and the steps of a line (_steps) whose pair is
-    STRAIGHT.
+    STRAIGHT. The one place that rule is written: mesh_lattice calls it, and node_steps for Layer 4.
     """
     relations = index.relations
     ends_by_node = defaultdict(list)
@@ -1057,6 +1060,11 @@ def _closures(index: _Index):
     return closure
 
 
+def carries_a_direction(relation: LatticeRelation) -> bool:
+    """Whether a relation of DD-56 ties the direction of two lines: it carries a parity and is not a corner."""
+    return relation.kind is not LatticeRelationKind.CORNER and relation.parity is not None
+
+
 def _skeleton(patches, node_relations, line_of, order, run_order, errors=None):
     """Supports joined across straight hinge runs; one colouring per region without an odd cycle.
 
@@ -1080,8 +1088,7 @@ def _skeleton(patches, node_relations, line_of, order, run_order, errors=None):
     edges = defaultdict(list)
     for relation in _in_source_order((r for found in node_relations.values() for r in found), run_order):
         first, second = line_of.get(relation.first_run_id), line_of.get(relation.second_run_id)
-        if (relation.kind is LatticeRelationKind.CORNER or relation.parity is None
-                or first not in support_of or second not in support_of):
+        if not carries_a_direction(relation) or first not in support_of or second not in support_of:
             continue
         flip = group_of[first] ^ group_of[second] ^ relation.parity
         a, b = support_of[first], support_of[second]

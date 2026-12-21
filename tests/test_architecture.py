@@ -3723,3 +3723,33 @@ def test_hotspot_connectivity_is_native_and_the_bare_host_corner_oracle_is_froze
     for node in ast.walk(mapping["corner_plan"]):
         if isinstance(node, ast.Try):
             assert "_reference_corner_plan" not in ast.unparse(node)
+
+
+def _mesh_lattice_uses(tree: ast.Module) -> list[int]:
+    """Lines that reach the lattice builder by name: an import of it, an attribute or a bare name."""
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and any(alias.name == "mesh_lattice" for alias in node.names):
+            found.append(node.lineno)
+        elif isinstance(node, ast.Attribute) and node.attr == "mesh_lattice":
+            found.append(node.lineno)
+        elif isinstance(node, ast.Name) and node.id == "mesh_lattice":
+            found.append(node.lineno)
+    return sorted(set(found))
+
+
+def test_only_pass_1_builds_the_lattice():
+    """G0 DD-26, DD-56 (gate button-s): the lattice is built once, in pass 1. Only layer_3_relations/build.py reaches
+    mesh_lattice; line_lattice.py defines it. A form, the solver or any other module that calls it again would build
+    a second lattice."""
+    spoiled = "from a.line_lattice import mesh_lattice\nimport a.line_lattice as l\nl.mesh_lattice(1)\nmesh_lattice(2)\n"
+    assert _mesh_lattice_uses(ast.parse(spoiled)) == [1, 3, 4]
+    assert _mesh_lattice_uses(ast.parse("from a.line_lattice import node_steps\nnode_steps(1)\n")) == []
+    core = REPO_ROOT / "scaffold" / "scaffold_core"
+    allowed = {core / "layer_3_relations" / "build.py", core / "layer_3_relations" / "line_lattice.py"}
+    files = [p for p in core.rglob("*.py") if "tests" not in p.relative_to(core).parts]
+    assert len(files) > 50
+    reached = {p.relative_to(core).as_posix(): lines for p in files if p not in allowed
+               and (lines := _mesh_lattice_uses(_parse(p)))}
+    assert reached == {}, f"mesh_lattice is reached after pass 1: {reached}"
+    assert _mesh_lattice_uses(_parse(core / "layer_3_relations" / "build.py"))

@@ -58,7 +58,7 @@ outside explicit phase work.
 - **DD-15 - Feature recognition returns candidates, not decisions.** Rules produce FeatureCandidates; resolver produces FeatureInstances.
 - **DD-16 - Full rebuild is preferred in v1.** Correctness and debuggability beat incremental complexity.
 - **DD-17 - User overrides are inputs, not topology mutations.** Overrides affect rebuild interpretation.
-- **DD-18 - Skeleton solve supports optional declared forms.** A DeclaredForm and the sheet it gives are the Layer 4 to Layer 5 bridge. SeamDirectives of the user-filter stage (DD-55) are a separate input of Layer 5 island assembly; they carry no feature.
+- **DD-18 - Skeleton solve supports optional declared forms.** A DeclaredForm and the records it gives (form.form_relations, no second lattice) are the Layer 4 to Layer 5 bridge. SeamDirectives of the user-filter stage (DD-55) are a separate input of Layer 5 island assembly; they carry no feature.
 - **DD-19 - Two-pass maximum in v1.** No iterative feature/solve convergence loop.
 - **DD-20 - Suppressed candidates are retained.** Suppressed/rejected/weak candidates are inspectable diagnostics.
 - **DD-21 - Detail generation is external.** Detail/decal/wear systems consume Scaffold APIs.

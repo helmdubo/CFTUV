@@ -27,6 +27,7 @@ from scaffold_core.layer_4_features.build import (
     strip_needs_straightening,
     strip_rail_pair,
 )
+from scaffold_core.layer_4_features.form import form_relations
 from scaffold_core.layer_4_features.model import (
     FeatureCandidate,
     DeclaredForm,
@@ -186,7 +187,7 @@ def test_arch_rims_are_suppressed_rectangles_and_keep_their_islands(arch) -> Non
 def test_arch_with_the_option_off_solves_as_without_pass_2(arch) -> None:
     base, _on, solve_off, _solve = arch
     off = run_pass_2_features(base)
-    assert not off.feature_snapshot.forms and off.feature_snapshot.sheet is None
+    assert not off.feature_snapshot.forms and form_relations(off) is off.relation_snapshot
     # The shape is graded first: "option off" marks exactly what the option accepts.
     accepted_on = {i.patch_id for i in _on.feature_snapshot.instances if i.status is FeatureInstanceStatus.ACCEPTED}
     assert accepted_on

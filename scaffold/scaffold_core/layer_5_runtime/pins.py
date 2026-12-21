@@ -24,7 +24,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from typing import Any, Mapping
 
-from scaffold_core.layer_4_features.form import sheet_relations
+from scaffold_core.layer_4_features.form import form_relations
 from scaffold_core.layer_5_runtime.constraints import IslandConstraints, ProfileOutcome, Station, island_constraints
 from scaffold_core.layer_5_runtime.islands import IslandAssembly, QuiltTopology, build_islands, compile_quilt_topology
 from scaffold_core.layer_5_runtime.self_seams import SelfSeamEdge, measure_self_seams, self_seam_edges
@@ -140,7 +140,7 @@ def solve_quilt_topology(context: Any, topology: QuiltTopology, *, structural_ro
 
 def _solve_assembly(context, topology: QuiltTopology, structural_rows, *, development=None):
     assembly = topology.assembly
-    relations = sheet_relations(context)
+    relations = form_relations(context)
     evidence_by_id = {e.id: e for e in relations.patch_chain_directional_evidence}
     surface_spans = defaultdict(list)
     for uid, spans in relations.patch_chain_spans.items():

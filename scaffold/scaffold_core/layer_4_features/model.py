@@ -6,7 +6,7 @@ Rules:
 - Candidates are evidence (G0 DD-15); suppressed instances are retained with
   their reason (DD-20).
 - A DeclaredForm (G0 DD-18, DD-26, DD-50, DD-54) is the only channel into the Layer 5 solve. The relations it
-  answers for are the sheet beside it; the measured relations stay as they are.
+  answers for are read from it (form.form_relations); the measured relations stay as they are.
 - No world axes, no H/V, no surface-role vocabulary.
 - Bevel records (BevelInstance) are evidence for later user-option filters;
   Layer 5 never reads them.
@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from scaffold_core.core.diagnostics import Diagnostic
-from scaffold_core.layer_3_relations.model import PatchQuadLadderReading, RelationSnapshot
+from scaffold_core.layer_3_relations.model import PatchQuadLadderReading
 from scaffold_core.ids import BoundaryLoopId, ChainId, PatchChainId, PatchId, SourceEdgeId, SourceVertexId
 
 
@@ -248,7 +248,7 @@ class BevelInstance:
 
 @dataclass(frozen=True)
 class DeclaredForm:
-    """The two rails of a patch are straight and parallel on the sheet; the ends keep what they measure (form.py).
+    """The two rails of a patch are straight and parallel; the ends keep what they measure (form.py).
 
     rails: the uses of each rail in the walk of their loop, so the two are walked opposite ways.
     """
@@ -263,8 +263,6 @@ class FeatureSnapshot:
     candidates: tuple[FeatureCandidate, ...] = ()
     instances: tuple[FeatureInstance, ...] = ()
     forms: tuple[DeclaredForm, ...] = ()
-    # The relations with the forms read into them, for the solver alone (form.sheet_relations); None without a form.
-    sheet: RelationSnapshot | None = None
     bevels: tuple[BevelInstance, ...] = ()
     diagnostics: tuple[Diagnostic, ...] = ()
     # Transport is conditional on two supports. Standalone shape constraints remain separate.

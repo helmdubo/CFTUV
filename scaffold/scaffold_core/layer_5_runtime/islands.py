@@ -39,13 +39,13 @@ from scaffold_core.layer_3_relations.relief import relief_crossings, returning_r
 from scaffold_core.layer_2_geometry.measures import (
     EPSILON, RESIDUAL_TOLERANCE_PER_SPAN, cross, direction_roundoff, dot, float32_radius, length, normalize, scale, subtract,
 )
-from scaffold_core.layer_3_relations.line_lattice import chain_order, is_straight_hinge
+from scaffold_core.layer_3_relations.line_lattice import carries_a_direction, chain_order, is_straight_hinge, node_steps
 from scaffold_core.layer_3_relations.model import DihedralKind, PatchChainShapeKind, RunCornerKind
 from scaffold_core.layer_3_relations.roundoff import (
     angle_match, is_same_direction, relative_match, roundoff_match, straight_chord_error, vector_angle,
 )
 from scaffold_core.layer_3_relations.run_corners import turns
-from scaffold_core.layer_4_features.form import sheet_relations
+from scaffold_core.layer_4_features.form import form_relations
 from scaffold_core.layer_4_features.model import WindowProfile
 from scaffold_core.layer_5_runtime.transition_frame import TransportFrame, develop_fold, develop_transition
 from scaffold_core.user_filters.model import SeamDirective, SeamDirectiveChange, SeamDirectiveKind
@@ -396,32 +396,41 @@ def build_islands(context: Any, *, transitions=(), openings=()) -> IslandAssembl
 def _leaving_ends(context) -> set[str]:
     """The end seams a declared form leaves (layer_4_features/form.py). Its rails carry their lines on and stay.
 
-    Either nothing in the lattice of the sheet ties the neighbour behind an end to the rails (a junction without a
-    right corner), so the strip has no direction there; or both ends are square to the rails and measure two
-    widths: one sheet cannot hold both neighbours, and the strip keeps neither.
+    An end is held where a relation of DD-56 that carries a parity and is not a corner, read over the declared
+    corners, crosses the end Chain from a grouped line of the form to a run behind it that has a direction: a
+    supported line of pass 1 or a grouped line of another form. No region is read; an end not held is left. Both
+    ends are also left when both are square to the rails and measure two widths: one straight strip cannot hold both
+    neighbours, and the strip keeps neither.
     """
     forms = context.feature_snapshot.forms if context.feature_snapshot else ()
     if not forms:
         return set()
-    sheet, topology = sheet_relations(context), context.topology_snapshot
-    region_of = {support: i for i, region in enumerate(sheet.line_lattice.regions) for support in region.supports}
-    regions, runs = defaultdict(set), defaultdict(list)
-    region_by_run = {run: region_of.get((p.patch_id, line.support))
-                     for p in sheet.line_lattice.patches for line in p.lines for run in line.run_ids}
-    for e in sheet.patch_chain_directional_evidence:
-        regions[e.patch_id].add(region_by_run.get(e.id))
+    relations, topology = form_relations(context), context.topology_snapshot
+    formed = {form.patch_id for form in forms}
+    grouped = {run for p in relations.line_lattice.patches if p.patch_id in formed
+               for line in p.lines if line.group is not None for run in line.run_ids}
+    supported = {run for p in context.relation_snapshot.line_lattice.patches if p.patch_id not in formed
+                 for line in p.lines if line.support is not None for run in line.run_ids}
+    patch_of, runs = {}, defaultdict(list)
+    for e in relations.patch_chain_directional_evidence:
+        patch_of[e.id] = e.patch_id
         runs[e.patch_chain_id].append(e)
-    square = {pair for pair, corner in turns(sheet.run_corner_relations).items() if corner.kind is RunCornerKind.RIGHT}
+    by_node, _ = node_steps(relations, context.geometry_facts, topology, context.source_snapshot)
+    across = {(patch_of[x], r.hinge_chain_id, patch_of[y])
+              for found in by_node.values() for r in found if carries_a_direction(r) and r.hinge_chain_id is not None
+              for x, y in ((r.first_run_id, r.second_run_id), (r.second_run_id, r.first_run_id))
+              if x in grouped and (y in supported or y in grouped)}
+    square = {pair for pair, corner in turns(relations.run_corner_relations).items() if corner.kind is RunCornerKind.RIGHT}
     behind = {}
-    for seam in sheet.patch_adjacencies.values():
+    for seam in context.relation_snapshot.patch_adjacencies.values():
         behind[seam.first_patch_chain_id], behind[seam.second_patch_chain_id] = seam.second_patch_id, seam.first_patch_id
-    formed, found = {form.patch_id for form in forms}, set()
+    found = set()
     for form in forms:
         rails = [[e for use in rail for e in runs[use]] for rail in form.rails]
         loop = topology.loops[topology.patch_chains[form.rails[0][0]].loop_id].patch_chain_ids
         ends = [use for use in loop if use not in form.rails[0] + form.rails[1] and behind.get(use, form.patch_id) != form.patch_id]
         chains = {use: topology.patch_chains[use].chain_id for use in ends}
-        found.update(chains[use] for use in ends if region_by_run.get(rails[0][0].id) not in regions[behind[use]])
+        found.update(chains[use] for use in ends if (form.patch_id, chains[use], behind[use]) not in across)
         widths = [runs[use][0].length for use in ends if len(runs[use]) == 1 and behind[use] not in formed
                   and any({(rail[-1].id, runs[use][0].id), (runs[use][0].id, other[0].id)} <= square
                           for rail, other in (rails, rails[::-1]))]

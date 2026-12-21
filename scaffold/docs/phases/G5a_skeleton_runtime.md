@@ -3,7 +3,7 @@
 Phase start authorized by the user after artist validation of stage-1
 structure (rails/families/junctions/seam verdicts on real meshes).
 Layer 4 v0 exists since plan Slice Y: G5a reads it only through
-DeclaredForm and its sheet (DD-18, DD-26, slice CUT-F). The user-filter stage exists since plan Slice AH (G0
+DeclaredForm and its records (DD-18, DD-26, slice CUT-F; gate button-s: no second lattice). The user-filter stage exists since plan Slice AH (G0
 DD-55): G5a reads it only through SeamDirective.
 
 For new constraints and seam decisions, apply
@@ -124,7 +124,8 @@ skeleton.py  - selection-wide solve:
   the two sides of a stitched Chain are then joined (plan Slice AK,
   frame_free.join_stitched_lines).
   Declared forms (slice CUT-F, G0 DD-50): an island with a form has no rigid
-  frame and reads the sheet instead of Layer 3. _asked_lengths gives what the
+  frame and reads, inside a formed patch, the records of its form
+  (form.form_relations) instead of the measured ones. _asked_lengths gives what the
   forms ask for; axis_solve solves it after the measured lengths, in the
   freedom they leave. A form that cannot be laid is refused by name
   (_unlaid_forms) and the island is solved again without it.
