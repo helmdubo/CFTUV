@@ -13,10 +13,10 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
-from math import dist, fsum, hypot, log, sqrt
+from math import dist, hypot, sqrt
 
 from scaffold_core.layer_2_geometry.measures import (
-    RESIDUAL_TOLERANCE_PER_SPAN, cross, dot, float32_half_widths, length, subtract,
+    RESIDUAL_TOLERANCE_PER_SPAN, cross, length, subtract,
 )
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE
 from scaffold_core.layer_5_runtime.conformal import DEFAULT_PROXIMITY, edge_components, solve_conformal
@@ -27,8 +27,8 @@ from scaffold_core.layer_5_runtime.relief_fill import (
 from scaffold_core.layer_5_runtime.self_seams import slit_paths
 from scaffold_core.layer_5_runtime.slit_fill import refine_slits
 from scaffold_core.layer_5_runtime.uv_quality import (
-    comparison_triangulations, preserves_overlap, score_chart as _score, source_area, storage_step as _step,
-    edge_sites, signed_double_area, stored_uv as _stored, edge_uses, uv_sites,
+    comparison_triangulations, score_chart as _score, source_area, storage_height,
+    storage_step as _step, edge_sites, signed_double_area, stored_uv as _stored, edge_uses, uv_sites,
 )
 
 
@@ -270,12 +270,13 @@ def _develop_tip(points, tri, area, placed, keep_middle, *, movable=None):
             continue
         u, v = a[0] + along * du, a[1] + along * dv
         # A thin positive height must survive storage as a Blender float.
-        rounding = abs(dv) * _step(u) + abs(du) * _step(v)
+        run = hypot(du, dv)
+        rounding = storage_height((a, b, (u, v)), 2) / run
         # Below one stored step preserve the middle station of this nearly
         # straight row. Develop the nearer endpoint on the remaining support.
-        if keep_middle and k == order[0] and area * (du * du + dv * dv) < rounding * length2:
+        if keep_middle and k == order[0] and area / length2 < rounding:
             continue
-        height = max(area / length2, rounding / (du * du + dv * dv))
+        height = max(area / length2, rounding)
         placed[tip] = _stored((u - dv * height, v + du * height))
         return
 
@@ -283,131 +284,13 @@ def _develop_tip(points, tri, area, placed, keep_middle, *, movable=None):
 def _uncertain_tip(points, tri):
     """A long diagonal can put a tessellation tip inside source rounding error."""
     k = max(range(3), key=lambda k: dist(points[tri[k-2]], points[tri[k-1]]))
-    a, b, m = tri[k-2], tri[k-1], tri[k]
-    area = source_area([points[i] for i in tri])
-    if not area:
-        return None
+    xyz = [points[i] for i in tri]
+    area = source_area(xyz)
     # Only uncertainty along the altitude can hide a real slope. Moving
     # a wall far along an unrelated coordinate must not relax the test.
-    edge = subtract(points[b], points[a])
-    normal = cross(edge, cross(subtract(points[m], points[a]), edge))
-
-    def radius(i):
-        return dot(tuple(map(abs, normal)), float32_half_widths(points[i]))
-
-    if area * length(normal) > (radius(m) + max(radius(a), radius(b))) * length(edge):
+    if not area or area / dist(xyz[k-2], xyz[k-1]) > storage_height(xyz, k):
         return None
-    return m
-
-
-def _precision_target(points, tris, quality, snapshot, sites, pins, guides, protected_sites=()):
-    if not quality.exceeds_guide_budget or quality.worst_face is None:
-        return None
-    tri = tris[quality.worst_face]
-    m = _uncertain_tip(points, tri)
-    if m is None:
-        return None
-    locked = defaultdict(list)
-    for pin in pins:
-        locked[sites.get((pin.patch_id, pin.vertex_id))].append(pin)
-    groups = _groups(snapshot, sites, tris)
-    if None in locked or groups is None or any(None in run.stations for run in snapshot.runs):
-        return None
-    protected = {i for line in (*groups[0], *groups[1], *guides) for i in line}
-    protected.update(protected_sites)
-    protected.update(sites.get((end.patch_id, end.vertex_id)) for run in snapshot.runs
-                     for end in (run.start, run.end) if end)
-    # Tied maxima cannot designate a unique rail by tessellation order.
-    tied = len(quality.stretches) > 1 and quality.stretches[-2] == quality.stretch_max
-    if tied or m not in locked:
-        protected.update(locked)
-        protected.update(sites.get((s.patch_id, s.vertex_id)) for run in snapshot.runs for s in run.stations)
-        return (), protected
-    # Reconstruct only intermediate pins of one proven rail. The two end
-    # pins, any other guide and the transverse coordinate must stay fixed.
-    claims = Counter(sites.get((s.patch_id, s.vertex_id)) for run in snapshot.runs for s in run.stations)
-    for run in snapshot.runs:
-        if run.kind not in ("SHARED_A", "SHARED_B") or not run.stations:
-            continue
-        line = tuple(sites.get((p.patch_id, p.vertex_id)) if p else None
-                     for p in (run.start, *run.stations, run.end))
-        if (not set(tri).issubset(line) or m not in line[1:-1] or None in line
-                or len(set(line)) != len(line) or any(i not in locked for i in line)
-                or run.issues):
-            continue
-        if all(i not in protected and claims[i] == len(locked[i]) == 1 and locked[i][0].source == "STATION"
-               and station.bridge_offset is None for i, station in zip(line[1:-1], run.stations)):
-            return tuple(zip(line, (0., *(s.fraction for s in run.stations), 1.))), protected
-    return None
-
-
-def _precision_fans(points, tris, trial, protected, before):
-    """Test each possible support against every triangle sharing the moving site."""
-    fans = defaultdict(list)
-    targets = []
-    for tri in tris:
-        for i in tri:
-            fans[i].append(tri)
-        if _uncertain_tip(points, tri) is not None:
-            quality = _score(points, [tri], trial)
-            if quality.exceeds_guide_budget:
-                targets.append((quality.stretch_max, tri))
-    # The most distorted incident triangle nominates a site once. Rescoring
-    # an entire fan for every one of its spokes would be cubic in valence.
-    visited = set(protected)
-    for _, tri in sorted(targets, key=lambda item: (-item[0], sorted(points[j] for j in item[1]))):
-        best = None
-        area = source_area([points[i] for i in tri])
-        for i in tri:
-            if i in visited:
-                continue
-            visited.add(i)
-            local = fans[i]
-            old = _score(points, local, trial)
-            saved = trial[i]
-            try:
-                _develop_tip(points, tri, area, trial, False, movable=i)
-            except OverflowError:
-                continue
-            new = _score(points, local, trial)
-            position, trial[i] = trial[i], saved
-            if (new.flipped or new.collapsed or new.source_degenerate or new.stretch_max >= old.stretch_max
-                    or not new.overlap_pairs <= old.overlap_pairs
-                    or sum(s > before.stretch_p95 for s in new.stretches)
-                    > sum(s > before.stretch_p95 for s in old.stretches)):
-                continue
-            gain = fsum(map(log, old.stretches)) - fsum(map(log, new.stretches))
-            if gain > 0 and (best is None or gain > best[0]):
-                best = gain, i, position
-        if best:
-            trial[best[1]] = best[2]
-
-
-def _restore_precision(points, tris, stored, target, before):
-    rail, protected = target
-    trial = list(stored)
-    if rail:
-        a, b = stored[rail[0][0]], stored[rail[-1][0]]
-        axis = int(abs(b[1] - a[1]) > abs(b[0] - a[0]))
-        across = [stored[i][1-axis] for i, _ in rail]
-        if any(i in protected for i, _ in rail[1:-1]) or max(across) - min(across) > max(map(_step, across)):
-            return None
-        step = b[axis] - a[axis]
-        for i, fraction in rail[1:-1]:
-            value = list(stored[i])
-            value[axis] = a[axis] + step * fraction
-            trial[i] = _stored(value)
-        if any((trial[j][axis] - trial[i][axis]) * step <= 0
-               for (i, _), (j, _) in zip(rail, rail[1:])):
-            return None
-    else:
-        _precision_fans(points, tris, trial, protected, before)
-    after = _score(points, tris, trial)
-    if (not after.flipped and not after.collapsed
-            and after.stretch_max < before.stretch_max and after.stretch_p95 <= before.stretch_p95
-            and preserves_overlap(tris, stored, trial, before, after)):
-        return trial, after
-    return None
+    return tri[k]
 
 
 def _profile(snapshot, xyz, triangles, uv, sites, faces, marks):
@@ -478,7 +361,7 @@ def _local(xyz, triangles, uv, targets, free, base, *, strict_stretch=False):
 
 
 def _source_domain(xyz, triangles, base):
-    """The solve, slit banks and precision repair share the same fixed contacts."""
+    """The solve, slit banks and orientation repair share the same fixed contacts."""
     if not base.source_degenerate:
         return triangles, set()
     usable, fixed = [], set()
@@ -640,7 +523,7 @@ def _within_budget(points, tris, uv, widths, before, after):
 
 def _best_orientation(points, tris, stored, before, widths):
     """Use a common frame and protect every previously unaffected triangle."""
-    candidate = best = accepted = None
+    candidate = best = accepted = transferred = None
     for keep, retry in ((True, False), (False, False), (False, True)):
         if retry and (candidate or not before.flipped or before.flipped + before.collapsed < 2):
             break
@@ -654,15 +537,17 @@ def _best_orientation(points, tris, stored, before, widths):
             if (best is None or key < best) and _improved(
                     before, _within_budget(points, tris, fixed, widths, before, quality)):
                 candidate, best, accepted = fixed, key, quality
-    if candidate and before.collapsed and best[1] > before.stretch_max:
+            elif transferred is None and quality.collapsed:
+                transferred = fixed
+    if transferred and before.collapsed:
         # A full tip displacement can transfer a collapse to the opposite
         # incident face. Test a shared displacement in the stored grid.
         middle = tuple(_stored(((a + c) / 2, (b + d) / 2))
-                       for (a, b), (c, d) in zip(stored, candidate))
+                       for (a, b), (c, d) in zip(stored, transferred))
         quality = _score(points, tris, middle)
         judged = _within_budget(points, tris, middle, widths, before, quality)
-        if (_improved(before, judged) and quality.overlaps <= best[0]
-                and quality.stretch_max < best[1] and quality.stretch_p95 <= best[2]):
+        if _improved(before, judged) and (best is None or quality.overlaps <= best[0]
+                                          and quality.stretch_max < best[1] and quality.stretch_p95 <= best[2]):
             return middle, quality
     return candidate, accepted
 
@@ -806,12 +691,6 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
                         candidate, reason = _trial(relaxed, *trial_args)
                         reason += f" RAIL_REVERSAL_RELEASED {len(blocked)}"
                 if candidate is None and island in supported:
-                    banks = (sites.get((edge.patch_id, result.vertex_by_face_corner.get((f, v))))
-                             for edge in slits.get(island, ()) for f in edge.faces for v in edge.vertices)
-                    target = _precision_target(points, tris, base, snapshot, sites, supported[island],
-                                               guides, contacts.union(banks))
-                    if target and reason == "UNCHANGED":
-                        reason = "BASE_FILL"
                     # The common station datum is a second float32 write.
                     # A thin ear may lose its sign only at that last write.
                     orientation = base
@@ -822,11 +701,11 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
                         # Avoid a preliminary move driven by one arbitrary
                         # tessellation. All ears get a single shared correction.
                         orient = False
-                    if target or orient:
+                    if orient:
                         # Wait for the final layout. Blender's temporary island
                         # offsets and rotation are not the final float32 grid.
                         widths = [w for f in fs for w in [_width([xyz[v] for v in faces[f]])] * len(triangles[f])]
-                        repairs[island] = snapshot, sites, rings, orient, target, contacts, widths
+                        repairs[island] = snapshot, sites, rings, contacts, widths
                         checks[island] = points, tris, coords
         except OverflowError:
             candidate, reason = None, "FLOAT32_OVERFLOW"
@@ -868,7 +747,7 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
                 raise
             active = kept
             continue
-        rejected, corrected, reoriented, measured = {}, set(), set(), {}
+        rejected, reoriented, measured = {}, set(), {}
         output = dict(output)
         for island in active:
             points, tris, coords = checks[island]
@@ -876,17 +755,10 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
             before = _score(points, tris, seed_map)
             stored = [output[f][i] for f, i in coords]
             if island in repairs:
-                snapshot, sites, rings, orient, target, contacts, widths = repairs[island]
-                fixed, quality = None, before
-                if orient:
-                    fixed, quality = _best_orientation(points, tris, stored, before, widths)
-                    if fixed:
-                        reoriented.add(island)
-                if target and quality and not (quality.flipped or quality.collapsed):
-                    improved = _restore_precision(points, tris, fixed or stored, target, quality)
-                    if improved:
-                        fixed, quality = improved
-                        corrected.add(island)
+                snapshot, sites, rings, contacts, widths = repairs[island]
+                fixed, quality = _best_orientation(points, tris, stored, before, widths)
+                if fixed:
+                    reoriented.add(island)
                 if fixed is None:
                     rejected[island] = "STORED_QUALITY"
                     continue
@@ -928,7 +800,7 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
         active.difference_update(rejected)
     else:
         output, info = dict(original), base_info
-        corrected, reoriented, measured = set(), set(), {}
+        reoriented, measured = set(), {}
     proposals = {}
     for island, chart in contours.items():
         stored = chart.values(output)
@@ -1005,8 +877,6 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
         info = layout.measure(output, info["charts"])
     for island in reoriented:
         diagnostics[island] = f"LOCAL_ORIENTATION {diagnostics[island]}"
-    for island in corrected:
-        diagnostics[island] = f"LOCAL_PRECISION {diagnostics[island]}"
     for island in slit_updates.intersection(proposals):
         diagnostics[island] = f"LOCAL_SLIT_BANKS {diagnostics.get(island, 'BASE_FILL')}"
     if released_runs is not None:

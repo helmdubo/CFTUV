@@ -158,7 +158,9 @@ def test_thin_neighbours_agree_on_a_long_shared_diagonal():
 
 
 @pytest.mark.parametrize("height,uv,unresolved", [
-    (.5, "flat", 1), (1., "flat", 1), (1.01, "flat", 0), (2 ** 22, "flat", 0),  # in stored steps of the sheet
+    # In stored steps of the sheet: a request rounds to the nearest step, a half step up.
+    (.49, "flat", 1), (.5, "flat", 0), (.51, "flat", 0), (1., "flat", 0), (2 ** 22, "flat", 0),
+    (1.49, "step", 1), (1.51, "step", 0),  # one step stored
     (.5, "point", 0),  # the longest edge is lost as well
 ])
 def test_only_a_height_below_the_stored_step_excuses_a_collapse(height, uv, unresolved):
@@ -166,11 +168,21 @@ def test_only_a_height_below_the_stored_step_excuses_a_collapse(height, uv, unre
     step = 2. ** -23
     # Near the origin the source height is exact: only the sheet can lose it.
     thin = ((0., 0., 0.), (1., 0., 0.), (.5, height * step, 0.))
-    flat = {"flat": ((0., v), (1., v), (.5, v)), "point": ((.5, v),) * 3}[uv]
+    flat = {"flat": ((0., v), (1., v), (.5, v)), "step": ((0., v), (1., v), (.5, v + step)),
+            "point": ((.5, v),) * 3}[uv]
     sound = (0, 0, XYZ, UV[:3])
     q = measure_uv_quality([sound, (0, 1, thin, flat)])[0]
-    assert (q.collapsed, q.unresolved, q.invalid_faces) == (1, unresolved, {1})
-    assert measure_uv_quality([(0, 1, thin, flat)])[0].unresolved == 0  # no sound triangle, no density
+    # Unresolved is no collapse: valid, without a stretch sample. A taller source stays COLLAPSED_UV.
+    assert (q.collapsed, q.unresolved, q.invalid_faces) == (1 - unresolved, unresolved, {1} - {unresolved})
+    alone = measure_uv_quality([(0, 1, thin, flat)])[0]  # no sound triangle, no density
+    assert (alone.collapsed, alone.unresolved) == (1, 0)
+
+
+def test_the_storage_height_is_the_step_across_the_uv_edge_or_the_half_widths_of_tip_and_end():
+    # UV: v steps by 2 ** -22 at 3; across an edge along u only the v step counts.
+    assert uv_quality.storage_height(((0., 1.), (2., 1.), (1., 3.)), 2) == 2. ** -22
+    # Source: the half width of the tip at y = 3 and of the coarser end at y = 1, along the altitude.
+    assert uv_quality.storage_height(((0., 1., 0.), (2., 1., 0.), (1., 3., 0.)), 2) == 2. ** -23 + 2. ** -24
 
 
 def test_a_source_height_inside_its_own_rounding_excuses_a_collapse_and_a_flip_is_never_excused():
@@ -182,7 +194,7 @@ def test_a_source_height_inside_its_own_rounding_excuses_a_collapse_and_a_flip_i
     sound = (0, 0, XYZ, tuple((x / 4, y / 4) for x, y in UV[:3]))
     u = [(x - thin[2][0]) / 4 for x, _, _ in thin]
     q = measure_uv_quality([sound, (0, 1, thin, tuple((x, v) for x in u))])[0]
-    assert (q.collapsed, q.unresolved, q.flipped) == (1, 1, 0)
+    assert (q.collapsed, q.unresolved, q.flipped, q.invalid_faces) == (0, 1, 0, frozenset())
     sides = [measure_uv_quality([sound, (0, 1, thin, ((u[0], v + s * 1.e-6), (u[1], v), (u[2], v)))])[0] for s in (1, -1)]
     assert sorted(q.flipped for q in sides) == [0, 1] and not any(q.unresolved for q in sides)
 

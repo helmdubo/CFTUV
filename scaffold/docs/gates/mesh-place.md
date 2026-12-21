@@ -71,7 +71,7 @@
       масштабах. `xfail(strict=True)` с причиной на main.
       Приёмка: на main падают ровно по заявленной причине.
       Итог: `test_uv_quality_place.py`, 13 зелёных, 24 xfail; `--runxfail` на main — 24 падения по месту.
-- [ ] **S2 Одно правило и ремонты.** Файлы: `layer_5_runtime/uv_quality.py`,
+- [x] **S2 Одно правило и ремонты.** Файлы: `layer_5_runtime/uv_quality.py`,
       `layer_5_runtime/quilt_fill.py`, `cftuv/scaffold_uv_operator.py` (мера и
       ремонты, которые ею себя проверяют, — один срез). Сделать: UV-высота ≤
       шага: запрос источника (высота 3D × плотность) > шага — COLLAPSED_UV;
@@ -81,7 +81,8 @@
       ориентации видит перенесённое схлопывание как `collapsed`. Тесты про
       `unresolved` и LOCAL_PRECISION переворачиваются по строкам стража.
       Приёмка: xfail S1 сняты; полный набор зелёный; бюджеты не растут.
-      Итог:
+      Итог: `storage_height`; COLLAPSED_UV, если запрос, округлённый к шагу, выше хранимой высоты; зелёно, бюджеты ↓.
+      Расширено координатором: `test_scaffold_belt_cut.py`, смысл `unresolved`.
 - [ ] **S3 Те же правила в развёртке.** Файлы: `layer_5_runtime/conformal.py`,
       `layer_5_runtime/relief_fill.py`. Сделать: `conformal.py:100` читает
       `_source_metric`, не правило полуширин; `conformal.py:237` и
@@ -116,5 +117,4 @@
 Круг 2:
 
 ## Стоп
-S2 попытка 1 откатан (`E:/CFTUV-builds/2026-12-21/mesh-place/stop-S2/`).
-Решение по Advisor: sliver — форма, не трогать; одношаговый ремонт — `unresolved`.
+S2-стоп (`…/mesh-place/stop-S2/`) снят решением: sliver — форма; одношаговый ремонт — `unresolved`.

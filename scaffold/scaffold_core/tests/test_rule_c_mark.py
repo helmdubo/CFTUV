@@ -312,7 +312,7 @@ KNOWN_ERROR_DECISIONS = {
 ERROR_NAME = re.compile(r"(^|_)(error|errors|uncertainty|roundoff)(_|$)", re.I)
 ERROR_MEASURES = {"float32_radius", "direction_roundoff", "straight_chord_error", "radius", "float32_half_widths",
                   "polygon_vector_error", "surface_turn_error", "tangent_mismatch", "max_station_error",
-                  "storage_step"}
+                  "storage_step", "storage_height"}
 
 
 def _error_valued(node):

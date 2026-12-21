@@ -119,28 +119,11 @@ def test_an_exactly_flat_ear_has_one_outcome_at_every_place(height):
         assert collapse_outcome(q) == expected
 
 
-_REASON = ("uv_quality.py:433 calls a UV triangle collapsed only when |signed| <= 1e-12 * edge**2, "
-           "~20 bits below the float32 step: an ear one float32 step off flat, as Blender leaves it at "
-           "(100, 100, 0), counts as sound and its stretch depends on the place")
-
-
-def _ear_stored(height, places):
-    """Does the 3D ear keep a height at any of the places, so that its UV decides?"""
-    return any(xyz[EAR][0] != xyz[1][0] for xyz in (pentagon(height, place, "flat")[0] for place in places))
-
-
-def _xfail_where_the_ear_is_stored(cases):
-    return [pytest.param(*case, marks=pytest.mark.xfail(strict=True, reason=_REASON))
-            if _ear_stored(case[0], PLACES if len(case) == 1 else case[1:]) else pytest.param(*case)
-            for case in cases]
-
-
-@pytest.mark.parametrize("height", _xfail_where_the_ear_is_stored([(h,) for h in HEIGHTS]))
+@pytest.mark.parametrize("height", HEIGHTS)
 def test_an_ear_one_step_off_flat_has_one_outcome_at_every_place(height):
     assert_same(height, [(place, "step") for place in PLACES], collapse=height not in BAND)
 
 
-@pytest.mark.parametrize("height,place", _xfail_where_the_ear_is_stored(
-    [(h, place) for h in HEIGHTS for place in PLACES]))
+@pytest.mark.parametrize("height,place", [(h, place) for h in HEIGHTS for place in PLACES])
 def test_an_ear_flat_or_one_step_off_flat_has_one_outcome(height, place):
     assert_same(height, [(place, "flat"), (place, "step")], collapse=True)

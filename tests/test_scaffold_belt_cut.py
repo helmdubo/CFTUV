@@ -298,11 +298,11 @@ def test_failed_planning_or_placement_does_not_allocate_a_map(host, case, step, 
 def test_a_triangle_below_the_stored_step_is_a_warning_and_one_more_collapse_is_a_refusal(host):
     h = host("plain")
     q = h.quality["plain"]
-    q.collapsed = q.unresolved = 1
+    q.collapsed, q.unresolved = 0, 1
     capture = {}
     h.build(True, capture)
     assert h.info["quality"]["plain"]["verdict"] == "WARNING" and h.info["quality"]["plain"]["unresolved"] == 1
-    q.collapsed = 2
+    q.collapsed = 1
     with pytest.raises(ValueError, match="QUILT_INVALID_UV"):
         h.build(True, {})
 
