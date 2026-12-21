@@ -176,9 +176,10 @@ def _find(parent, item):
     return item
 
 
-def _bridges(links):
-    """The links (key, a, b) that lie on no cycle: Tarjan's low points over a graph with parallel links."""
-    near, rank, low, bridges = defaultdict(list), {}, {}, set()
+def _blocks(links):
+    """The keys of the links (key, a, b) by blocks, the parts in which every two links lie on one simple cycle:
+    Hopcroft and Tarjan over a graph with parallel links. Two parallel links are a cycle; a block of one is a bridge."""
+    near, rank, low, edges, blocks = defaultdict(list), {}, {}, [], []
     for key, a, b in links:
         near[a].append((b, key))
         near[b].append((a, key))
@@ -195,16 +196,20 @@ def _bridges(links):
                 if stack:
                     parent = stack[-1][0]
                     low[parent] = min(low[parent], low[node])
-                    if low[node] > rank[parent]:
-                        bridges.add(via)
+                    if low[node] >= rank[parent]:  # the parent cuts the links pushed since `via` off the rest
+                        cut = edges.index(via)
+                        blocks.append(set(edges[cut:]))
+                        del edges[cut:]
             elif step[1] != via:
                 other, key = step
-                if other in rank:
-                    low[node] = min(low[node], rank[other])
-                else:
+                if other not in rank:
                     rank[other] = low[other] = len(rank)
+                    edges.append(key)
                     stack.append((other, key, iter(near[other])))
-    return bridges
+                elif rank[other] < rank[node]:  # a link back to an ancestor, pushed once from below
+                    low[node] = min(low[node], rank[other])
+                    edges.append(key)
+    return blocks
 
 
 def _keeper_order(context, panels, seams):
@@ -245,8 +250,8 @@ def _panel_rings(context, structure):
     """Each ring of panels (DD-55) in source order, with its patches.
 
     Links: the seams without a directive between a patch without a frame and a frameless or rigid patch. Two or more
-    panels lie on one cycle of links when they share a part of the links left after the bridges. Two panels joined
-    by a path of rigid seams no filter splits, through any rigid patches, make it no ring of panels.
+    panels lie on one cycle of links when they lie in one block of the links: a simple cycle passes through both. Two
+    panels joined by a path of rigid seams no filter splits, through any rigid patches, make it no ring of panels.
     """
     top, rigidity = context.topology_snapshot, seam_rigidity(context)
     rigid, framed = rigidity.planar_patch_ids - rigidity.warped_patch_ids, framed_patch_ids(rigidity, structure)
@@ -255,7 +260,7 @@ def _panel_rings(context, structure):
     split = {d.seam for d in directives if d.kind is SeamDirectiveKind.SPLIT}
     said = {d.seam for d in directives}
     place = {p: i for i, p in enumerate(top.patches)}  # Layer 1 keeps the patches in source order (first face)
-    parts, paths, loose = ({p: p for p in top.patches} for _ in range(3))
+    paths = {p: p for p in top.patches}
     links = []
     for a in context.relation_snapshot.patch_adjacencies.values():
         pair = a.first_patch_id, a.second_patch_id
@@ -265,31 +270,30 @@ def _panel_rings(context, structure):
             paths[_find(paths, pair[0])] = _find(paths, pair[1])
         if allowed.issuperset(pair) and not rigid.issuperset(pair) and (a.chain_id, frozenset(pair)) not in said:
             links.append(a)
-    bridged = _bridges((a.id, a.first_patch_id, a.second_patch_id) for a in links)
-    links = [a for a in links if a.id not in bridged]
-    sides, members = defaultdict(list), defaultdict(set)  # per part: (seam, panel, frameless patch); patches
-    for a in links:
-        parts[_find(parts, a.first_patch_id)] = _find(parts, a.second_patch_id)
-        if framed.isdisjoint((a.first_patch_id, a.second_patch_id)):
-            loose[_find(loose, a.first_patch_id)] = _find(loose, a.second_patch_id)
-    for a in links:
-        members[_find(parts, a.first_patch_id)].update((a.first_patch_id, a.second_patch_id))
-        for panel, free in ((a.first_patch_id, a.second_patch_id), (a.second_patch_id, a.first_patch_id)):
-            if panel in rigid:
-                sides[_find(parts, panel)].append((a, panel, free))
-    order = chain_order(top, context.source_snapshot)
-    for root in dict.fromkeys(_find(parts, p) for p in top.patches if _find(parts, p) in sides):
-        seams = sides[root]
+    rings = []
+    for block in _blocks((a.id, a.first_patch_id, a.second_patch_id) for a in links):
+        ring = [a for a in links if a.id in block]
+        members = {p for a in ring for p in (a.first_patch_id, a.second_patch_id)}
+        seams = [(a, panel, free) for a in ring for panel, free in ((a.first_patch_id, a.second_patch_id),
+                                                                  (a.second_patch_id, a.first_patch_id))
+                 if panel in rigid]  # (seam, panel, frameless patch)
         panels = sorted({p for _, p, _ in seams}, key=place.get)
         if len(panels) < 2 or len({_find(paths, p) for p in panels}) < len(panels):
             continue
+        loose = {p: p for p in members}
+        for a in ring:
+            if framed.isdisjoint((a.first_patch_id, a.second_patch_id)):
+                loose[_find(loose, a.first_patch_id)] = _find(loose, a.second_patch_id)
+        rings.append((min(map(place.get, members)), links.index(ring[0]), seams, panels, loose, frozenset(members)))
+    order = chain_order(top, context.source_snapshot)
+    for *_, seams, panels, loose, members in sorted(rings):  # source order; the index of the first link is unique
         panels, key, tie, notes = _keeper_order(context, panels, seams)
         touching = defaultdict(set)
         for _, panel, free in seams:
             touching[_find(loose, free)].add(panel)
         owner = {part: next(p for p in panels if p in near) for part, near in touching.items()}  # the keeper first
         openings = sorted({a.chain_id for a, panel, free in seams if owner[_find(loose, free)] != panel}, key=order.get)
-        yield PanelRing(panels[0], tuple(panels[1:]), tuple(openings), key, tie, notes), frozenset(members[root])
+        yield PanelRing(panels[0], tuple(panels[1:]), tuple(openings), key, tie, notes), members
 
 
 def _support_normal(geo, seam, patch):

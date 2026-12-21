@@ -23,7 +23,7 @@ from scaffold_core.pipeline import seam_plan
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.seam_plan import cycle_proposals, framed_patch_ids
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
-from scaffold_core.tests.fixtures.panel_rings import box, hanging_fin, rounded_wall
+from scaffold_core.tests.fixtures.panel_rings import box, figure_eight, hanging_fin, rounded_wall
 from scaffold_core.tests.fixtures.planning import plan_quilts
 from scaffold_core.tests.test_bevel_joins import _curved_input
 from scaffold_core.tests.test_fillet_order import _corner
@@ -66,7 +66,7 @@ KEEPERS = {
 
 def _plan(variant, value, up=(0., 0., 1.), shift=None):
     source, roles = (box(value) if variant == "box" else hanging_fin(value) if variant == "fin"
-                     else rounded_wall(variant, value, shift))
+                     else figure_eight() if variant == "eight" else rounded_wall(variant, value, shift))
     context = run_pass_2_features(run_pass_1_relations(run_pass_0(source)), FeatureOptions(straighten_strips=False))
     plan = plan_quilts(run_pass_3_filters(context, FilterOptions(up)))
     patches = plan.context.topology_snapshot.patches
@@ -266,6 +266,27 @@ def test_a_panel_hanging_on_a_bridge_is_no_part_of_a_ring(ring):
     assert {names[p] for p in proposal.scope.patch_ids} == {"f0", "g", "w1", "w2"}
     assert {names[proposal.evidence.keeper], *(names[p] for p in proposal.evidence.cut_off)} == {"f0", "g"}
     assert hanging.chain_id not in proposal.evidence.openings and ["f85"] in pieces
+
+
+def test_two_rings_meeting_in_one_frameless_wall_are_no_ring_of_panels():
+    # A figure eight: no bridge in the links, yet no simple cycle passes through both panels.
+    plan, names, _ = _plan("eight", None)
+    rigidity, structure = seam_rigidity(plan.context), inspect_chain_structure(plan.context)
+    walls = {p for p, n in names.items() if n[0] in "WX"}
+    assert len(walls) == 5 and not walls & framed_patch_ids(rigidity, structure)
+    assert {names[p] for p in rigidity.planar_patch_ids - rigidity.warped_patch_ids} == {"P1", "P2"}
+    assert _ring(plan) is None
+    cycles = {p.evidence.cut for p in plan.accepted if p.scope.kind == "CYCLE_CUT"}
+    plain = build_islands(plan.context, transitions=structure.transitions, openings=cycles)
+    assert len(cycles) == 2 and [(d.chain_id, d.outcome, d.reason) for d in plan.topology.assembly.decisions] == [
+        (d.chain_id, d.outcome, d.reason) for d in plain.decisions]
+    assert [q.patch_ids for q in plan.topology.assembly.islands] == [q.patch_ids for q in plain.islands]
+
+
+def test_two_parallel_links_are_a_cycle_and_one_link_a_bridge():
+    blocks = seam_plan._blocks([("a", "p", "q"), ("b", "p", "q"), ("c", "q", "r"), ("d", "r", "s"), ("e", "s", "q")])
+    assert sorted(map(sorted, blocks)) == [["a", "b"], ["c", "d", "e"]]
+    assert seam_plan._blocks([("a", "p", "q")]) == [{"a"}]
 
 
 @pytest.mark.parametrize("requested", [False, True])
