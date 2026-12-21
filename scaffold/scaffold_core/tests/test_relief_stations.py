@@ -178,7 +178,6 @@ def test_a_row_of_the_solve_gives_way_to_the_stations():
 def test_no_automatic_claim_over_explicit_guide_or_flat_wall():
     assert not plan_quilts(wall(amplitude=0.)).station_plans
     plan = plan_quilts(wall())
-    assert not plan_quilts(wall(), automatic=False).station_plans
     proposals, diagnostics = plan_stations(plan.context, plan.topology, {plan.topology.assembly.islands[0].id})
     assert not proposals and diagnostics[0].startswith("RELIEF_EXISTING_GUIDE")
 

@@ -18,6 +18,7 @@ from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_
 from scaffold_core.tests.fixtures.planning import plan_quilts
 from scaffold_core.tests.test_bevel_joins import _corner, _curved_input
 from scaffold_core.tests.test_profile_rails import _ring
+from scaffold_core.tests.test_relief_stations import wall
 from scaffold_core.tests.test_slope_bands import _pitch
 from scaffold_core.tests.test_wall_belts import _single_defect
 from scaffold_core.user_filters.model import FilterOptions
@@ -54,23 +55,23 @@ def _profile():
     return run_pass_3_filters(features, FilterOptions((0., 0., 1.))), None
 
 
-@pytest.mark.parametrize("source, automatic, route", (
-    (_corner, True, "JOIN_BEVELS"),
-    (_curved_input, True, "BELT_CUT"),
-    (_profile, True, "STRUCTURAL_BANDS"),
-    (_profile, False, "PASS_3"),
-    (lambda: (_single_defect(), None), True, "STRUCTURAL_BANDS"),
+@pytest.mark.parametrize("source, route", (
+    (_corner, "JOIN_BEVELS"),
+    (_curved_input, "BELT_CUT"),
+    (_profile, "STRUCTURAL_BANDS"),
+    (lambda: (wall(amplitude=0.), None), "PASS_3"),
+    (lambda: (_single_defect(), None), "STRUCTURAL_BANDS"),
 ))
-def test_plan_then_solve_reuses_the_only_assembly(source, automatic, route, calls, monkeypatch):
+def test_plan_then_solve_reuses_the_only_assembly(source, route, calls, monkeypatch):
     context, binding = source()
-    plan = plan_quilts(context, binding, automatic=automatic)
+    plan = plan_quilts(context, binding)
     assert calls == PLANNED
     assert plan.route == route
     if plan.belt:
         assert len(set(plan.belt_islands)) == 2
         assert plan.belt.outer_cuts <= set(plan.topology.uv_cut_chain_ids)
     if source is _profile:
-        assert len(plan.profiles.proposals) == (4 if automatic else 0)
+        assert len(plan.profiles.proposals) == 4
     with pytest.raises(FrozenInstanceError):
         plan.topology = None
 
@@ -81,7 +82,7 @@ def test_plan_then_solve_reuses_the_only_assembly(source, automatic, route, call
                  "bevel_proposals", "cycle_proposals", "resolve_seams",
                  "slope_axes", "wall_belt_islands", "plan_profile_rails"):
         monkeypatch.setattr(quilt_plan, name, replan)
-    result, notes = quilt_plan.solve_quilts(plan, structural_rows=automatic)
+    result, notes = quilt_plan.solve_quilts(plan, structural_rows=True)
     assert calls == SOLVED
     assert result.assembly is plan.topology.assembly
     assert result.uv_cut_chain_ids is plan.topology.uv_cut_chain_ids

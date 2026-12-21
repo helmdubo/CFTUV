@@ -155,7 +155,7 @@ def test_one_plan_one_solve_one_write(host, case, straighten, observe):
     assert api.layout.call_args.args[1] is h.result
     assert api.layout.call_args.kwargs["mode"] == "NEAREST"  # the wall cut's height mode never reaches the buttons
     up, = (call.args[1] for call in api.passes.run_pass_3_filters.call_args_list)
-    assert vars(up) == {"world_up": (0., 0., 1.)}  # both buttons: the vertical of the scene
+    assert vars(up) == {"world_up": (0., 0., 1.)}  # both buttons and a script: the vertical of the scene
     assert api.layout.call_args.kwargs["band_axes"] == dict(plan.axes)
     assert api.layout.call_args.kwargs["belt_anchors"] == (plan.belt.anchors if plan.belt else ())
     expected = dict(preserve_flags=True, layout=h.info["layout"], constrained=True, strip_rows=straighten)

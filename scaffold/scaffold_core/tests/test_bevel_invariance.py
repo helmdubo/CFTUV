@@ -107,7 +107,7 @@ def _check_uv(source, result, charts, up):
 def test_bevel_preserves_corner_structure_and_quilt_direction(segments, reverse, up, owner):
     names, context, binding = _corner(segments, reverse)
     filtered = run_pass_3_filters(run_pass_2_features(context), FilterOptions(up))
-    plan = plan_quilts(filtered, binding, automatic=True)
+    plan = plan_quilts(filtered, binding)
     result, _ = solve_quilts(plan, structural_rows=True)
     assert not result.has_invalid_skeleton(result.assembly.island_by_patch_id.values())
     patches = tuple(dict.fromkeys(result.patch_by_source_face[f] for f in names[1:-1]))
