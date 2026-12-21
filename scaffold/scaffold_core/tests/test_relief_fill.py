@@ -13,7 +13,7 @@ import pytest
 from scaffold_core.layer_5_runtime import quilt_fill as fill, relief_fill
 from scaffold_core.layer_5_runtime.constraints import LevelAnchor
 from scaffold_core.layer_5_runtime.relief_fill import contour_checks, contour_fold, guard_contours
-from scaffold_core.layer_5_runtime.uv_quality import score_chart, stored_uv
+from scaffold_core.layer_5_runtime.uv_quality import score_chart, storage_step, stored_uv
 
 
 PENTAGON = (0, 1, 2, 3, 4)
@@ -51,6 +51,21 @@ def test_float32_ambiguous_source_does_not_waive_the_uv_check():
     seed[1] = (1., 1.02)
     _, reason = _guard(xy, [PENTAGON], seed, {})
     assert reason.endswith("1 UNCERTAIN 1")
+
+
+def test_an_alternative_ear_one_float32_step_high_is_collapsed_and_repaired():
+    xy = [(u, v + 1.) for u, v in XY]
+    checks, _, _ = contour_checks([(*p, 0.) for p in xy], ACTUAL, [PENTAGON], lambda _: ALT)
+    folds = []
+    for depth in (1, 8):
+        seed = [*xy]
+        seed[1] = (1., 1. - depth * storage_step(1.))
+        folds.append(contour_fold(checks, seed))
+    # The ear (0, 1, 2) keeps one stored step of a tenth-unit request: collapsed. Eight steps stay a sound ear.
+    assert folds == [True, False]
+    seed[1] = (1., 1. - storage_step(1.))
+    fixed, _ = _guard(xy, [PENTAGON], seed, {})
+    assert 1. - fixed[1][1] > storage_step(1.)
 
 
 def test_face_order_does_not_select_a_different_common_target():

@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from operator import index
 
 from scaffold_core.layer_5_runtime.axis_solve import merge_sites
+from scaffold_core.layer_5_runtime.uv_quality import _source_metric, score_chart
 
 try:
     import numpy as np
@@ -94,11 +95,11 @@ def _metric(xyz, tri):
     # in the source frame with edge 0→1 on the first axis.
     a, b, c = xyz[tri].transpose(1, 0, 2)
     ab, ac = b - a, c - a
+    # The one source rule of the quality measure: zero area, not a height within float32 half widths.
+    if not all(_source_metric(points)[0] for points in xyz[tri].tolist()):
+        raise _Reject("DEGENERATE_SOURCE")
     area = np.linalg.norm(np.cross(ab, ac), axis=1)
     length = np.linalg.norm(ab, axis=1)
-    longest_sq = np.maximum.reduce((length ** 2, np.sum(ac * ac, axis=1), np.sum((b - c) ** 2, axis=1)))
-    if np.any(area <= 1.e-12 * longest_sq):
-        raise _Reject("DEGENERATE_SOURCE")
     projection = np.sum(ac * ab, axis=1) / length
     height = area / length
     gx = np.stack((-height, height, np.zeros_like(height)), axis=1)
@@ -229,12 +230,12 @@ def _signed(x, tri):
     return ab[:, 0] * ac[:, 1] - ab[:, 1] * ac[:, 0]
 
 
-def _validate(x, original, tri, ordered, straight, allow_existing_flips):
+def _validate(x, result, xyz, original, tri, ordered, straight, allow_existing_flips):
     if not np.isfinite(x).all():
         raise _Reject("NONFINITE_RESULT")
     signed = _signed(x, tri)
-    edges = x[tri] - x[np.roll(tri, 1, axis=1)]
-    if np.any(np.abs(signed) <= 1.e-12 * np.sum(edges * edges, axis=2).max(axis=1)):
+    # The quality measure's COLLAPSED_UV on the written map: a height within its float32 step below the request.
+    if score_chart(xyz.tolist(), tri.tolist(), result.tolist(), track_pairs=False).collapsed:
         raise _Reject("COLLAPSED_UV")
     if np.any((signed < 0) & ((_signed(original, tri) >= 0) | (not allow_existing_flips))):
         raise _Reject("FLIPPED_UV")
@@ -330,8 +331,8 @@ def solve_conformal(
             x = (fixed + scale * guess)[labels]
             if np.max(np.abs(x - previous)) < 1.e-10:
                 break
-        _validate(x, uv0, tri, ordered, straight, allow_existing_flips)
         result = np.where(np.isfinite(pins[labels]), pins[labels], x * span + center)
+        _validate(x, result, points, uv0, tri, ordered, straight, allow_existing_flips)
         return ConformalResult(tuple(map(tuple, result.tolist())), None, iterations, steps)
     except _Reject as error:
         return ConformalResult(source, str(error), iterations, steps)

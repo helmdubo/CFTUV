@@ -24,7 +24,7 @@ from scaffold_core.layer_2_geometry.measures import (
 from scaffold_core.layer_3_relations.roundoff import relative_match
 from scaffold_core.layer_5_runtime.axis_solve import component_roots
 from scaffold_core.layer_5_runtime.uv_quality import (
-    score_chart, signed_double_area as _area, source_area, storage_step, stored_uv,
+    score_chart, signed_double_area as _area, source_area, storage_height, storage_step, stored_uv,
 )
 
 # Bound the scratch tessellation work per contour and the local float-grid search.
@@ -64,6 +64,15 @@ def _span(points, tri):
     return max(dist(points[i], points[tri[j-1]]) for j, i in enumerate(tri))
 
 
+def _storage_area(uv, tri):
+    """Double area a stored ear can hide: its float32 step across the longest edge, times that edge."""
+    p = [uv[i] for i in tri]
+    # The tip opposite the longest edge, ties as the quality measure breaks them.
+    edges = [dist(p[k-2], p[k-1]) for k in (2, 1, 0)]
+    run = max(edges)
+    return storage_height(p, 2 - edges.index(run)) * run if run else 0.
+
+
 def _target(points, ring, seed):
     # Orthogonally project the *current coordinates* onto the affine images
     # of the polygon's best fitting plane. No diagonal participates in the fit.
@@ -94,7 +103,7 @@ def _steps(uv, seed, roles, locked, tri, target, limits):
         norm = fsum(gradient[i]**2 for i in group)
         # Project to intrinsic height, or the nearest positive stored area
         # if incident constraints compete for a common tip.
-        margin = (1.e-12 * _span(uv, tri)**2 +
+        margin = (_storage_area(uv, tri) +
                   .5 * fsum(storage_step(uv[i][k]) * abs(gradient[i]) for i in group))
         for goal in (max(margin, target), margin):
             trial = uv.copy()
@@ -109,9 +118,10 @@ def _steps(uv, seed, roles, locked, tri, target, limits):
             yield trial
 
 
-def _winding_deficit(area, source, span):
-    # A zero source area may remain zero. Every resolved ear must be positive.
-    threshold = 1.e-12 * span**2 if source else 0.
+def _winding_deficit(uv, tri, source):
+    # A zero source area may remain zero. Every resolved ear must be positive beyond its stored step.
+    area = _area(uv, tri)
+    threshold = _storage_area(uv, tri) if source else 0.
     if area < 0 or (source and area <= threshold):
         return threshold - area
     return None
@@ -130,7 +140,7 @@ def _positive(points, start, roles, locked, cells, limits):
     def rank(uv):
         bad = []
         for tri, span, goal in rows:
-            deficit = _winding_deficit(_area(uv, tri), goal, span)
+            deficit = _winding_deficit(uv, tri, goal)
             if deficit is not None:
                 bad.append((deficit / span, span, goal, tri))
         if not bad:
@@ -273,7 +283,7 @@ def support_contours(points, triangles, roles, cyclic):
 
 def _failed(cells, uv):
     for tri, area in cells.items():
-        if _winding_deficit(_area(uv, tri), area, _span(uv, tri)) is not None:
+        if _winding_deficit(uv, tri, area) is not None:
             yield tri
 
 
