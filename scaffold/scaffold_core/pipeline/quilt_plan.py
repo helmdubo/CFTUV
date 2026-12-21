@@ -92,7 +92,9 @@ def assemble_quilts(prepared: QuiltInput) -> QuiltPlan:
     belts = tuple(p.evidence for p in prepared.proposals if p.scope.kind == "WALL_BELT")
     # Only now are the joined supports known. A second rim of the same
     # physical belt may require isolating an inclined end as a whole.
-    cycles = tuple(cycle_proposals(context, structure)) if structure else ()
+    opened = tuple(cycle_proposals(context, structure)) if structure else ()
+    cycles = tuple(p for p in opened if p.scope.kind == "CYCLE_CUT")
+    panels = {k for p in opened if p.scope.kind == "PANEL_RING" for k in p.evidence.openings}
     notes, refinements = list(prepared.notes), []
     notes.extend(f"CYCLE_CUT_DEFAULT_SOURCE_ORDER {p.evidence.cut}"
                  for p in cycles if p.evidence.default_by_source)
@@ -109,12 +111,15 @@ def assemble_quilts(prepared: QuiltInput) -> QuiltPlan:
                 notes.append(f"{exc} {opening}")
     context, refined = resolve_seams(context, refinements)
     cuts = tuple(replace(p.evidence, plan=context) for p in refined)
-    openings = {p.evidence.cut for p in cycles} - {cut.previous_cut for cut in cuts}
+    openings = {p.evidence.cut for p in cycles} - {cut.previous_cut for cut in cuts} | panels
     assembly = build_islands(context, transitions=structure.transitions if structure else (), openings=openings)
     tied = [d.chain_id for d in assembly.decisions if d.priority_tie]
     if tied:
         notes.append(f"SEAM_PRIORITY_TIE {len(tied)} SOURCE_ORDER")
     notes.extend(f"FRAME_TRANSFER_REFUSED {key} {reason}" for key, reason in assembly.transfer_refusals)
+    # An opening is sewn last, not kept cut: where the keeper refused a wall, a panel cut off took it.
+    notes.extend(f"PANEL_RING_OPENING_SEWN {d.chain_id}" for d in assembly.decisions
+                 if d.accepted and d.chain_id in panels)
     topology = compile_quilt_topology(context.topology_snapshot, assembly)
     joined = check_bevel_joins(topology, binding, notes=notes) if binding else frozenset()
     parts = tuple(part for cut in cuts for part in cut.validate(topology))
@@ -133,7 +138,7 @@ def assemble_quilts(prepared: QuiltInput) -> QuiltPlan:
         stations, messages = plan_stations(context, topology, checked.union(walls))
         notes.extend(messages)
         profiles, stations = resolve_profile_levels(profiles, stations, notes)
-    accepted = prepared.proposals + cycles + refined + tuple(
+    accepted = prepared.proposals + opened + refined + tuple(
         SeamProposal(proposal_scope(top, "PROFILE_RAIL", (p.patch_id,)), (), p) for p in profiles.proposals
     )
     return QuiltPlan(context, topology, binding, cuts, parts, slopes, tuple(axes.items()),

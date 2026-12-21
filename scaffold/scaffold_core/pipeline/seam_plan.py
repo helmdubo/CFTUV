@@ -17,6 +17,7 @@ from scaffold_core.layer_2_geometry.measures import dot, normalize
 from scaffold_core.layer_3_relations.belts import Panels
 from scaffold_core.layer_3_relations.line_lattice import chain_order, source_order, walks
 from scaffold_core.layer_3_relations.roundoff import structural_match
+from scaffold_core.layer_5_runtime.islands import is_rigid_seam, seam_rigidity
 from scaffold_core.user_filters.build import rib_preference
 from scaffold_core.user_filters.model import (
     RULE_BEVEL_WITH_ITS_SURFACES, RULE_VERTICAL_APART_FROM_HORIZONTAL,
@@ -144,6 +145,112 @@ class CycleOpening:
     default_by_source: bool
 
 
+def framed_patch_ids(rigidity, structure):
+    """The one mark `framed` (DD-55): a rigid panel, or a patch a Transition develops, carries a frame."""
+    return (rigidity.planar_patch_ids - rigidity.warped_patch_ids) | {t.patch_id for t in structure.transitions}
+
+
+@dataclass(frozen=True)
+class PanelRing:
+    """How the plan opens a ring of panels (DD-55). The assembly sews the openings last; one sewn is noted."""
+
+    keeper: str
+    cut_off: tuple[str, ...]
+    openings: tuple[str, ...]
+    key: str
+    tie: bool
+
+
+def _find(parent, item):
+    while parent[item] != item:
+        parent[item] = parent[parent[item]]
+        item = parent[item]
+    return item
+
+
+def _bridges(links):
+    """The links (key, a, b) that lie on no cycle: Tarjan's low points over a graph with parallel links."""
+    near, rank, low, bridges = defaultdict(list), {}, {}, set()
+    for key, a, b in links:
+        near[a].append((b, key))
+        near[b].append((a, key))
+    for start in near:
+        if start in rank:
+            continue
+        rank[start] = low[start] = len(rank)
+        stack = [(start, None, iter(near[start]))]
+        while stack:
+            node, via, todo = stack[-1]
+            step = next(todo, None)
+            if step is None:
+                stack.pop()
+                if stack:
+                    parent = stack[-1][0]
+                    low[parent] = min(low[parent], low[node])
+                    if low[node] > rank[parent]:
+                        bridges.add(via)
+            elif step[1] != via:
+                other, key = step
+                if other in rank:
+                    low[node] = min(low[node], rank[other])
+                else:
+                    rank[other] = low[other] = len(rank)
+                    stack.append((other, key, iter(near[other])))
+    return bridges
+
+
+def _panel_rings(context, structure):
+    """Each ring of panels (DD-55) in source order, with its patches.
+
+    Links: the seams without a directive between a patch without a frame and a frameless or rigid patch. Two or more
+    panels lie on one cycle of links when they share a part of the links left after the bridges. Two panels joined
+    by a path of rigid seams no filter splits, through any rigid patches, make it no ring of panels.
+    """
+    top, rigidity = context.topology_snapshot, seam_rigidity(context)
+    rigid, framed = rigidity.planar_patch_ids - rigidity.warped_patch_ids, framed_patch_ids(rigidity, structure)
+    allowed = rigid | (top.patches.keys() - framed)
+    directives = context.filter_snapshot.directives if context.filter_snapshot else ()
+    split = {d.seam for d in directives if d.kind is SeamDirectiveKind.SPLIT}
+    said = {d.seam for d in directives}
+    place = {p: i for i, p in enumerate(top.patches)}  # Layer 1 keeps the patches in source order (first face)
+    parts, paths, loose = ({p: p for p in top.patches} for _ in range(3))
+    links = []
+    for a in context.relation_snapshot.patch_adjacencies.values():
+        pair = a.first_patch_id, a.second_patch_id
+        if pair[0] == pair[1]:
+            continue
+        if is_rigid_seam(rigidity, a.chain_id, *pair) and (a.chain_id, frozenset(pair)) not in split:
+            paths[_find(paths, pair[0])] = _find(paths, pair[1])
+        if allowed.issuperset(pair) and not rigid.issuperset(pair) and (a.chain_id, frozenset(pair)) not in said:
+            links.append(a)
+    bridged = _bridges((a.id, a.first_patch_id, a.second_patch_id) for a in links)
+    links = [a for a in links if a.id not in bridged]
+    sides, members = defaultdict(list), defaultdict(set)  # per part: (seam, panel, frameless patch); patches
+    for a in links:
+        parts[_find(parts, a.first_patch_id)] = _find(parts, a.second_patch_id)
+        if framed.isdisjoint((a.first_patch_id, a.second_patch_id)):
+            loose[_find(loose, a.first_patch_id)] = _find(loose, a.second_patch_id)
+    for a in links:
+        members[_find(parts, a.first_patch_id)].update((a.first_patch_id, a.second_patch_id))
+        for panel, free in ((a.first_patch_id, a.second_patch_id), (a.second_patch_id, a.first_patch_id)):
+            if panel in rigid:
+                sides[_find(parts, panel)].append((a.chain_id, panel, free))
+    order = chain_order(top, context.source_snapshot)
+    for root in dict.fromkeys(_find(parts, p) for p in top.patches if _find(parts, p) in sides):
+        seams = sides[root]
+        panels = sorted({p for _, p, _ in seams}, key=place.get)
+        if len(panels) < 2 or len({_find(paths, p) for p in panels}) < len(panels):
+            continue
+        keeper = panels[0]  # S3 chooses the keeper by the key of DD-55; until then the first in the source, a tie
+        touching = defaultdict(set)
+        for _, panel, free in seams:
+            touching[_find(loose, free)].add(panel)
+        owner = {part: keeper if keeper in near else next(p for p in panels if p in near)
+                 for part, near in touching.items()}
+        openings = sorted({k for k, panel, free in seams if owner[_find(loose, free)] != panel}, key=order.get)
+        yield PanelRing(keeper, tuple(panels[1:]), tuple(openings), "SOURCE_ORDER", True), frozenset(members[root])
+
+
 def _support_normal(geo, seam, patch):
     """Measure the incident side at this rail, even when the patch curves elsewhere."""
     uid = seam.first_patch_chain_id if seam.first_patch_id == patch else seam.second_patch_chain_id
@@ -242,7 +349,8 @@ def _wall_rings(context, structure):
 
 
 def cycle_proposals(context, structure):
-    """Choose where each wall ring opens, once, even when both its rims return. It asks for no directive."""
+    """Open each ring of panels, then choose where each other wall ring opens, once, even when both its rims
+    return. It asks for no directive."""
     top = context.topology_snapshot
     seams = {a.chain_id: a for a in context.relation_snapshot.patch_adjacencies.values()}
     rules = {d.chain_id: d for d in context.filter_snapshot.directives} if context.filter_snapshot else {}
@@ -250,7 +358,12 @@ def cycle_proposals(context, structure):
                for t in structure.transitions if t.origin == "BEVEL"}
     bridges.update({t.strip.patch.id: {r.use.chain_id for r in t.rail_a + t.rail_b}
                     for t in structure.bevel_transitions if t.supported})
+    rings = tuple(_panel_rings(context, structure))
+    for ring, patches in rings:
+        yield SeamProposal(proposal_scope(top, "PANEL_RING", patches, ring.openings), (), ring)
     for keys, rails in _wall_rings(context, structure).items():
+        if any({u.patch_id for u in rails} <= patches for _, patches in rings):
+            continue  # a ring of panels is opened by its panels (DD-56)
         opening = _support_opening(context, rails, bridges, rules, seams)
         if opening is None:
             continue

@@ -101,6 +101,37 @@ def box(corners=4, size=4., height=3., radius=.5, segments=4):
     return _source(f"box{corners}", p, faces, roles, seams)
 
 
+def hanging_fin(ring, height=3., radius=2.):
+    """An upright panel f0 closed by a wall without a frame: a straight run, a half circle of triangles and a
+    straight tail, split at the top into w1 and w2 (`ring`: by a flat panel g instead). The flat fin f85 hangs
+    under the middle of the tail of w2 on one seam."""
+    turns = [(radius, -radius), (radius, -radius / 2)] + [(radius * cos(radians(a)), radius * sin(radians(a)))
+                                                          for a in range(0, 181, 15)]
+    turns += [(-radius, -radius / 4), (-radius, -3 * radius / 4), (-radius, -radius)]
+    if ring:  # g: one flat quad from 60 to 120 degrees
+        del turns[7:10]
+    cuts = (6, 7) if ring else (8,)  # the profile points where w1 ends and w2 begins
+    names = [f"k{i}" for i in range(len(turns))]
+    p = {f"{k}{z}": (x, y, h) for k, (x, y) in zip(names, turns) for z, h in (("b", 0.), ("t", height))}
+    faces, roles, seams = [], [], []
+    for i, (a, b) in enumerate(zip(names, names[1:])):
+        role = "w1" if i < cuts[0] else "g" if i < cuts[-1] else "w2"
+        if role == "g":
+            faces.append((a + "b", b + "b", b + "t", a + "t"))
+        else:
+            faces += [(a + "b", b + "b", b + "t"), (a + "b", b + "t", a + "t")]
+        roles += [role] * (1 if role == "g" else 2)
+    faces.append((names[-1] + "b", names[0] + "b", names[0] + "t", names[-1] + "t"))
+    roles.append("f0")
+    seams += [(names[i] + "b", names[i] + "t") for i in (0, *cuts, len(names) - 1)]
+    top, low = names[-3], names[-2]  # the fin hangs under the edge between them
+    p[top + "l"], p[low + "l"] = (*turns[-3], -1.), (*turns[-2], -1.)
+    faces.append((low + "b", top + "b", top + "l", low + "l"))
+    roles.append("f85")
+    seams.append((top + "b", low + "b"))
+    return _source(f"hanging_fin_{ring}", p, faces, roles, seams)
+
+
 def _source(name, points, faces, roles, seams, reverse=False):
     if reverse:
         points, faces, roles = dict(reversed(points.items())), [f[1:] + f[:1] for f in faces[::-1]], roles[::-1]

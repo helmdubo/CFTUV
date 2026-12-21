@@ -29,7 +29,8 @@ def plan_bevel_joins(context, binding):
 
 def ring_openings(context, binding):
     """Where the plan would open the wall rings of a context."""
-    return tuple(p.evidence for p in cycle_proposals(context, inspect_chain_structure(context, binding)))
+    proposals = cycle_proposals(context, inspect_chain_structure(context, binding))
+    return tuple(p.evidence for p in proposals if p.scope.kind == "CYCLE_CUT")
 
 
 def solve_opened(context, openings):
