@@ -10,7 +10,7 @@ fail goes into a test, the reason of a decision into G0.
 | Role | Read, in this order | Do not read |
 |---|---|---|
 | Coordinator | this file, `docs/ROLES.md`, `docs/STATE.md`, `docs/GATES.md`, the spec of the active gate | raw test logs, spike code |
-| Gate Lead | this file, `SKILL.md`, `docs/ROLES.md` ("Жизнь гейта", "Stop & Escalate"), `docs/STATE.md`, your gate spec, the DDs it names | other gates |
+| Gate Lead | this file, `SKILL.md`, `docs/ROLES.md` ("Жизнь гейта", "Когда проверяет Advisor", "Stop & Escalate"), `docs/STATE.md`, your gate spec, the DDs it names | other gates |
 | Slice subagent | this file, `SKILL.md`, your slice in the gate spec, the DDs and files it names | `docs/STATE.md`, `docs/GATES.md`, `docs/ROLES.md`, other slices |
 | R&D subagent | this file, the question you were given | `docs/STATE.md`, `docs/GATES.md` |
 | Advisor | `SKILL.md`, the gate spec, the raw diff against main, the tests, the headings of `G0.md` and the DDs the diff touches | anybody's summary of the diff |
