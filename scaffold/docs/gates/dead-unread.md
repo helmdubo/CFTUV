@@ -1,0 +1,77 @@
+# Гейт dead-unread
+
+Спека одного гейта. Пишет координатор; Gate Lead ставит отметки срезов и пишет
+раздел «Стоп». Не больше 120 строк. При закрытии гейта файл удаляется.
+
+## Цель
+
+Вопрос: почему ядро считает и хранит поля, которые никто не читает; правило
+«у поля есть читатель» держит только слои 0–4, выше слоя 4 проверки нет.
+Готово, когда:
+- поля и функции из списка ниже удалены вместе с расчётом, который их питает;
+- `test_field_reads.py` проверяет и `pipeline/` (без `pipeline/display/` как
+  читателя-исключения — показ считается читателем, как сейчас), `layer_5_runtime/`
+  и `user_filters/`; новый список непрочитанных выше слоя 4 пуст или каждая
+  запись названа срезом, который её снимает;
+- `UNREAD_COUNT` меньше 100 (ориентир ≈ 74);
+- снимки 34 прогонов и поле трёх сцен (`E:/testscene.blend`, `E:/building+.blend`,
+  `E:/test_scene_straightenUV.blend`), кнопки U и S, побитово как main.
+Смотреть в Blender: ничего не меняется; любая разница в поле — стоп.
+Не трогать: `MeshLattice.regions / rings / defects / group_by_line` и
+`SkeletonRegion` (гейт 3 эпика); правило B (гейт 5); `pins._open_slits` (гейт 6);
+подсистемы рельефа, профильных рельс, полос уклона, поясов стен (гейт 7);
+`reference_rows`, `level_anchors`, `axis_edges`, `mesh_scale` — живые, читаются
+через `getattr`.
+Обязательные DD: DD-20 (подавленные кандидаты хранятся — проверить перед удалением `instances`), DD-54, DD-55.
+Удаляет:
+- слои 0–4, группы OPEN, CUT-7, FEATURES, DISPLAY списка `UNREAD`, у которых нет
+  читателя ни в продукте, ни в хосте, ни в показе: `BevelInstance.column_count /
+  other_neighbour_patch_ids / touches_mesh_border`, `FeatureInstance.candidate_id`,
+  `FeatureSnapshot.instances`, `PatchQuadLadderReading.profile_edge_ids`,
+  `PatchChainShapeRelation.surface_turn_max / tilt_min / tilt_max`,
+  `PatchChainDirectionalEvidence.directional_run_id`, записи OPEN и CUT-7, которые
+  повторяют свой ключ (каждое поле перед удалением — поиск по ядру, хосту, показу,
+  `getattr`);
+- выше слоя 4: `PanelRing.keeper / cut_off / tie`, `StitchDecision.adjacency_id`,
+  `FrameClosure.rotation_error / normal_error / tree_path`, `AxisSolve.equation_count`,
+  `ConformalResult.iterations`, поля `StretchReport` без читателя (замер Advisor: 9–14);
+- `uv_transfer.write_pinned_uvs`, `write_quilt_uvs` (инструмент `dev/tools/blender_smoke`
+  перевести на писатель продукта), `LAYOUT_UV_PER_MESH_UNIT` и параметр `layout_scale`,
+  параметр `tolerance` у `islands._overlaps`, `horizontal_angle_degrees` фильтра,
+  неиспользуемая привязка `solve=run_skeleton_solve` в `cftuv/envelope_wall_cut.py:54`.
+Вывод спайка: аудит Advisor и стороннего аудитора, `E:/CFTUV-builds/2026-12-21/consolidation/`
+(`audit.md` N3, N4; `reconciled.md` гейт 1).
+Новые сущности: 0. Расширение `test_field_reads.py` — проверка, не сущность.
+Объём: ≈ −135 строк ядра, ≈ −60 тестов; ≤ 6 файлов продукта на срез.
+Проверочная пара: снимки 34 прогонов байт в байт; поле трёх сцен побитово.
+
+## Срезы
+
+- [ ] **S1 Проверка выше слоя 4.** Файлы: `test_field_reads.py`. Сделать: тот же
+      приём чтения на ходу для датаклассов `pipeline/`, `layer_5_runtime/`,
+      `user_filters/`; найденные непрочитанные — в отдельную группу с именем среза,
+      который их снимет (S2 или S3). Поля с читателем через `getattr` — читаемые.
+      Приёмка: тест зелёный на main; поломка (новое поле без читателя в слое 5)
+      краснеет. Итог:
+- [ ] **S2 Слои 0–4.** Удалить перечисленные поля слоёв 0–4 с их расчётом; снять их
+      с `UNREAD`, `UNREAD_COUNT` вниз. Приёмка: полный набор зелёный; снимки
+      34 прогонов байт в байт. Итог:
+- [ ] **S3 Выше слоя 4 и мёртвые писатели.** Удалить поля и функции списка выше
+      слоя 4, `write_pinned_uvs`, `write_quilt_uvs` и прочее из «Удаляет»; группа S1
+      пустеет. Приёмка: полный набор и `tests/` хоста зелёные; снимки байт в байт.
+      Итог:
+- [ ] **S4 Поле.** Сборка `tools/build_blender_addon.py`, фоновый Blender, три
+      сцены, кнопки U и S против main. Приёмка: всё побитово. Итог:
+
+## Проверка гейта
+
+Команды из `SKILL.md`; `python tools/guarded_changes.py origin/main HEAD` — каждая
+строка объяснена (удалённое поле из теста — не ослабление, если поле удалено из кода).
+
+## Аудит
+
+Круг 1:
+Круг 2:
+
+## Стоп
+
