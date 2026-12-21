@@ -47,4 +47,4 @@
 
 ## Гейты
 
-- NEXT · automatic · ветка claude/gate-automatic · — · ничего: U и S побитово как main
+- ACTIVE · automatic · ветка claude/gate-automatic · gates/automatic.md · ничего: U и S побитово как main
