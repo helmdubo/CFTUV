@@ -1,0 +1,110 @@
+"""
+Layer: tests fixtures
+
+Rules:
+- Rings of panels (G0 DD-55): rigid panels linked only through patches without a frame. A thick rounded
+  wall (ends f0 and f85, two curved walls, caps) and its variants; boxes with four or one rounded corners.
+- Every patch boundary is a seam. Each face carries the name of its patch.
+- No production logic here.
+"""
+
+from __future__ import annotations
+
+from math import cos, pi, radians, sin
+
+from scaffold_core.tests.fixtures.quad_ladders import _mesh
+
+# rounded_wall.001 of the user's scene: a quarter arc after a straight run at
+# the f0 end; the top of f0 leans along the walls by LEAN.
+OUTER, INNER, HEIGHT, RUN_OUTER, RUN_INNER, LEAN, ARC = 3.868, 3.32, 4.354, 1.07, .88, .355, 8
+
+
+def _lean(p, face, *, scale=None, shift=None, side=None):
+    """An end (b0, b1, t1, t0): keep `scale` of its lean along its normal, lean it by `shift`, shear it by `side`."""
+    b0, b1, t1, t0 = face
+    edge = [x - y for x, y in zip(p[b1], p[b0])]
+    edge = [x / sum(e * e for e in edge) ** .5 for x in edge]
+    normal = (edge[1], -edge[0], 0.)
+    leans = [sum((x - y) * n for x, y, n in zip(p[t], p[b0], normal)) for t in (t0, t1)]
+    for t, d in zip((t0, t1), leans):
+        move = (-(1 - scale) * d if scale is not None else 0.) + (shift - d if shift is not None else 0.)
+        p[t] = tuple(x + move * n + (side or 0.) * e for x, n, e in zip(p[t], normal, edge))
+    return sum(leans) / 2
+
+
+def rounded_wall(variant="rounded", value=None):
+    """The source and the patch name of every face, in the source order."""
+    p, last = {}, ARC + 1
+    for side, radius, run in (("o", OUTER, RUN_OUTER), ("i", INNER, RUN_INNER)):
+        plan = [(-radius, -run)] + [(radius * cos(pi - pi / 2 * k / ARC), radius * sin(pi - pi / 2 * k / ARC))
+                                    for k in range(last)]
+        for k, (x, y) in enumerate(plan):
+            p[f"{side}b{k}"], p[f"{side}t{k}"] = (x, y, 0.), (x, y + (LEAN if k == 0 else 0.), HEIGHT)
+    f0, f85 = ("ob0", "ib0", "it0", "ot0"), (f"ib{last}", f"ob{last}", f"ot{last}", f"it{last}")
+    lean = _lean(p, f0, scale=1.)
+    if variant in ("s", "f85norm", "f85side", "rhomb", "trap", "noise", "ramp"):
+        _lean(p, f0, scale=value if variant == "s" else 0.)
+    if variant in ("f85norm", "both", "split"):  # split: both ends lean, or an end half of a wall is a Transition
+        _lean(p, f85, shift=lean)
+    if variant in ("f85side", "rhomb"):
+        _lean(p, f85, side=abs(lean) if variant == "f85side" else value * HEIGHT)
+    if variant == "trap":
+        middle = [(a + b) / 2 for a, b in zip(p[f85[2]], p[f85[3]])]
+        for t in f85[2:]:
+            p[t] = tuple(m + .7 * (x - m) for x, m in zip(p[t], middle))
+    if variant == "noise":
+        p[f"ot{last - 1}"] = (*p[f"ot{last - 1}"][:2], HEIGHT + .005)
+    if variant == "ramp":
+        p = {k: (x, y, z and 2. + (y + RUN_OUTER) / (OUTER + RUN_OUTER)) for k, (x, y, z) in p.items()}
+    faces, roles = [], []
+    for k in range(last):
+        faces += [(f"ob{k}", f"ot{k}", f"ot{k + 1}", f"ob{k + 1}"), (f"ib{k}", f"ib{k + 1}", f"it{k + 1}", f"it{k}")]
+        roles += ["outer", "inner"]
+    rims = [[f"{z}{k}" for k in range(last + 1)] for z in ("ob", "ib", "it", "ot")]
+    faces += [f0, f85, (*rims[0], *rims[1][::-1]), (*rims[2], *rims[3][::-1])]
+    roles += ["f0", "f85", "bottom", "top"]
+    seams = [(a, b) for rim in rims for a, b in zip(rim, rim[1:])]
+    seams += [(a, b) for f in (f0, f85) for a, b in zip(f, f[1:] + f[:1])]
+    if variant == "split":
+        seams.append((f"ob{last // 2}", f"ot{last // 2}"))
+    if variant == "rot":
+        c, s = cos(radians(37.)), sin(radians(37.))
+        p = {k: (x * c - y * s + 50., x * s + y * c - 30., z + 10.) for k, (x, y, z) in p.items()}
+    return _source(f"rounded_wall_{variant}", p, faces, roles, seams, reverse=variant == "rev")
+
+
+def box(corners=4, size=4., height=3., radius=.5, segments=4):
+    """F1..F4 flat; the first `corners` corners are quarter cylinders Q1.. of triangles (a quad ladder that is a
+    clean extrusion would be a Transition and carry a frame)."""
+    p, faces, roles, seams, rims = {}, [], [], [], []
+    for c in range(4):
+        sx, sy = (1, -1, -1, 1)[c], (1, 1, -1, -1)[c]
+        steps = range(segments + 1) if c < corners else (None,)
+        rims.append([f"c{c}_{k}" for k in range(len(steps))])
+        for key, k in zip(rims[-1], steps):
+            t = pi / 2 * (c + (k or 0) / segments)
+            x, y = ((sx * (size / 2 - radius) + radius * cos(t), sy * (size / 2 - radius) + radius * sin(t))
+                    if k is not None else (sx * size / 2, sy * size / 2))
+            p[key + "b"], p[key + "t"] = (x, y, 0.), (x, y, height)
+    for c, rim in enumerate(rims):
+        for a, b in zip(rim, rim[1:]):
+            faces += [(a + "b", b + "b", b + "t"), (a + "b", b + "t", a + "t")]
+            roles += [f"Q{c + 1}"] * 2
+        b = rims[(c + 1) % 4][0]
+        faces.append((rim[-1] + "b", b + "b", b + "t", rim[-1] + "t"))
+        roles.append(f"F{c + 1}")
+        seams += [(rim[-1] + "b", rim[-1] + "t"), (b + "b", b + "t")]
+    loop = [k for rim in rims for k in rim]
+    faces += [tuple(k + "b" for k in reversed(loop)), tuple(k + "t" for k in loop)]
+    roles += ["bottom", "top"]
+    seams += [(a + z, b + z) for z in "bt" for a, b in zip(loop, loop[1:] + loop[:1])]
+    return _source(f"box{corners}", p, faces, roles, seams)
+
+
+def _source(name, points, faces, roles, seams, reverse=False):
+    if reverse:
+        points, faces, roles = dict(reversed(points.items())), [f[1:] + f[:1] for f in faces[::-1]], roles[::-1]
+    rename = {k: f"v{i}" for i, k in enumerate(points)}
+    source = _mesh(name, {rename[k]: v for k, v in points.items()}, [tuple(rename[v] for v in f) for f in faces],
+                   tuple((rename[a], rename[b]) for a, b in seams))
+    return source, {f"f{i}": role for i, role in enumerate(roles)}
