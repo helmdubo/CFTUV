@@ -28,7 +28,6 @@ from scaffold_core.layer_3_relations.roundoff import ANGLE_TOLERANCE
 from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind as Kind
 from scaffold_core.layer_3_relations.line_lattice import NodeDefect, boundary_normals
 from scaffold_core.layer_3_relations.model import DihedralKind, RunCornerKind
-from scaffold_core.pipeline.display.inspection import LatticeView
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features
 from scaffold_core.tests.fixtures.capped_cylinder import make_capped_cylinder_source
 from scaffold_core.tests.fixtures.chain_shape_surfaces import make_folded_strip_with_cap_source
@@ -577,18 +576,6 @@ def test_a_corner_pair_at_a_node_joins_no_supports():
     regions, groups = line_lattice._skeleton(patches, {"n": (corner,)}, {"ra": "a", "rb": "b"}, {"a": (0,), "b": (1,)},
                                              {"ra": (0,), "rb": (1,)})
     assert len(regions) == 2 and groups == {"a": 0, "b": 0}
-
-
-def test_only_the_defects_at_nodes_of_the_skeleton_are_shown():
-    # Every rim vertex of the cylinder has a defect record; the overlay shows those where at least two carrying
-    # relations between lines with a group meet: the seam nodes, not the bends of the caps' rims.
-    view = LatticeView(_Mesh(make_capped_cylinder_source()).lattice)
-    assert view.defects_total == 32 and len(view.mesh.defects) == 32
-    assert {d.source_vertex_id for d in view.defects} == {"t0", "b0"}
-    box = LatticeView(_Mesh(make_box_corner_source()).lattice)
-    assert [d.source_vertex_id for d in box.defects] == ["0"] and box.defects_total == 1
-    flat = LatticeView(_Mesh(make_seamed_flat_wall_source()).lattice)
-    assert flat.defects == () and flat.defects_total == 0
 
 
 def test_rule_c_decides_a_defect_by_the_corner_tolerance_and_the_error_only_marks_it():

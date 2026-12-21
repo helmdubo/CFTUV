@@ -12,7 +12,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from math import fsum, isfinite, nan, pi
 
-from scaffold_core.layer_3_relations.line_lattice import MeshLattice, NodeDefect, edge_sides, walks
+from scaffold_core.layer_3_relations.line_lattice import MeshLattice, edge_sides, walks
 from scaffold_core.layer_3_relations.model import PatchChainEndpointRole, PatchChainShapeKind
 from scaffold_core.layer_5_runtime.islands import StitchOutcome
 from scaffold_core.pipeline.display.chain_relations import chain_relations
@@ -32,8 +32,7 @@ def inspect_semantics(context, graph):
 class LatticeView:
     """The lattice of a mesh (G0 DD-56), the one the relation snapshot stores, as the overlay draws it.
 
-    Display and inspection only: the patch lattices and the node defects are read from mesh. Pairs of a node are
-    shown as a count only.
+    Display and inspection only: the patch lattices are read from mesh. Pairs of a node are shown as a count only.
     """
 
     mesh: MeshLattice
@@ -44,24 +43,6 @@ class LatticeView:
         following = {run: into for run, (into, _) in self.mesh.following.items()}
         runs = [run for lattice in self.mesh.patches for line in lattice.lines for run in line.run_ids]
         return {run: number for number, (ids, _) in enumerate(walks(runs, following)) for run in ids}
-
-    @property
-    def defects(self) -> tuple[NodeDefect, ...]:
-        """The defects shown: present (by the corner tolerance) at a node of the skeleton, where at least two
-        carrying relations between lines with a group meet. The mesh records a defect at every vertex on a
-        patch boundary inside it; defects_total counts the present ones."""
-        groups = self.mesh.group_by_run
-
-        def carrying(node):
-            return sum(r.carries and groups.get(r.first_run_id) is not None and groups.get(r.second_run_id) is not None
-                       for r in self.mesh.node_relations.get(node, ()))
-
-        return tuple(d for d in self.mesh.defects if d.present and d.node_id is not None and carrying(d.node_id) > 1)
-
-    @property
-    def defects_total(self) -> int:
-        """The vertices on patch boundaries inside the mesh whose defect is present, shown or not."""
-        return sum(d.present for d in self.mesh.defects)
 
     @property
     def node_pair_count(self) -> int:
@@ -81,23 +62,21 @@ def inspect_lattice(context, graph) -> LatticeView:
 
 @dataclass(frozen=True)
 class NodeMarker:
-    """One node of the lattice as the Nodes layer of the overlay draws it, at its source vertex.
+    """One node as the Nodes layer of the overlay draws it, at its source vertex.
 
     kind: NODE a corner of a loop inside the mesh, BEND a junction of runs inside a Chain, BORDER either of them on
-    the border of the mesh or of the selection. defect: 2 pi minus the face angles where the lattice shows a
-    defect of the skeleton (LatticeView.defects), else None. turn: the turn of the border at a BORDER node, pi
-    minus the face angles there (0 along a straight border of a flat sheet); None off the border and where the
-    border passes the vertex more than once, which has no single turn.
+    the border of the mesh or of the selection. turn: the turn of the border at a BORDER node, pi minus the face
+    angles there (0 along a straight border of a flat sheet); None off the border and where the border passes the
+    vertex more than once, which has no single turn.
     """
 
     source_vertex_id: str
     kind: str
-    defect: float | None = None
     turn: float | None = None
 
 
-def inspect_nodes(context, lattice: LatticeView) -> tuple[NodeMarker, ...]:
-    """Every node of the lattice as the overlay draws it: the corners of the loops, then the junctions of runs inside
+def inspect_nodes(context) -> tuple[NodeMarker, ...]:
+    """Every node as the overlay draws it: the corners of the loops, then the junctions of runs inside
     a Chain, each once by source vertex. Display only."""
     relations, geometry = context.relation_snapshot, context.geometry_facts
     sides, ends = edge_sides(relations, geometry)
@@ -105,13 +84,12 @@ def inspect_nodes(context, lattice: LatticeView) -> tuple[NodeMarker, ...]:
     angles = defaultdict(list)
     for fan in geometry.local_face_fan_facts.values():
         angles[fan.source_vertex_id].append(fan.interior_angle_sum)
-    defects = {d.source_vertex_id: d.defect for d in lattice.defects}
     vertices = context.topology_snapshot.vertices
     kinds = {v: "NODE" for v in sorted(v for c in relations.loop_corners for v in vertices[c.vertex_id].source_vertex_ids)}
     for junction in relations.run_endpoint_junctions:
         kinds.setdefault(junction.source_vertex_id, "BEND")
     return tuple(NodeMarker(v, "BORDER", turn=pi - fsum(angles[v]) if border[v] == 2 else None) if v in border
-                 else NodeMarker(v, kind, defect=defects.get(v)) for v, kind in kinds.items())
+                 else NodeMarker(v, kind) for v, kind in kinds.items())
 
 
 @dataclass(frozen=True)

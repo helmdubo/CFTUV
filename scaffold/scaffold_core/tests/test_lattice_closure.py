@@ -543,8 +543,7 @@ def test_a_link_turns_by_the_closure_of_its_pair():
 def test_a_border_that_passes_a_vertex_twice_has_no_single_turn_there():
     flat = {f"{i}{j}": (float(i), float(j)) for i in range(3) for j in range(3)}
     sheet = _Sheet(flat, {"A": ("00", "10", "11", "01"), "B": ("11", "21", "22", "12")})
-    view = inspect_lattice(sheet.context, inspect_chain_structure(sheet.context))
-    turns = {m.source_vertex_id: m.turn for m in inspect_nodes(sheet.context, view)}
+    turns = {m.source_vertex_id: m.turn for m in inspect_nodes(sheet.context)}
     assert turns.pop("11") is None
     assert turns and all(isclose(turn, pi / 2, abs_tol=1e-9) for turn in turns.values())
 

@@ -3,7 +3,7 @@
 from collections import Counter
 from colorsys import hsv_to_rgb
 from itertools import product
-from math import degrees, pi
+from math import degrees
 
 import bpy
 from mathutils import Vector
@@ -32,7 +32,7 @@ _LAYERS = {
     "pChains": ("Line", "Line · bends", "Turns", "Unknown"),
     "Spines": ("Spine", "Rib", "Free", "Inexact"),
     "Lattice": ("Group 0", "Group 1", "No group", "Node pairs"),
-    "Nodes": ("Node", "Bend", "Border", "Defect +", "Defect −"),
+    "Nodes": ("Node", "Bend", "Border"),
     "Uncertain": ("Corner", "Shape piece", "Lattice pair", "Link"),
     "Openings": ("Reveal", "Rim"),
 }
@@ -72,14 +72,11 @@ _STYLE = {
     "Group 1": ("COLLECTION_COLOR_06", (.62, .32, 1., 1.), 3),
     "No group": ("DOT", (.5, .5, .5, 1.), 2),
     "Node pairs": ("NONE", (0., 0., 0., 0.), 1),
-    # Every node of the lattice: a solid marker inside the mesh, a smaller one at a bend inside a pChain, a hollow
-    # one on the mesh border captioned by the turn of the border (pi minus the face angles); a star where the
-    # lattice shows an angle defect, its arms as long as the defect.
+    # Every node: a solid marker inside the mesh, a smaller one at a bend inside a pChain, a hollow one on the
+    # mesh border captioned by the turn of the border (pi minus the face angles).
     "Node": ("DOT", (.92, .95, 1., .85), 0),
     "Bend": ("DOT", (.55, .78, 1., .85), 0),
     "Border": ("COLLECTION_COLOR_03", (1., .9, .35, 1.), 2),
-    "Defect +": ("COLLECTION_COLOR_02", (1., .5, .1, 1.), 3),
-    "Defect −": ("COLLECTION_COLOR_05", (.2, .6, 1., 1.), 3),
     # What rule C marks UNCERTAIN, each on its own track beside the stroke it marks: corners, pieces and links
     # between the edge and the pChain track, lattice pairs between the pChain and the lattice tracks.
     "Corner": ("COLLECTION_COLOR_07", (1., .12, .85, 1.), 4),
@@ -209,10 +206,9 @@ def _octahedron(centre, radius, wire):
 
 
 def _nodes(obj, base, markers):
-    """Every node of the lattice at its source vertex (markers: inspection.inspect_nodes): solid inside the mesh,
-    smaller at a bend inside a pChain, hollow on the mesh border with the turn of the border as its caption; a
-    star where the lattice shows a defect, its arms as long as the defect. Computed here, once: the draw callback
-    only draws these points."""
+    """Every node at its source vertex (markers: inspection.inspect_nodes): solid inside the mesh, smaller at a
+    bend inside a pChain, hollow on the mesh border with the turn of the border as its caption. Computed here,
+    once: the draw callback only draws these points."""
     diagonal = (Vector(obj.bound_box[6]) - Vector(obj.bound_box[0])).length
     sizes = {"NODE": ("Node", diagonal * .004, False), "BEND": ("Bend", diagonal * .0025, False),
              "BORDER": ("Border", diagonal * .005, True)}
@@ -227,12 +223,6 @@ def _nodes(obj, base, markers):
         if marker.turn is not None:
             turn = round(degrees(marker.turn))  # a straight border reads 0 without the sign of its noise
             labels.append((f"{turn:+d}°" if turn else "0°", drawn, frozenset({"Nodes"})))
-        if marker.defect is not None:
-            star = "Defect +" if marker.defect > 0 else "Defect −"
-            arm = diagonal * .06 * abs(marker.defect) / pi
-            for axis in (Vector((arm, 0, 0)), Vector((0, arm, 0)), Vector((0, 0, arm))):
-                points[star].extend((centre - axis, centre + axis))
-            counts[star] += 1
     counts["Nodes"] = len(markers)
     return points, +counts, labels
 
@@ -328,8 +318,8 @@ def _inspect(context):
         lattice_points = {key: [] for key in _LAYERS["Lattice"]}
         lattice_counts, lattice_labels = Counter(), []
     try:
-        # The nodes are inspection only too; they read the lattice.
-        node_points, node_counts, node_labels = _nodes(obj, base, api.nodes(base, view))
+        # The nodes are inspection only too.
+        node_points, node_counts, node_labels = _nodes(obj, base, api.nodes(base))
     except Exception as exc:
         print(f"[CFTUV] Nodes skipped: {type(exc).__name__}: {exc}", flush=True)
         node_points, node_counts, node_labels = {key: [] for key in _LAYERS["Nodes"]}, Counter(), []

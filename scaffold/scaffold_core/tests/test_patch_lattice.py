@@ -13,6 +13,7 @@ Rules:
 - No production logic here.
 """
 
+from collections import defaultdict
 from math import cos, fsum, pi, radians, sin
 
 import pytest
@@ -240,14 +241,18 @@ def _view(source):
     (lambda: make_box_corner_source(seams=("a", "c")), {"0": pi / 2}),  # the Chain bends there: no corner of a loop
 ])
 def test_the_nodes_layer_marks_every_node_and_the_border_by_its_turn(make, inner):
-    # LAT-6a: every corner and bend is a marker. A node inside the mesh carries the defect the lattice shows
-    # (2 pi minus its face angles); a node on the border of the mesh carries the turn of the border, pi minus its
-    # face angles, where a corner of the open side had no star. On a disc the turns and the defects sum to 2 pi.
-    prepared, view = _view(make())
-    markers = {m.source_vertex_id: m for m in inspect_nodes(prepared.context, view)}
+    # LAT-6a: every corner and bend is a marker. A node on the border of the mesh carries the turn of the border,
+    # pi minus its face angles; a node inside carries none, and 2 pi minus its face angles is what inner expects.
+    # On a disc the turns and the missing angles of the inner nodes sum to 2 pi.
+    prepared, _ = _view(make())
+    markers = {m.source_vertex_id: m for m in inspect_nodes(prepared.context)}
     border = {v: m for v, m in markers.items() if m.kind == "BORDER"}
-    assert {v: m.defect for v, m in markers.items() if m.kind != "BORDER"} == pytest.approx(inner)
-    assert border and all(m.defect is None and m.turn is not None for m in border.values())
+    assert inner.keys() == markers.keys() - border.keys()
+    faces = defaultdict(list)
+    for fan in prepared.context.geometry_facts.local_face_fan_facts.values():
+        faces[fan.source_vertex_id].append(fan.interior_angle_sum)
+    assert {v: 2 * pi - fsum(faces[v]) for v in inner} == pytest.approx(inner)
+    assert border and all(m.turn is not None for m in border.values())
     assert all(m.turn is None for v, m in markers.items() if v not in border)
     assert fsum(m.turn for m in border.values()) + fsum(inner.values()) == pytest.approx(2 * pi, abs=1e-9)
     # The records of the lattice are the source: no corner or bend is missing.
