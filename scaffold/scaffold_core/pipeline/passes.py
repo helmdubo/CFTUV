@@ -11,7 +11,6 @@ Rules:
 from __future__ import annotations
 
 from dataclasses import replace
-from time import perf_counter
 
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticReport, DiagnosticSeverity
 from scaffold_core.layer_0_source.snapshot import SourceMeshSnapshot
@@ -21,7 +20,7 @@ from scaffold_core.layer_2_geometry.build import build_geometry_facts
 from scaffold_core.layer_3_relations.build import build_relation_snapshot
 from scaffold_core.layer_4_features.build import build_feature_snapshot
 from scaffold_core.layer_4_features.model import FeatureOptions
-from scaffold_core.pipeline.context import PassTiming, PipelineContext
+from scaffold_core.pipeline.context import PipelineContext
 from scaffold_core.user_filters.build import build_filter_snapshot
 from scaffold_core.user_filters.model import FilterOptions
 
@@ -29,48 +28,33 @@ from scaffold_core.user_filters.model import FilterOptions
 def run_pass_0(source_snapshot: SourceMeshSnapshot) -> PipelineContext:
     """Run G2 Pass 0: source snapshot to topology and geometry facts."""
 
-    return _finish_pass_0(source_snapshot, *_topology(source_snapshot))
+    return _finish_pass_0(source_snapshot, build_topology_snapshot(source_snapshot))
 
 
 def prepare_inferred_joins(source_snapshot: SourceMeshSnapshot, components):
     """Stop before G2 only on a valid topology with no viable inferred component."""
     from scaffold_core.pipeline.bevel_joins import inferred_join_refusals
 
-    topology, seconds = _topology(source_snapshot)
+    topology = build_topology_snapshot(source_snapshot)
     failures = inferred_join_refusals(source_snapshot, topology, components)
     if failures and not DiagnosticReport(validate_topology(topology)).has_blocking:
         return None, failures
-    return _finish_pass_0(source_snapshot, topology, seconds), ()
+    return _finish_pass_0(source_snapshot, topology), ()
 
 
-def _topology(source_snapshot):
-    topology_started = perf_counter()
-    topology_snapshot = build_topology_snapshot(source_snapshot)
-    return topology_snapshot, perf_counter() - topology_started
-
-
-def _finish_pass_0(source_snapshot, topology_snapshot, topology_seconds):
-    geometry_started = perf_counter()
+def _finish_pass_0(source_snapshot, topology_snapshot):
     geometry_facts = build_geometry_facts(source_snapshot, topology_snapshot)
-    geometry_seconds = perf_counter() - geometry_started
 
-    validation_started = perf_counter()
     fallback_diagnostics = _selection_fallback_diagnostics(source_snapshot)
     diagnostics = DiagnosticReport(
         fallback_diagnostics + validate_topology(topology_snapshot) + geometry_facts.diagnostics
     )
-    validation_seconds = perf_counter() - validation_started
 
     return PipelineContext(
         source_snapshot=source_snapshot,
         topology_snapshot=topology_snapshot,
         geometry_facts=geometry_facts,
         diagnostics=diagnostics,
-        pass_timings=(
-            PassTiming("pass_0.topology_snapshot", topology_seconds),
-            PassTiming("pass_0.geometry_facts", geometry_seconds),
-            PassTiming("pass_0.validate_topology", validation_seconds),
-        ),
     )
 
 
@@ -98,13 +82,11 @@ def run_pass_1_relations(context: PipelineContext) -> PipelineContext:
     if context.topology_snapshot is None or context.geometry_facts is None:
         raise ValueError("Pass 1 requires topology_snapshot and geometry_facts.")
 
-    relations_started = perf_counter()
     relation_snapshot = build_relation_snapshot(
         context.topology_snapshot,
         context.geometry_facts,
         context.source_snapshot,
     )
-    relations_seconds = perf_counter() - relations_started
 
     return PipelineContext(
         source_snapshot=context.source_snapshot,
@@ -112,8 +94,6 @@ def run_pass_1_relations(context: PipelineContext) -> PipelineContext:
         geometry_facts=context.geometry_facts,
         relation_snapshot=relation_snapshot,
         diagnostics=context.diagnostics.extend(relation_snapshot.diagnostics),
-        pass_timings=context.pass_timings
-        + (PassTiming("pass_1.relation_snapshot", relations_seconds),),
     )
 
 
@@ -123,7 +103,6 @@ def run_pass_2_features(context: PipelineContext, options: FeatureOptions = Feat
     if context.topology_snapshot is None or context.geometry_facts is None or context.relation_snapshot is None:
         raise ValueError("Pass 2 requires topology_snapshot, geometry_facts and relation_snapshot.")
 
-    features_started = perf_counter()
     feature_snapshot = build_feature_snapshot(
         context.topology_snapshot,
         context.geometry_facts,
@@ -132,13 +111,11 @@ def run_pass_2_features(context: PipelineContext, options: FeatureOptions = Feat
         source=context.source_snapshot,
         bound_bevel_roles=context.bound_bevel_roles,
     )
-    features_seconds = perf_counter() - features_started
 
     return replace(
         context,
         feature_snapshot=feature_snapshot,
         diagnostics=context.diagnostics.extend(feature_snapshot.diagnostics),
-        pass_timings=context.pass_timings + (PassTiming("pass_2.feature_snapshot", features_seconds),),
     )
 
 
@@ -151,7 +128,6 @@ def run_pass_3_filters(context: PipelineContext, options: FilterOptions = Filter
     if context.topology_snapshot is None or context.geometry_facts is None or context.relation_snapshot is None:
         raise ValueError("Pass 3 requires topology_snapshot, geometry_facts and relation_snapshot.")
 
-    filters_started = perf_counter()
     filter_snapshot = build_filter_snapshot(
         context.topology_snapshot,
         context.geometry_facts,
@@ -159,11 +135,9 @@ def run_pass_3_filters(context: PipelineContext, options: FilterOptions = Filter
         context.feature_snapshot,
         options,
     )
-    filters_seconds = perf_counter() - filters_started
 
     return replace(
         context,
         filter_snapshot=filter_snapshot,
         diagnostics=context.diagnostics.extend(filter_snapshot.diagnostics),
-        pass_timings=context.pass_timings + (PassTiming("pass_3.filter_snapshot", filters_seconds),),
     )

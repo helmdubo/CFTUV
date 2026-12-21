@@ -75,7 +75,7 @@ def test_closed_components_preserve_actual_owners_and_rails(mode):
             assert record.rail_a_patch_chain_ids and record.rail_b_patch_chain_ids
             assert record.end_a_patch_chain_ids and record.end_b_patch_chain_ids
             if record.reading_index is None:
-                assert record.faces_per_column is record.column_count is None
+                assert record.faces_per_column is None
     assert all("diagonal" not in c for c in result.stitched_chain_ids)
     # Removing one contact breaks the proof for that entire connected component.
     lost = explicit.contacts[0].sides[0].edge_id

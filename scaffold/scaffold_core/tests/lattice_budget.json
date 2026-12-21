@@ -74,7 +74,7 @@
     "lattice": {
       "tolerance_calls": 80,
       "float_thresholds": 17,
-      "named_threshold_compares": 76,
+      "named_threshold_compares": 74,
       "raw_value_keys": 7,
       "round_calls": 1,
       "position_reads": 11
@@ -90,7 +90,7 @@
     "solver": {
       "tolerance_calls": 25,
       "float_thresholds": 31,
-      "named_threshold_compares": 70,
+      "named_threshold_compares": 69,
       "raw_value_keys": 32,
       "round_calls": 7,
       "position_reads": 18
@@ -142,7 +142,7 @@
         "layer_3_relations/quad_ladders.py": 3,
         "layer_3_relations/relief_panels.py": 4,
         "layer_3_relations/roundoff.py": 8,
-        "layer_4_features/bevels.py": 15,
+        "layer_4_features/bevels.py": 13,
         "layer_4_features/build.py": 4,
         "layer_4_features/transitions.py": 1
       },
@@ -254,7 +254,7 @@
         "layer_5_runtime/structural_rows.py": 3,
         "layer_5_runtime/transition_frame.py": 2,
         "layer_5_runtime/uv_marks.py": 9,
-        "layer_5_runtime/uv_quality.py": 11,
+        "layer_5_runtime/uv_quality.py": 10,
         "layer_5_runtime/uv_transfer.py": 2
       },
       "raw_value_keys": {

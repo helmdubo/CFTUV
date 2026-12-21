@@ -156,7 +156,6 @@ class FeatureInstance:
     """The resolver's verdict on one candidate."""
 
     id: str
-    candidate_id: str
     kind: FeatureKind
     patch_id: PatchId
     status: FeatureInstanceStatus
@@ -217,8 +216,7 @@ class BevelInstance:
     (BEVEL_STRIP when any face is MEDIUM, else BEVEL_JUNCTION). Strip
     sides come from a chosen ladder reading or verified perimeter. Only
     a ladder has reading_index and face columns. Junction fields: the accepted bevel strips
-    met along the boundary loops in loop order, the other neighbour patches
-    and whether a boundary edge lies on the mesh border. No position,
+    met along the boundary loops in loop order. No position,
     length, normal or world axis is stored or read.
     """
 
@@ -231,7 +229,6 @@ class BevelInstance:
     # bevel strip
     reading_index: int | None = None
     faces_per_column: int | None = None
-    column_count: int | None = None
     is_closed: bool | None = None
     rail_a_patch_chain_ids: tuple[PatchChainId, ...] = ()
     rail_b_patch_chain_ids: tuple[PatchChainId, ...] = ()
@@ -242,8 +239,6 @@ class BevelInstance:
     corner_kind: BevelCornerKind = BevelCornerKind.UNDEFINED
     # bevel junction
     joined_strips: tuple[BevelJunctionContact, ...] = ()
-    other_neighbour_patch_ids: tuple[PatchId, ...] = ()
-    touches_mesh_border: bool = False
 
 
 @dataclass(frozen=True)

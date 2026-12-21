@@ -25,8 +25,7 @@ Rules:
   chart (a connected set of solved faces under the cut set) that has fewer
   than two distinct pinned UV positions: Blender gives such a chart a scale
   of its own. The chart is scaled uniformly so that its UV area is its 3D
-  area (bmesh, the mesh's own coordinates) times LAYOUT_UV_PER_MESH_UNIT
-  squared, about its one pin (pinned loops are never written), otherwise
+  area (bmesh, the mesh's own coordinates), about its one pin (pinned loops are never written), otherwise
   about the centroid of its UVs. Charts with two or more distinct pins are
   never touched. No rotation, packing or translation: an unpinned chart
   stays where Blender put it, scaled about its centre, and may overlap
@@ -53,10 +52,6 @@ from scaffold_core.layer_5_runtime.pins import SolveResult
 from scaffold_core.layer_5_runtime.self_seams import measure_self_seams
 from scaffold_core.layer_5_runtime.uv_quality import IslandQuality, closed, measure_uv_quality, source_area, storage_step
 
-# The pinned layout's scale. Layer 5 lays the Layer 2 lengths as they are,
-# measured in the mesh's own coordinates (Layer 0 reads vertex.co), so one UV
-# unit is one mesh unit; nothing in the solve scales them.
-LAYOUT_UV_PER_MESH_UNIT = 1.0
 # Two pinned UV positions closer than this count as one.
 PIN_POSITION_TOLERANCE = 1e-6
 _MAX_UV_F32 = float.fromhex("0x1.fffffep+127")
@@ -656,17 +651,15 @@ def _unwrap_quilts(bpy: Any, bmesh: Any, mesh: Any, result: SolveResult, solved:
     }
 
 
-def chart_rescale_factor(
-    uv_area: float, area_3d: float, layout_scale: float = LAYOUT_UV_PER_MESH_UNIT
-) -> float | None:
-    """Linear factor that gives a chart of uv_area the UV area area_3d * layout_scale**2.
+def chart_rescale_factor(uv_area: float, area_3d: float) -> float | None:
+    """Linear factor that gives a chart of uv_area the UV area area_3d.
 
     None for a degenerate chart (no UV area or no 3D area): it is left alone.
     """
 
-    if not (uv_area > 0.0 and area_3d > 0.0 and layout_scale > 0.0):
+    if not (uv_area > 0.0 and area_3d > 0.0):
         return None
-    return (area_3d / uv_area) ** 0.5 * layout_scale
+    return (area_3d / uv_area) ** 0.5
 
 
 def polygon_uv_area(points: list[tuple[float, float]]) -> float:
@@ -736,9 +729,9 @@ def _rescale_loose_charts(bm: Any, solved: set[int], cut: frozenset[str]) -> dic
             u, v = loop[uv_layer].uv
             loop[uv_layer].uv = (pivot[0] + (u - pivot[0]) * factor, pivot[1] + (v - pivot[1]) * factor)
         rescaled += 1
-        before.append((uv_area / area_3d) ** 0.5 / LAYOUT_UV_PER_MESH_UNIT)
+        before.append((uv_area / area_3d) ** 0.5)
         new_area = sum(polygon_uv_area([tuple(loop[uv_layer].uv) for loop in face.loops]) for face in chart)
-        after.append((new_area / area_3d) ** 0.5 / LAYOUT_UV_PER_MESH_UNIT)
+        after.append((new_area / area_3d) ** 0.5)
     return {
         "charts_by_pins": by_pins,
         "charts_rescaled": rescaled,

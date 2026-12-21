@@ -93,10 +93,8 @@ class StitchDecision:
     accepted: bool
     reason: str
     outcome: StitchOutcome
-    adjacency_id: str
     first_patch_chain_id: str
     second_patch_chain_id: str
-    shared_length: float
     signed_angle_radians: float | None
     directive: SeamDirective | None
     directive_history: tuple[SeamDirectiveChange, ...]
@@ -334,9 +332,9 @@ def build_islands(context: Any, *, transitions=(), openings=()) -> IslandAssembl
         decisions.append(StitchDecision(
             chain_id=chain_id, first_patch_id=first, second_patch_id=second,
             accepted=outcome is StitchOutcome.TREE, reason=reason, outcome=outcome,
-            adjacency_id=str(adjacency.id), first_patch_chain_id=str(adjacency.first_patch_chain_id),
+            first_patch_chain_id=str(adjacency.first_patch_chain_id),
             second_patch_chain_id=str(adjacency.second_patch_chain_id),
-            shared_length=adjacency.shared_length, signed_angle_radians=adjacency.signed_angle_radians,
+            signed_angle_radians=adjacency.signed_angle_radians,
             directive=directive, directive_history=tuple(history.get((chain_id, frozenset((first, second))), ())),
             gate_accepted=passed, gate_reason=gate_reason, gate_vertex_ids=tested,
             gate_bypassed=flexible_join or outcome in (StitchOutcome.SELF_SEAM, StitchOutcome.SPLIT),

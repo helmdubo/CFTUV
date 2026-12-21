@@ -256,8 +256,7 @@ class PatchQuadLadderReading:
     to a rail B boundary edge (source faces in walk order, rail A first);
     every patch face lies in exactly one column and every column has
     faces_per_column faces. Consecutive columns share one whole profile line.
-    profile_vertex_ids[i] runs from rail A vertex i to rail B vertex i over
-    the profile edges profile_edge_ids[i] (faces_per_column edges); rail A
+    profile_vertex_ids[i] runs from rail A vertex i to rail B vertex i; rail A
     edge i joins profile lines i and i + 1. An open reading has one more
     profile line than columns, and its first and last lines are the two ends;
     a closed reading (a ring) has one profile line per column and no ends.
@@ -283,7 +282,6 @@ class PatchQuadLadderReading:
     end_a_patch_chain_ids: tuple[PatchChainId, ...]
     end_b_patch_chain_ids: tuple[PatchChainId, ...]
     profile_vertex_ids: tuple[tuple[SourceVertexId, ...], ...]
-    profile_edge_ids: tuple[tuple[SourceEdgeId, ...], ...]
     shared_patch_chain_ids: tuple[PatchChainId, ...]
 
 

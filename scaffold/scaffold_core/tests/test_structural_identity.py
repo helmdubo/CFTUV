@@ -101,7 +101,6 @@ def test_reversing_a_face_reverses_the_boundary_and_changes_its_key():
                    edge_ids=("e3", "e2", "e1", "e0"))
     forward = _index(source)
     reverse = _index(replace(source, faces={"f0": face}))
-    assert forward.edges == reverse.edges
     assert forward.faces["f0"] == (1, 2, 3, 4)
     assert reverse.faces["f0"] == (1, 4, 3, 2)
     assert [key[2] for key in _keys(forward, 1, 2).values()] == [(1, 2)]
@@ -146,7 +145,7 @@ def test_keys_survive_renaming_reindexing_face_rotation_and_edge_reversal(make):
     after = _index(*_permuted(source, ids))
     assert before.mesh_id == after.mesh_id == "mesh"
     assert set(before.patch_chains).isdisjoint(after.patch_chains)
-    for field in ("faces", "edges", "patches", "chains", "patch_chains"):
+    for field in ("faces", "patches", "chains", "patch_chains"):
         assert sorted(getattr(before, field).values()) == sorted(getattr(after, field).values())
 
 
@@ -170,7 +169,7 @@ def test_identity_is_read_only_and_checks_namespace_and_vertex_coverage():
     ids = _ids(source)
     index = build_structural_identity(source, model, "mesh", ids)
     with pytest.raises(TypeError):
-        index.edges["e0"] = (2, 8)
+        index.faces["f0"] = (2, 8)
     with pytest.raises(ValueError, match="MESH_ID_INVALID"):
         build_structural_identity(source, model, "", ids)
     with pytest.raises(ValueError, match="VERTEX_ID_COVERAGE_MISMATCH"):

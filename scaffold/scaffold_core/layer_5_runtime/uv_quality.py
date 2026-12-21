@@ -310,19 +310,11 @@ def _p95(stretches):
 class StretchReport:
     """Readback only. Areas in local mesh units squared, excluding maps without a Jacobian."""
     source_area: float
-    stretch_area_p95: float
-    stretch_count_over_1_3: int
     stretch_area_over_1_3: float
-    stretch_count_over_2: int
     stretch_area_over_2: float
-    worst_loop_triangle: int
-    worst_loops: tuple[int, int, int]
     worst_source_area: float
-    worst_source_altitude: float
-    worst_source_height_ratio: float
     worst_source_sliver: bool
     stretch_warning: str | None
-    stretch_budget_reason: str | None
 
 
 def _stretch_report(samples, p95, peak):
@@ -340,11 +332,9 @@ def _stretch_report(samples, p95, peak):
         warning = "STRETCH_AREA_P95"
     elif p95 > _GUIDE_P95 or extreme:
         warning = "STRETCH_SOURCE_SLIVERS" if all(s for _, s in high) else "STRETCH_LOCAL"
-    triangle, loops, area, span2 = peak
-    reason = "P95" if p95 > _GUIDE_P95 else "MAX_ONLY" if extreme else None
-    return StretchReport(total, weighted, len(high), fsum(a for a, _ in high), len(extreme), fsum(extreme),
-                         triangle, loops, area / 2, area / sqrt(span2), area / span2,
-                         area / span2 <= _SLIVER_HEIGHT_RATIO, warning, reason)
+    area, span2 = peak
+    return StretchReport(total, fsum(a for a, _ in high), fsum(extreme), area / 2,
+                         area / span2 <= _SLIVER_HEIGHT_RATIO, warning)
 
 
 @dataclass(frozen=True)
@@ -417,7 +407,7 @@ def _measure(rows, track_pairs) -> IslandQuality:
     readback = len(rows[0]) == 6
     for row in rows:
         if readback:
-            _, face, xyz, uv, index, loops = row
+            _, face, xyz, uv, _, _ = row
         else:
             _, face, xyz, uv = row
         area, span2 = _source_metric(xyz)
@@ -453,7 +443,7 @@ def _measure(rows, track_pairs) -> IslandQuality:
         if stretches[-1] > peak:
             peak, worst = stretches[-1], face
             if readback:
-                location = index, loops, area, span2
+                location = area, span2
         boxes.append(((min(u), max(u)), (min(v), max(v)), face, uv, min(edges)))
 
     pairs = set()

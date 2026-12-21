@@ -161,7 +161,6 @@ def test_by_mark_the_chosen_reading_runs_across_the_bevel(name) -> None:
             continue
         reading = ladders[patch_id].readings[record.reading_index]
         assert record.faces_per_column == reading.faces_per_column == truth.get("segments", USER_MESH_SEGMENTS)
-        assert record.column_count == len(reading.columns)
         assert record.is_closed == reading.is_closed
         assert (record.rail_a_patch_chain_ids, record.rail_b_patch_chain_ids) == (
             reading.rail_a_patch_chain_ids, reading.rail_b_patch_chain_ids
@@ -189,8 +188,6 @@ def test_by_mark_junctions_list_the_strips_they_join_with_their_ends() -> None:
     for junction in _accepted(context, FeatureKind.BEVEL_JUNCTION).values():
         assert len(junction.joined_strips) == 3  # a cube corner joins three edge strips
         assert {str(contact.strip_patch_id) for contact in junction.joined_strips} <= set(strips)
-        assert junction.other_neighbour_patch_ids == ()
-        assert not junction.touches_mesh_border
     # Every strip end meets exactly one junction.
     ends = [end for junction in _accepted(context, FeatureKind.BEVEL_JUNCTION).values()
             for end in _ends_met(context, junction)]
@@ -355,8 +352,6 @@ def test_all_weak_faces_make_a_junction_by_mark() -> None:
     (record,) = context.feature_snapshot.bevels
     assert record.kind is FeatureKind.BEVEL_JUNCTION and record.status is FeatureInstanceStatus.ACCEPTED
     assert record.joined_strips == ()
-    assert sorted(record.other_neighbour_patch_ids) == ["patch:seed:f0", "patch:seed:f2"]
-    assert record.touches_mesh_border
 
 
 def test_strong_marks_are_authoritative_and_stop_the_structural_rule() -> None:
@@ -457,7 +452,6 @@ def test_a_slab_with_an_open_bottom_is_a_known_false_positive() -> None:
     for junction in junctions.values():
         (contact,) = junction.joined_strips
         assert [strip for strip, _end in _ends_met(context, junction)] == [contact.strip_patch_id]
-        assert junction.touches_mesh_border
 
 
 @pytest.mark.parametrize("name", ("a_cube_s1", "a_cube_s3", "g_short"))
@@ -543,15 +537,13 @@ def _signature(context, face_map=None):
     for record in context.feature_snapshot.bevels:
         if record.kind is FeatureKind.BEVEL_STRIP:
             extra = (
-                record.faces_per_column, record.column_count, record.reading_index is None, record.corner_kind,
+                record.faces_per_column, record.reading_index is None, record.corner_kind,
                 frozenset((frozenset(faces_of[p] for p in record.rail_a_neighbour_patch_ids),
                            frozenset(faces_of[p] for p in record.rail_b_neighbour_patch_ids))),
             )
         else:
             extra = (
                 frozenset(faces_of[c.strip_patch_id] for c in record.joined_strips),
-                frozenset(faces_of[p] for p in record.other_neighbour_patch_ids),
-                record.touches_mesh_border,
             )
         out.add((faces_of[record.patch_id], record.kind, record.status, record.source, extra))
     return out
@@ -598,7 +590,6 @@ def test_a_junction_touching_a_main_surface_is_no_pure_junction() -> None:
     junction = _accepted(control, FeatureKind.BEVEL_JUNCTION)["patch:seed:f1"]
     (contact,) = junction.joined_strips
     assert str(contact.strip_patch_id) == "patch:seed:f0" and len(_ends_met(control, junction)) == 1
-    assert junction.touches_mesh_border
 
 
 def test_an_unmarked_strip_running_to_the_mesh_border_is_not_found_by_structure() -> None:

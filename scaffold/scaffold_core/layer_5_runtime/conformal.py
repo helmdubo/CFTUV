@@ -29,8 +29,6 @@ DEFAULT_PROXIMITY = .001
 class ConformalResult:
     uv: tuple[tuple[float, float], ...]
     reason: str | None = None
-    iterations: int = 0
-    steps: int = 0
 
 
 class _Reject(Exception):
@@ -207,9 +205,9 @@ def _cg(multiply, rhs, initial, project):
     direction = residual.copy()
     norm_sq = residual @ residual
     threshold = max(1.e-23, norm_sq * 1.e-20)
-    for step in range(min(4 * len(rhs) + 8, 1800)):
+    for _ in range(min(4 * len(rhs) + 8, 1800)):
         if norm_sq <= threshold:
-            return result, step
+            return result
         image = project(multiply(direction))
         curvature = direction @ image
         if curvature <= 0:
@@ -267,7 +265,6 @@ def solve_conformal(
         source = tuple(tuple(map(float, pair)) for pair in uv)
     except (TypeError, ValueError, OverflowError):
         return ConformalResult((), "INVALID_INPUT")
-    steps = iterations = 0
     if np is None:
         return ConformalResult(source, "NUMPY_UNAVAILABLE")
     try:
@@ -324,17 +321,16 @@ def solve_conformal(
                 if weights.any():
                     target += _polar_targets(x, tri, labels, gx, gy, weights, uv_scale)
             start, project = _project_lines(x, straight, labels, scale, fixed, guess)
-            guess, count = _cg(multiply, scale * target, start, project)
-            iterations += count
+            guess = _cg(multiply, scale * target, start, project)
             previous = x
             x = (fixed + scale * guess)[labels]
             if np.max(np.abs(x - previous)) < 1.e-10:
                 break
         _validate(x, uv0, tri, ordered, straight, allow_existing_flips)
         result = np.where(np.isfinite(pins[labels]), pins[labels], x * span + center)
-        return ConformalResult(tuple(map(tuple, result.tolist())), None, iterations, steps)
+        return ConformalResult(tuple(map(tuple, result.tolist())), None)
     except _Reject as error:
-        return ConformalResult(source, str(error), iterations, steps)
+        return ConformalResult(source, str(error))
     except (ValueError, IndexError, TypeError, OverflowError, FloatingPointError, np.linalg.LinAlgError):
-        return ConformalResult(source, "INVALID_SYSTEM", iterations, steps)
+        return ConformalResult(source, "INVALID_SYSTEM")
 

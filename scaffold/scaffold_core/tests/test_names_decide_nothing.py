@@ -86,7 +86,7 @@ def _places(context):
     place = {**row, **identity.patches, **identity.chains, **identity.patch_chains}
     place.update({key: tuple(row[v] for v in vertex.source_vertex_ids) for key, vertex in top.vertices.items()})
     for run in context.relation_snapshot.patch_chain_directional_evidence:
-        place[run.id] = (place[run.patch_chain_id], tuple(sorted(identity.edges[e] for e in run.source_edge_ids)),
+        place[run.id] = (place[run.patch_chain_id], tuple(sorted(tuple(sorted(row[v] for v in source.edges[e].vertex_ids)) for e in run.source_edge_ids)),
                          row[run.start_source_vertex_id], row[run.end_source_vertex_id])
     return place
 

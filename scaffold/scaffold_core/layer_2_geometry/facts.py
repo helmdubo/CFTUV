@@ -28,7 +28,6 @@ class ChainShapeHint(str, Enum):
 
 @dataclass(frozen=True)
 class PatchGeometryFacts:
-    patch_id: PatchId
     area: float
     normal: Vector3
     centroid: Vector3
@@ -84,7 +83,6 @@ class ChainGeometryFacts:
 class PatchChainGeometryFacts:
     """Per-side measurement of a Chain on one PatchChain's own patch faces."""
 
-    patch_chain_id: PatchChainId
     chain_id: ChainId
     patch_id: PatchId
     # Per chain segment, in segment order: the source face of this patch on
@@ -100,7 +98,6 @@ class PatchChainGeometryFacts:
 
 @dataclass(frozen=True)
 class VertexGeometryFacts:
-    vertex_id: VertexId
     position: Vector3
     interior_angle_sum: float = 0.0
     angle_defect: float = 0.0

@@ -286,7 +286,6 @@ def test_cut_annulus_candidate_and_form_fields() -> None:
     assert lengths == pytest.approx([1.0, 12.4233, 1.0, 6.2117], abs=1e-4)
     assert [side.is_surface_line for side in candidate.sides] == [True, False, True, False]
     assert candidate.sides[0].chain_id == candidate.sides[2].chain_id  # the two SEAM_SELF sides
-    assert instance.candidate_id == candidate.id
     assert {strip.rail_pair, strip.free_ends} == {1, ()}
 
 

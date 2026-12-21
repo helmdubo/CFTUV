@@ -21,14 +21,6 @@ from scaffold_core.user_filters.model import FilterSnapshot
 
 
 @dataclass(frozen=True)
-class PassTiming:
-    """Wall-clock timing for one pipeline pass stage, recorded by orchestration."""
-
-    name: str
-    elapsed_seconds: float
-
-
-@dataclass(frozen=True)
 class PipelineContext:
     """Immutable container for pipeline pass outputs."""
 
@@ -39,5 +31,4 @@ class PipelineContext:
     feature_snapshot: FeatureSnapshot | None = None
     filter_snapshot: FilterSnapshot | None = None
     diagnostics: DiagnosticReport = DiagnosticReport()
-    pass_timings: tuple[PassTiming, ...] = ()
     bound_bevel_roles: tuple[BoundBevelRole, ...] = ()

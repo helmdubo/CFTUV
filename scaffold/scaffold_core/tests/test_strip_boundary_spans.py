@@ -60,7 +60,6 @@ def test_only_an_internal_return_on_an_open_side_adds_a_logical_side(reverse, sh
     features = result.feature_snapshot
     candidate, = features.candidates
     instance, = features.instances
-    assert instance.candidate_id == candidate.id
     if returns and not shared:
         assert candidate.boundary_return_patch_chain_ids == (uid,)
         assert instance.status is FeatureInstanceStatus.SUPPRESSED

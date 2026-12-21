@@ -452,7 +452,6 @@ class _PatchLadders:
             end_a_patch_chain_ids=sides[2],
             end_b_patch_chain_ids=sides[3],
             profile_vertex_ids=tuple(line[0] for line in lines),
-            profile_edge_ids=tuple(line[1] for line in lines),
             shared_patch_chain_ids=tuple(sorted((use_id for use_id, count in side_count.items() if count > 1), key=str)),
         )
 

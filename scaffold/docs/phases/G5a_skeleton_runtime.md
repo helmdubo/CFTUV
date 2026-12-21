@@ -175,7 +175,7 @@ uv_transfer.py - the ONLY bpy write boundary (G5 rule).
   cut" for the duration of the call, selects the solved faces and runs
   Blender's conformal unwrap, so each quilt is one chart. A chart with
   fewer than two distinct pins is then rescaled so that its UV area is
-  its 3D area times LAYOUT_UV_PER_MESH_UNIT squared. Finally it restores
+  its 3D area. Finally it restores
   the seam flags, the exact vertex, edge and face selection flags, the
   mode, the object selection and the active object, also when the unwrap
   fails.

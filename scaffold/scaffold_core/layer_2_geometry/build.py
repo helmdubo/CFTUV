@@ -148,7 +148,6 @@ def _build_patch_chain_geometry_facts(
             normal, _ = face_normals[side_face_id]
             side_normals.append(normal if length(normal) > EPSILON else None)
         facts[patch_chain.id] = PatchChainGeometryFacts(
-            patch_chain_id=patch_chain.id,
             chain_id=patch_chain.chain_id,
             patch_id=patch_chain.patch_id,
             segment_side_face_ids=tuple(side_face_ids),
@@ -324,7 +323,6 @@ def _build_patch_geometry_facts(
             )
         )
         return PatchGeometryFacts(
-            patch_id=patch.id,
             area=0.0,
             normal=(0.0, 0.0, 0.0),
             centroid=average(tuple(fallback_points)),
@@ -335,7 +333,6 @@ def _build_patch_geometry_facts(
         )
 
     return PatchGeometryFacts(
-        patch_id=patch.id,
         area=total_area,
         normal=normalize(normal_accumulator),
         centroid=scale(centroid_accumulator, 1.0 / total_area),
@@ -560,7 +557,6 @@ def _build_vertex_geometry_facts(
     )
     angle_defect = (pi if is_boundary else 2.0 * pi) - interior_angle_sum if points else 0.0
     return VertexGeometryFacts(
-        vertex_id=vertex.id,
         position=average(points),
         interior_angle_sum=interior_angle_sum,
         angle_defect=angle_defect,

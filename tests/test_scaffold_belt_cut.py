@@ -228,7 +228,6 @@ def test_final_stretch_warns_on_the_owning_quilt_without_undoing_the_map(host, c
     assert h.layers.events == ["new", "write"] and h.layers.active.uv == (7., 8.)
     record = meta["quality"][key]
     assert record["verdict"] == "WARNING" and record["stretch_warning"] == reason
-    assert record["worst_loop_triangle"] == 3 and record["worst_loops"] == (8, 9, 11)
     assert record["stretch_max"] == pytest.approx(.25 / height if height < 1 else 4.)
     assert meta["attempts"][-1]["quality_warnings"] == 1
     assert all(r["verdict"] == "ACCEPTED" for k, r in meta["quality"].items() if k != key)

@@ -82,8 +82,6 @@ def test_quad_grid_has_two_readings_across_and_along() -> None:
         assert len(reading.rail_a_source_edge_ids) == len(reading.columns)
         assert len(reading.rail_b_source_edge_ids) == len(reading.columns)
         assert len(reading.profile_vertex_ids) == len(reading.columns) + 1
-        assert reading.end_a_source_edge_ids == reading.profile_edge_ids[0]
-        assert reading.end_b_source_edge_ids == reading.profile_edge_ids[-1]
         assert all(len(line) == reading.faces_per_column + 1 for line in reading.profile_vertex_ids)
         # One patch, one loop, one chain: the single use lies on every side.
         assert len(reading.shared_patch_chain_ids) == 1
@@ -99,9 +97,6 @@ def test_rail_vertices_correspond_through_the_profile_lines() -> None:
         assert ends[edge_id] == {reading.profile_vertex_ids[index][0], reading.profile_vertex_ids[index + 1][0]}
     for index, edge_id in enumerate(reading.rail_b_source_edge_ids):
         assert ends[edge_id] == {reading.profile_vertex_ids[index][-1], reading.profile_vertex_ids[index + 1][-1]}
-    for vertices, edges in zip(reading.profile_vertex_ids, reading.profile_edge_ids):
-        for k, edge_id in enumerate(edges):
-            assert ends[edge_id] == {vertices[k], vertices[k + 1]}
 
 
 def test_single_quad_reads_both_ways_with_one_column_each() -> None:

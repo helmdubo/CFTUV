@@ -136,7 +136,8 @@ def test_length_ties_are_anchored_to_the_longest_member():
     ctx = _context(replace(src, vertices=vertices))
     contacts = _contacts(ctx)
     assert all(d.priority_tie for d in contacts)
-    assert min(d.shared_length for d in contacts[:2]) > max(d.shared_length for d in contacts[2:])
+    length = {a.chain_id: a.shared_length for a in ctx.relation_snapshot.patch_adjacencies.values()}
+    assert min(length[d.chain_id] for d in contacts[:2]) > max(length[d.chain_id] for d in contacts[2:])
 
 
 def test_building_walls_keep_their_seams_in_every_place():

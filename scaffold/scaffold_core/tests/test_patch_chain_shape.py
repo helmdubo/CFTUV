@@ -404,7 +404,6 @@ def _hand_built(points, fans, side_faces, start_vertex="v0", side_normals=None):
         local_face_fan_facts={fan.id: fan for fan in fans},
         patch_chain_facts={
             use_id: PatchChainGeometryFacts(
-                patch_chain_id=use_id,
                 chain_id=chain_id,
                 patch_id=PatchId("p"),
                 segment_side_face_ids=tuple(SourceFaceId(face) for face in side_faces),
