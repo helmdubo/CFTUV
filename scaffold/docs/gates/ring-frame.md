@@ -97,13 +97,13 @@ rounded_wall и `s` выбрал то же, что правило с «верх�
 - [x] **S4 Подпись Joints.** Файлы: `pipeline/display/`. Сделать: подпись из
       записи решения S3. Приёмка: тест показа.
       Итог: `inspect_joints(…, accepted)`: открытия кольца — «panel cut off: second frame of the ring» вместо «frame barrier»; пара — figure_eight как прежде; хост (`cftuv/scaffold_graph.accepted_quilts`) запись пока не передаёт.
-- [ ] **S5 Поле.** Сборка `tools/build_blender_addon.py`, фоновый Blender на
+- [x] **S5 Поле.** Сборка `tools/build_blender_addon.py`, фоновый Blender на
       E:/testscene.blend и E:/building+.blend, кнопки U и S, с фильтром и
       без. Сделать: таблица «до/после» (куски, наложения, растяжение, угол
       стен), картинки UV rounded_wall.001 до и после.
       Приёмка: «Готово, когда» по числам; всё в
       `E:/CFTUV-builds/<дата>/ring-frame/`.
-      Итог:
+      Итог: 116 прогонов, отличия только rounded_wall.001 и Horizontal_Seams с фильтром; стены 9,33° → 0,0017°, наложения те же; без фильтра побитово. Расширено координатором: два файла хоста, передача accepted в joints.
 
 ## Проверка гейта
 

@@ -422,8 +422,8 @@ class _Overlay:
         if layer in ("Joints", "Quilts") and self.accepted is None:
             self.accepted = scaffold_graph.accepted_quilts(context)  # one solve for both
         if layer == "Joints" and layer not in self.counts:
-            _, base, assembly = self.accepted
-            points, counts, labels = _joints(base, bridge._scaffold(graph=True).joints(base, assembly))
+            _, base, assembly, accepted = self.accepted
+            points, counts, labels = _joints(base, bridge._scaffold(graph=True).joints(base, assembly, accepted))
             self.points.update(points)
             self.counts.update(counts)
             self.labels.extend(labels)
