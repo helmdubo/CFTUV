@@ -49,9 +49,6 @@ def _controls():
         assert {"hotspotuv.select_bevel_faces", "hotspotuv.seam_bevel"} <= ops
         if ctx.tool_settings.mesh_select_mode[2]:
             assert {"hotspotuv.review_bevel", "hotspotuv.bevel_role"} <= ops
-    assert not props.intersection({
-        "uv_structural_rows", "uv_constrained_fill", "uv_respect_bevels", "uv_join_bevels", "uv_strip_rows",
-    })
     assert ("hotspotuv.inspect_uv_graph" in ops) == (
         ctx.scene.hotspotuv_decal_mesh.uv_mapping_mode == "SCAFFOLD" and ctx.mode == "OBJECT")
     if ctx.scene.hotspotuv_decal_mesh.uv_mapping_mode == "LEGACY":
@@ -583,18 +580,15 @@ def _run():
 
 
 def _buttons(mesh):
-    from cftuv import envelope_wall_cut as bridge, bevel_native, bevel_faces as bf
+    from cftuv import envelope_wall_cut as bridge, bevel_native, bevel_faces as bf, scaffold_uv_operator as unwrap
 
     uv = bpy.context.scene.hotspotuv_decal_mesh
     settings = bpy.context.scene.hotspotuv_settings
     uv.uv_mapping_mode = "SCAFFOLD"
     uv.uv_height_mode = "OFF"
-    uv.uv_structural_rows = uv.uv_constrained_fill = uv.uv_strip_rows = False
-    uv.uv_respect_bevels = uv.uv_join_bevels = False
 
     def state():
-        return (uv.uv_mapping_mode, uv.uv_height_mode, uv.uv_structural_rows, uv.uv_constrained_fill,
-                uv.uv_strip_rows, uv.uv_respect_bevels, uv.uv_join_bevels, settings.straighten_strips,
+        return (uv.uv_mapping_mode, uv.uv_height_mode, settings.straighten_strips,
                 settings.target_texel_density, settings.texture_size, settings.uv_scale, settings.uv_range_limit,
                 [(edge.use_seam, edge.select) for edge in mesh.edges])
 
@@ -619,13 +613,17 @@ def _buttons(mesh):
             assert "reset_free" not in stage.call_args.kwargs
             button_maps.append(mesh.uv_layers.active_index)
 
-        # A scripted call with no property must not reuse the last button.
-        with patch.object(bevel_native, "whole_mesh_roles") as read:
+        # After button S a bare call is button U: it reuses neither the last button nor the scene setting.
+        settings.straighten_strips = True
+        scene = state()
+        with patch.object(bevel_native, "whole_mesh_roles", side_effect=RuntimeError("BEVEL_NATIVE_UNAVAILABLE")):
             assert bpy.ops.hotspotuv.unwrap_scaffold() == {"FINISHED"}
-            read.assert_not_called()
-        assert layout.call_args.kwargs["mode"] == "OFF"
-        assert not solve.call_args.kwargs["enabled"] and not features.call_args.kwargs["straighten_strips"]
-        assert "constrained" not in stage.call_args.kwargs
+        assert state() == scene
+        assert features.call_args.kwargs["straighten_strips"] is False
+        assert layout.call_args.kwargs["mode"] == "NEAREST"
+        assert solve.call_args.kwargs["enabled"] is True
+        assert stage.call_args.kwargs["constrained"] is True and stage.call_args.kwargs["strip_rows"] is False
+        assert unwrap.inspection_mode(mesh) is False
 
     _inspection_modes(mesh, button_maps)
 
@@ -683,7 +681,7 @@ def _automatic_bevels():
 
     def candidate(proposal, warnings=None):
         with patch.object(native, "whole_mesh_roles", return_value=proposal):
-            return bevel.query(obj, True, warnings if warnings is not None else [])
+            return bevel.query(obj, warnings if warnings is not None else [])
 
     assert candidate(roles) == (roles, True)
     assert candidate(replace(roles, ambiguous=frozenset({3}))) == (None, False)

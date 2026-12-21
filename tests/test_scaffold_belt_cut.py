@@ -72,9 +72,7 @@ def host(monkeypatch):
 
     mesh = Mesh()
     obj = NS(mode="OBJECT", library=None, matrix_world=matrix, data=mesh)
-    options = NS(uv_respect_bevels=False, uv_constrained_fill=False, uv_structural_rows=False)
-    scene = NS(hotspotuv_decal_mesh=options, hotspotuv_settings=NS(straighten_strips=False))
-    ctx = NS(active_object=obj, scene=scene)
+    ctx = NS(active_object=obj)
     monkeypatch.setattr(uv.bridge, "height_settings", lambda _: ("OFF", 1.))
     measure = uv.bridge._scaffold().quality
 
@@ -141,28 +139,26 @@ def host(monkeypatch):
 
 
 @pytest.mark.parametrize("observe", [True, False])
-@pytest.mark.parametrize("case", ["plain", "manual", "missing_native", "join", "belt", "wall", "slope", "profile"])
-def test_one_plan_one_solve_one_write(host, case, observe):
+@pytest.mark.parametrize("straighten", [True, False])
+@pytest.mark.parametrize("case", ["plain", "missing_native", "join", "belt", "wall", "slope", "profile"])
+def test_one_plan_one_solve_one_write(host, case, straighten, observe):
     h = host(case)
     capture = {} if observe else None
-    auto = case != "manual"
-    h.build(True if auto else None, capture)
-    from cftuv.scaffold_uv_operator import inspection_mode
-    assert inspection_mode(h.mesh) is auto
+    h.build(straighten, capture)
+    from cftuv.scaffold_uv_operator import _MAP_MODES
+    assert list(h.mesh[_MAP_MODES].values()) == ["S" if straighten else "U"]
     api, plan = h.api, h.plan
-    api.prepare_quilts.assert_called_once_with(h.raw, h.binding, automatic=auto)
+    api.prepare_quilts.assert_called_once_with(h.raw, h.binding)
     api.assemble_quilts.assert_called_once_with(h.joined)
-    api.solve_quilts.assert_called_once_with(plan, structural_rows=auto)
+    api.solve_quilts.assert_called_once_with(plan, structural_rows=True)
     api.layout.assert_called_once()
     assert api.layout.call_args.args[1] is h.result
-    assert api.layout.call_args.kwargs["mode"] == ("NEAREST" if auto else "OFF")
+    assert api.layout.call_args.kwargs["mode"] == "NEAREST"  # the wall cut's height mode never reaches the buttons
     up, = (call.args[1] for call in api.passes.run_pass_3_filters.call_args_list)
-    assert vars(up) == {"world_up": (0., 0., 1.)}  # both buttons and a script: the vertical of the scene
+    assert vars(up) == {"world_up": (0., 0., 1.)}  # both buttons: the vertical of the scene
     assert api.layout.call_args.kwargs["band_axes"] == dict(plan.axes)
     assert api.layout.call_args.kwargs["belt_anchors"] == (plan.belt.anchors if plan.belt else ())
-    expected = dict(preserve_flags=True, layout=h.info["layout"])
-    if auto:
-        expected.update(constrained=True, strip_rows=True)
+    expected = dict(preserve_flags=True, layout=h.info["layout"], constrained=True, strip_rows=straighten)
     if plan.walls:
         expected.update(wall_islands=plan.walls)
         api.check_walls.assert_called_once_with(h.mesh, h.result, plan.walls, h.info)
@@ -182,7 +178,7 @@ def test_one_plan_one_solve_one_write(host, case, observe):
     meta = capture["meta"]
     json.dumps(meta, allow_nan=False)
     assert meta["outcome"] == plan.route and meta["notes"] == ["PIN"]
-    assert meta["rows"] == (["ROW_ALIGNED"] if auto else [])
+    assert meta["rows"] == ["ROW_ALIGNED"]
     assert meta["guides"] == (["PLAN_NOTE", "WALL_BELT_HEIGHT_SCALE wall {'outer': 1.0}", "WALL_VERIFIED"] if plan.walls else ["PLAN_NOTE"])
     assert meta["conformal"] == ["main LOCAL"] and "charts" not in meta["layout"]
     assert meta["quality"].keys() == {q.id for q in h.result.assembly.islands}
@@ -210,7 +206,7 @@ def test_base_overlap_and_local_source_defect_are_visible(host):
     assert record["source_degenerate"] == record["within_patch"] == record["between_patches"] == 1
 
 
-@pytest.mark.parametrize("case, key", [("plain", "plain"), ("join", "main"), ("wall", "wall"), ("manual", "plain")])
+@pytest.mark.parametrize("case, key", [("plain", "plain"), ("join", "main"), ("wall", "wall")])
 @pytest.mark.parametrize("height, reason", [(1., "STRETCH_AREA_P95"), (1.e-7, "STRETCH_SOURCE_SLIVERS")])
 def test_final_stretch_warns_on_the_owning_quilt_without_undoing_the_map(host, case, key, height, reason):
     h = host(case)
@@ -221,7 +217,7 @@ def test_final_stretch_warns_on_the_owning_quilt_without_undoing_the_map(host, c
     ])[key]
     (h.api.check_walls.return_value[1] if case == "wall" else h.quality)[key] = q
     capture = {}
-    message, level = h.build(None if case == "manual" else False, capture)
+    message, level = h.build(False, capture)
     meta = capture["meta"]
     assert level == "WARNING" and "UV stretch" in message and f"{key}/f0" in message
     assert ("source sliver" in message) == (height < 1)
@@ -265,7 +261,7 @@ def test_only_inferred_roles_can_retry_before_planning(host):
     capture = {}
     h.build(False, capture)
     assert h.read.call_count == 2 and h.read.call_args.args[2] is None
-    h.api.prepare_quilts.assert_called_with(h.raw, None, automatic=True)
+    h.api.prepare_quilts.assert_called_with(h.raw, None)
     h.api.assemble_quilts.assert_called_once_with(h.raw)
     h.api.solve_quilts.assert_called_once_with(h.plan, structural_rows=True)
     assert h.layers.events == ["new", "write"] and capture["binding"] is None

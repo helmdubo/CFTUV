@@ -74,8 +74,6 @@ def _build(context, straighten_strips, *, capture=None):
     controller = _session(context)
     if controller.width_drag_active or (controller.width_live is not None and controller.width_live.busy):
         raise ValueError("REOPEN_WIDTH_BUSY")
-    # Both buttons supply a value. Omitted arguments keep the original
-    # scene-driven operator contract for scripts and existing files.
     trace = None
     if capture is not None:
         from .scaffold_bevel import UVTrace
@@ -83,34 +81,28 @@ def _build(context, straighten_strips, *, capture=None):
     return _unwrap(context, straighten_strips, trace)
 
 
-def with_bevel_roles(context, automatic, action, *, trace=None):
+def with_bevel_roles(context, action, *, trace=None):
     """Inspection and unwrap use identical source marks and retry rules."""
-    roles, inferred, warnings = None, False, []
-    if automatic or context.scene.hotspotuv_decal_mesh.uv_respect_bevels:
-        from . import scaffold_bevel
-        roles, inferred = scaffold_bevel.query(context.active_object, automatic, warnings, trace=trace)
-    elif trace is not None:
-        trace.skip("JOIN_BEVELS", "Respect Bevels disabled")
+    from . import scaffold_bevel
+    warnings = []
+    roles, inferred = scaffold_bevel.query(context.active_object, warnings, trace=trace)
     try:
         return action(roles, inferred, warnings)
     except ValueError as exc:
-        if not automatic or roles is None:
+        if roles is None:
             raise
         return scaffold_bevel.retry_local(roles, inferred, action, warnings, exc, trace)
 
 
-def _unwrap_status(name, info, bevel_status, rows_info, automatic, warnings):
-    status = f"{name} | {info['quilts']} islands" + bevel_status + bridge.layout_status(info.get("layout"))
-    status += bridge.rows_status(rows_info)
-    if "conformal" in info:
-        count = sum(code.startswith(("SLIDING", "LOCAL")) for code in info["conformal"].values())
-        status += f" | Constrained fill on {count} islands"
-    summary = status
-    if automatic:
-        print(f"[CFTUV][Scaffold] {status}")
-        status = f"{name} | {info['quilts']} island" + ("s" if info["quilts"] != 1 else "")
-        if warnings:
-            status += " | " + " | ".join(warnings)
+def _unwrap_status(name, info, bevel_status, rows_info, warnings):
+    summary = f"{name} | {info['quilts']} islands" + bevel_status + bridge.layout_status(info.get("layout"))
+    summary += bridge.rows_status(rows_info)
+    count = sum(code.startswith(("SLIDING", "LOCAL")) for code in info["conformal"].values())
+    summary += f" | Constrained fill on {count} islands"
+    print(f"[CFTUV][Scaffold] {summary}")
+    status = f"{name} | {info['quilts']} island" + ("s" if info["quilts"] != 1 else "")
+    if warnings:
+        status += " | " + " | ".join(warnings)
     return status, summary
 
 
@@ -235,10 +227,9 @@ def _verify(api, mesh, plan, result, info, notes, trace):
             ("Overlapping face pairs across patches", between)) if count]
 
 
-def _prepare(context, straighten_strips, *, automatic, trace=None, inspection_api=None):
+def _prepare(context, straighten_strips, *, trace=None, inspection_api=None):
     """Resolve virtual seams and all local join refusals before inspection or quilt planning."""
     obj = context.active_object
-    options = context.scene.hotspotuv_decal_mesh
     # Up is the scene's vertical in the space of the mesh. The shape of the mesh never decides it (LAT-8).
     try:
         up = obj.matrix_world.to_3x3().inverted() @ Vector((0., 0., 1.))
@@ -249,10 +240,9 @@ def _prepare(context, straighten_strips, *, automatic, trace=None, inspection_ap
 
     def read(roles, _inferred, warnings):
         nonlocal original
-        join = roles is not None and (automatic or options.uv_join_bevels)
-        api = inspection_api or bridge._scaffold(bevels=roles is not None, join_bevels=join, bands=True)
+        api = inspection_api or bridge._scaffold(bevels=roles is not None, join_bevels=roles is not None, bands=True)
         review = None
-        if automatic and join and hasattr(roles, "split"):
+        if roles is not None and hasattr(roles, "split"):
             from .scaffold_bevel import RoleReview
             review = RoleReview(obj.data, roles)
             if original is None:
@@ -266,43 +256,32 @@ def _prepare(context, straighten_strips, *, automatic, trace=None, inspection_ap
         else:
             if review:
                 review.finish()
-            prepared = api.prepare_quilts(pipeline, binding if join else None, automatic=automatic)
+            prepared = api.prepare_quilts(pipeline, binding)
         return api, prepared, status, binding, warnings
 
-    return with_bevel_roles(context, automatic, read, trace=trace)
+    return with_bevel_roles(context, read, trace=trace)
 
 
 def _unwrap(context, straighten_strips, trace):
     obj = context.active_object
     mesh = obj.data
-    options = context.scene.hotspotuv_decal_mesh
-    automatic = straighten_strips is not None
-    constrained = automatic or options.uv_constrained_fill
-    mode, scale = bridge.height_settings(context)
-    if automatic:
-        mode = "NEAREST"
-    else:
-        straighten_strips = context.scene.hotspotuv_settings.straighten_strips
-    api, prepared, bevel_status, binding, warnings = _prepare(
-        context, straighten_strips, automatic=automatic, trace=trace)
+    _, scale = bridge.height_settings(context)
+    api, prepared, bevel_status, binding, warnings = _prepare(context, straighten_strips, trace=trace)
     plan = api.assemble_quilts(prepared)
     if trace is not None:
         trace.start(plan.route)
-    result, rows_info, notes = bridge.solve_rows(api, plan, enabled=automatic or options.uv_structural_rows)
+    result, rows_info, notes = bridge.solve_rows(api, plan, enabled=True)
     if result.patch_by_source_face.keys() != plan.context.source_snapshot.faces.keys():
         raise ValueError("SCAFFOLD_UV_INCOMPLETE")
-    layout = api.layout(plan.context.source_snapshot, result, mode=mode, matrix_world=tuple(map(tuple, obj.matrix_world)),
+    layout = api.layout(plan.context.source_snapshot, result, mode="NEAREST", matrix_world=tuple(map(tuple, obj.matrix_world)),
                         scale=scale, belt_anchors=plan.belt_anchors, band_axes=dict(plan.axes),
                         wall_islands=plan.walls)
-    fill_options = {}
-    if constrained:
-        fill_options["constrained"] = True
-        fill_options["strip_rows"] = (automatic or options.uv_strip_rows) and straighten_strips
+    fill_options = {"constrained": True, "strip_rows": straighten_strips}
     if plan.walls:
         fill_options["wall_islands"] = plan.walls
     maps = mesh.uv_layers
     old = maps.active_index
-    prior = maps.active.name if automatic and maps.active is not None else None
+    prior = maps.active.name if maps.active is not None else None
     render = next((layer.name for layer in maps if layer.active_render), None)
     target = maps.new(name="Scaffold", do_init=False)
     if target is None:
@@ -329,9 +308,7 @@ def _unwrap(context, straighten_strips, trace):
             warnings.append(f"{len(curved)} strips not straightened: {', '.join(curved[:3])}")
         issues = _verify(api, mesh, plan, result, info, notes, trace)
         warnings.extend(issues)
-        if issues and not automatic:
-            bevel_status += " | " + " | ".join(issues)
-        status, summary = _unwrap_status(name, info, bevel_status, rows_info, automatic, warnings)
+        status, summary = _unwrap_status(name, info, bevel_status, rows_info, warnings)
         if render:
             maps[render].active_render = True
         if info.get("strip_marks"):
@@ -349,7 +326,7 @@ def _unwrap(context, straighten_strips, trace):
                 if render:
                     maps[render].active_render = True
         raise
-    return status, "WARNING" if issues or (automatic and warnings) else "INFO"
+    return status, "WARNING" if warnings else "INFO"
 
 
 class HOTSPOTUV_OT_UnwrapScaffold(bpy.types.Operator):
@@ -367,8 +344,7 @@ class HOTSPOTUV_OT_UnwrapScaffold(bpy.types.Operator):
 
     def execute(self, context):
         try:
-            explicit = self.properties.is_property_set("straighten_strips")
-            status, level = _build(context, self.straighten_strips if explicit else None)
+            status, level = _build(context, self.straighten_strips)
         except Exception as exc:
             hint = " Review bevel roles and seams." if str(exc).startswith("BEVEL_BIND_") else ""
             self.report({"ERROR"}, f"Scaffold UV failed. {exc}{hint}")
