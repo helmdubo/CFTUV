@@ -61,7 +61,6 @@ class AxisSolve:
     # Original solve-order indices, not indices into the sorted equation
     # snapshot. Use contradiction_by_run to identify conflicting targets.
     unconstrained_components: tuple[int, ...]
-    equation_count: int
     # Framed island: nodes whose coordinate is their frame coordinate alone
     # (their component has no equation on this axis).
     frame_only_nodes: frozenset[str] = field(default_factory=frozenset)
@@ -139,7 +138,7 @@ def solve_axis(fit, diagnostics, drift=None, frame_coordinate_by_node=None):
     }
     frame_only = frozenset(node for node, component in component_of.items() if component in alone)
     return AxisSolve(
-        axis_name, coordinate_by_node, residual_max, tuple(bad), len(equations), frame_only, contradiction_by_run,
+        axis_name, coordinate_by_node, residual_max, tuple(bad), frame_only, contradiction_by_run,
         equations=tuple(sorted(equations)), component_by_node=component_of,
     )
 

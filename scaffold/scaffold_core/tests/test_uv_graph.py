@@ -478,7 +478,7 @@ def test_verified_closure_exposes_its_proof_and_original_requested_seam():
     graph = build_uv_graph(plan.context, binding, result, quilt_plan=plan)
     nodes = _check(graph, plan.context, result)
     sewn = [n["attrs"] for n in nodes.values() if n["kind"] == "Stitch" and n["state"] == "JOIN"]
-    assert sum(a["outcome"] == "CLOSURE" and bool(a["closure"]["tree_path"]) for a in sewn) == 2
+    assert sum(a["outcome"] == "CLOSURE" for a in sewn) == 2
     assert all("original" in a and "final" in a and "bypassed" in a["gate"] for a in sewn)
     assert any(a["changes"] and a["final"]["kind"] == "JOIN" for a in sewn)
 

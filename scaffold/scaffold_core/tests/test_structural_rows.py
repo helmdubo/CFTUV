@@ -68,7 +68,6 @@ def test_existing_run_aligns_both_stations_with_original_fractions_and_frame_gau
     assert a.node_by_run_end == b.node_by_run_end
     assert a.orientation_by_run == b.orientation_by_run
     for x, y in ((a.axis_a, b.axis_a), (a.axis_b, b.axis_b)):
-        assert x.equation_count == y.equation_count
         assert x.coordinate_by_node.keys() == y.coordinate_by_node.keys()
         assert sum(x.coordinate_by_node.values()) == pytest.approx(sum(y.coordinate_by_node.values()), abs=1e-10)
 

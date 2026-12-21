@@ -167,6 +167,8 @@ KEPT = {
     "LevelAnchor": "height patch_id source vertex_id",
     # openings pipeline/seam_plan.py:423
     "PanelRing": "openings",
+    # reason: the JSON of the UV graph, pipeline/display/uv_graph.py:667 (asdict), decision of the coordinator
+    "PinChange": "reason",
     # source layer_5_runtime/slit_fill.py:52; source_vertex_id layer_5_runtime/strip_development.py:149
     "PinnedVertex": "source source_vertex_id",
     # island_id pipeline/profile_rails.py:225; reason cftuv/scaffold_uv_operator.py:327
@@ -185,6 +187,8 @@ KEPT = {
     "RunConstraint": "parent_chain_id",
     # source_vertex_id pipeline/height_layout.py:377
     "RunEnd": "source_vertex_id",
+    # stage: the JSON of the UV graph, pipeline/display/uv_graph.py:339 (asdict), decision of the coordinator
+    "SeamDirectiveChange": "stage",
     # chain_id layer_5_runtime/self_seams.py:148; faces layer_5_runtime/self_seams.py:132; patch_id
     # layer_5_runtime/self_seams.py:127; slit layer_5_runtime/slit_fill.py:47; source_edge_id
     # layer_5_runtime/self_seams.py:148; vertices layer_5_runtime/self_seams.py:134
@@ -210,9 +214,11 @@ KEPT = {
     # crossings pipeline/relief_stations.py:445
     "StationPlan": "crossings",
     # source_area cftuv/scaffold_uv_operator.py:123 key; stretch_area_over_1_3 cftuv/scaffold_uv_operator.py:124
-    # key; stretch_warning cftuv/scaffold_uv_operator.py:119 key; worst_source_sliver
-    # cftuv/scaffold_uv_operator.py:125 key
-    "StretchReport": "source_area stretch_area_over_1_3 stretch_warning worst_source_sliver",
+    # key; stretch_area_over_2 tools/blender_scaffold_variants.py:376 key; stretch_warning
+    # cftuv/scaffold_uv_operator.py:119 key; worst_source_area tools/blender_scaffold_variants.py:378 key;
+    # worst_source_sliver cftuv/scaffold_uv_operator.py:125 key
+    "StretchReport": "source_area stretch_area_over_1_3 stretch_area_over_2 stretch_warning worst_source_area "
+        "worst_source_sliver",
     # chains cftuv/envelope_wall_records.py:45; faces cftuv/envelope_wall_records.py:34; mesh_id
     # cftuv/envelope_wall_records.py:49; patch_chains cftuv/envelope_wall_records.py:44; patches
     # cftuv/envelope_wall_records.py:32
@@ -228,33 +234,24 @@ KEPT = {
 }
 
 UNREAD_TOP = {
-    # The gate dead-unread removes them in S3 (spec: docs/gates/dead-unread.md). StretchReport: the other four
-    # fields are read by key in cftuv/scaffold_uv_operator.py; stretch_area_over_2 and worst_source_area only by
-    # tools/blender_scaffold_variants.py.
-    "S3": {
-        "AxisSolve": "equation_count",
-        "ConformalResult": "iterations",
-        "FrameClosure": "normal_error rotation_error tree_path",
-        "PanelRing": "cut_off keeper tie",
-        "StitchDecision": "adjacency_id",
-        "StretchReport": "stretch_area_over_2 stretch_area_p95 stretch_budget_reason stretch_count_over_1_3 "
-                         "stretch_count_over_2 worst_loop_triangle worst_loops worst_source_altitude "
-                         "worst_source_area worst_source_height_ratio",
-    },
-    # Not named by the spec. PinChange.reason and SeamDirectiveChange.stage only go into asdict of the display.
-    "OPEN-5": {
-        "BeltCut": "plan",
-        "ConformalResult": "steps",
-        "PanelRing": "key notes",
+    # The gate dead-unread removes them in S3b (spec: docs/gates/dead-unread.md): the writers and the parameters.
+    "S3b": {
         "PassTiming": "elapsed_seconds name",
-        "PinChange": "reason",
-        "SeamDirectiveChange": "stage",
-        "StitchDecision": "shared_length signed_angle_radians",
         "StructuralIdentity": "edges",
     },
+    # Left by S3a, the coordinator decides. PanelRing: DD-55 of G0.md names the keeper, the panels cut off, the key
+    # and the tie as one record (and the note), tests read them. StitchDecision.signed_angle_radians copies
+    # PatchAdjacency.signed_angle_radians, which only it and the display read: both go together or neither.
+    # BeltCut.plan: the test fixtures (fixtures/planning.py
+    # plan_belt_cut, test_bevel_joins, test_chain_roles, test_uv_graph, test_quilt_scope) carry the plan on it.
+    "OPEN-5": {
+        "BeltCut": "plan",
+        "PanelRing": "cut_off keeper key notes tie",
+        "StitchDecision": "signed_angle_radians",
+    },
 }
-UNREAD_TOP_COUNT = 30  # 149 fields the run and the display leave unread
-KEPT_COUNT = 119  # of the 149
+UNREAD_TOP_COUNT = 10  # 133 fields the run and the display leave unread
+KEPT_COUNT = 123  # of the 133
 
 
 def _records(layers=LAYERS):

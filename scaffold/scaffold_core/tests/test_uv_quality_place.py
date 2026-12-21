@@ -67,8 +67,7 @@ def collapse_outcome(q):
 
 
 def stretch_outcome(q):
-    report = q.stretch_report
-    return q.worst_face, report.worst_loop_triangle, report.worst_loops, pytest.approx(q.stretch_max, rel=1e-5)
+    return q.worst_face, pytest.approx(q.stretch_max, rel=1e-5)
 
 
 def outcomes(height, cases):

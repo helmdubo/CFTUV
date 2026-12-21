@@ -90,7 +90,7 @@
     "solver": {
       "tolerance_calls": 25,
       "float_thresholds": 31,
-      "named_threshold_compares": 70,
+      "named_threshold_compares": 69,
       "raw_value_keys": 32,
       "round_calls": 7,
       "position_reads": 18
@@ -254,7 +254,7 @@
         "layer_5_runtime/structural_rows.py": 3,
         "layer_5_runtime/transition_frame.py": 2,
         "layer_5_runtime/uv_marks.py": 9,
-        "layer_5_runtime/uv_quality.py": 11,
+        "layer_5_runtime/uv_quality.py": 10,
         "layer_5_runtime/uv_transfer.py": 2
       },
       "raw_value_keys": {

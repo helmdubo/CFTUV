@@ -78,11 +78,8 @@ class FrameClosure:
     """Pre-solve residuals of returning along the tree to the same seam."""
 
     reason: str
-    rotation_error: float | None = None
-    normal_error: float | None = None
     station_gaps: tuple[tuple[str, float], ...] = ()
     drift: float | None = None
-    tree_path: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -93,10 +90,8 @@ class StitchDecision:
     accepted: bool
     reason: str
     outcome: StitchOutcome
-    adjacency_id: str
     first_patch_chain_id: str
     second_patch_chain_id: str
-    shared_length: float
     signed_angle_radians: float | None
     directive: SeamDirective | None
     directive_history: tuple[SeamDirectiveChange, ...]
@@ -334,9 +329,9 @@ def build_islands(context: Any, *, transitions=(), openings=()) -> IslandAssembl
         decisions.append(StitchDecision(
             chain_id=chain_id, first_patch_id=first, second_patch_id=second,
             accepted=outcome is StitchOutcome.TREE, reason=reason, outcome=outcome,
-            adjacency_id=str(adjacency.id), first_patch_chain_id=str(adjacency.first_patch_chain_id),
+            first_patch_chain_id=str(adjacency.first_patch_chain_id),
             second_patch_chain_id=str(adjacency.second_patch_chain_id),
-            shared_length=adjacency.shared_length, signed_angle_radians=adjacency.signed_angle_radians,
+            signed_angle_radians=adjacency.signed_angle_radians,
             directive=directive, directive_history=tuple(history.get((chain_id, frozenset((first, second))), ())),
             gate_accepted=passed, gate_reason=gate_reason, gate_vertex_ids=tested,
             gate_bypassed=flexible_join or outcome in (StitchOutcome.SELF_SEAM, StitchOutcome.SPLIT),
@@ -378,7 +373,7 @@ def build_islands(context: Any, *, transitions=(), openings=()) -> IslandAssembl
             reason="compatible rigid frame closure" if accepted else STITCH_NON_TREE_REASON,
             blocked_by=() if accepted else path,
             gate_accepted=passed, gate_reason=gate_reason, gate_vertex_ids=tested, gate_bypassed=False,
-            overlap_checked=proof.reason != "NO_SHARED_RIGID_FRAME", closure=replace(proof, tree_path=path),
+            overlap_checked=proof.reason != "NO_SHARED_RIGID_FRAME", closure=proof,
         )
 
     stitched_by_root = defaultdict(list)
@@ -793,7 +788,7 @@ def _station_proof(context, d, gaps, turn=0., normal_error=0., angles_ok=True):
         reason = "STATION_GAP"
     else:
         reason = "CLOSED"
-    return FrameClosure(reason, turn, normal_error, tuple(gaps), drift)
+    return FrameClosure(reason, tuple(gaps), drift)
 
 
 def _planar_patch_ids(geometry) -> set[str]:
