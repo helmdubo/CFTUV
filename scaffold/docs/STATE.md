@@ -31,7 +31,7 @@ file when a gate closes. A test holds it to 60 lines.
 - `EPSILON = 1e-9` of `layer_2_geometry/measures.py` is absolute: a very small mesh can get other facts.
 - A collapsed triangle whose repair makes new overlaps stays collapsed and the quilt is refused (`quilt_fill.py`, `_improved`); seen on building.005 and building_walls turned on their side.
 - Two sides of a wall can be stitched through a window; with pins on one side only, the fill turns the other over. Seen on main turned on its side.
-- On building_walls the stretch peak of one face depends on where the mesh stands: about 10 at the origin, 497 at (100, 100, 0). Cause not proven.
+- The stretch peak depends on where the mesh stands (building_walls: 10 at the origin, 497 at (100, 100, 0)): the gate mesh-place (`docs/gates/mesh-place.md`).
 - The stitch gate judges a Chain whole: it may cut a closed Chain around a cube corner that could be unfolded when the rest is one patch with its own seam (from a review, not measured).
 - Not decided for rings of panels: a box of rigid panels, a ring with windows; building_walls cannot be rebuilt from its capture (BEVEL_JOIN_INVALID_DATA).
 - Button S builds a second lattice on the straightened form (`declared_relations`, `layer_4_features/form.py`).
