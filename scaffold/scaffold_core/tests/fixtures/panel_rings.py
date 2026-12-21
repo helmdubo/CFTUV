@@ -134,26 +134,33 @@ def hanging_fin(ring, height=3., radius=2.):
     return _source(f"hanging_fin_{ring}", p, faces, roles, seams)
 
 
-def figure_eight(height=2., gap=1., radius=2.):
+def figure_eight(height=2., gap=1., radius=2., panels=1):
     """Two rings of upright walls, one over the other, that meet only in the frameless wall X: a D of a flat panel P
     and a half circle of triangles Wa, X, Wb. X runs through both rings and the gap between them; elsewhere the gap
-    is open. Each ring holds one panel, P1 below and P2 above."""
+    is open. Each ring holds one panel, P1 below and P2 above (`panels` 2: and a flat panel G from 120 to 150 degrees
+    between X and Wb, G1 and G2)."""
     turns = [(radius * cos(radians(a)), radius * sin(radians(a))) for a in range(0, 181, 15)]
+    if panels == 2:
+        del turns[9]
     levels = (0., height, height + gap, 2 * height + gap)
     p = {f"k{i}_{z}": (x, y, h) for i, (x, y) in enumerate(turns) for z, h in enumerate(levels)}
     faces, roles, seams = [], [], []
     for ring, (low, high) in enumerate(((0, 1), (2, 3)), 1):
         for i in range(len(turns) - 1):
-            role = f"Wa{ring}" if i < 4 else "X" if i < 8 else f"Wb{ring}"
+            role = f"Wa{ring}" if i < 4 else "X" if i < 8 else f"G{ring}" if i == 8 and panels == 2 else f"Wb{ring}"
             spans = ((0, 1), (1, 2), (2, 3)) if role == "X" and ring == 1 else () if role == "X" else ((low, high),)
             for a, b in spans:
+                if role[0] == "G":
+                    faces.append((f"k{i}_{a}", f"k{i + 1}_{a}", f"k{i + 1}_{b}", f"k{i}_{b}"))
+                    roles.append(role)
+                    continue
                 faces += [(f"k{i}_{a}", f"k{i + 1}_{a}", f"k{i + 1}_{b}"), (f"k{i}_{a}", f"k{i + 1}_{b}", f"k{i}_{b}")]
                 roles += [role] * 2
         last = len(turns) - 1
         faces.append((f"k{last}_{low}", f"k0_{low}", f"k0_{high}", f"k{last}_{high}"))
         roles.append(f"P{ring}")
-        seams += [(f"k{i}_{low}", f"k{i}_{high}") for i in (0, 4, 8, last)]
-    return _source("figure_eight", p, faces, roles, seams)
+        seams += [(f"k{i}_{low}", f"k{i}_{high}") for i in (0, 4, 8, *(9,) * (panels == 2), last)]
+    return _source("figure_eight" + "_2" * (panels == 2), p, faces, roles, seams)
 
 
 def _source(name, points, faces, roles, seams, reverse=False):

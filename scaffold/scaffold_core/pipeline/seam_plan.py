@@ -233,15 +233,16 @@ def _keeper_order(context, panels, seams):
         lengths[panel].append(seam.shared_length)
     order, first = [], None
     while len(order) < len(panels):
-        tied, key = [p for p in panels if p not in order], "CORNER"
+        tied, key, read = [p for p in panels if p not in order], "CORNER", []  # read: what each key read left
         if not notes:
             best = min(max(departure[p]) for p in tied)
             tied = [p for p in tied if _equal(max(departure[p]) - best)]
-        tie = len(tied) > 1
-        if tie or notes:
+            read.append(len(tied))
+        if len(tied) > 1:
             top = max(max(lengths[p]) for p in tied)
             tied, key = [p for p in tied if _equal((top - max(lengths[p])) / top)], "LENGTH"
-        first = first or (key if len(tied) == 1 else "SOURCE_ORDER", tie)
+            read.append(len(tied))
+        first = first or (key if len(tied) == 1 else "SOURCE_ORDER", max(read, default=0) > 1)
         order.append(tied[0])  # the first in the source of the tie
     return order, *first, tuple(dict.fromkeys(notes))
 
@@ -249,9 +250,10 @@ def _keeper_order(context, panels, seams):
 def _panel_rings(context, structure):
     """Each ring of panels (DD-55) in source order, with its patches.
 
-    Links: the seams without a directive between a patch without a frame and a frameless or rigid patch. Two or more
-    panels lie on one cycle of links when they lie in one block of the links: a simple cycle passes through both. Two
-    panels joined by a path of rigid seams no filter splits, through any rigid patches, make it no ring of panels.
+    Links: the seams without a directive between a patch without a frame and a frameless or rigid patch. A group, the
+    patches the links connect, is a ring of panels when two or more panels lie on one cycle of links, in one block of
+    the links: a simple cycle passes through both. The panels on such a cycle are the candidates for the keeper. Two
+    panels of the group joined by a path of rigid seams no filter splits, through any rigid patches, make it no ring.
     """
     top, rigidity = context.topology_snapshot, seam_rigidity(context)
     rigid, framed = rigidity.planar_patch_ids - rigidity.warped_patch_ids, framed_patch_ids(rigidity, structure)
@@ -260,7 +262,7 @@ def _panel_rings(context, structure):
     split = {d.seam for d in directives if d.kind is SeamDirectiveKind.SPLIT}
     said = {d.seam for d in directives}
     place = {p: i for i, p in enumerate(top.patches)}  # Layer 1 keeps the patches in source order (first face)
-    paths = {p: p for p in top.patches}
+    paths, groups = {p: p for p in top.patches}, {p: p for p in top.patches}
     links = []
     for a in context.relation_snapshot.patch_adjacencies.values():
         pair = a.first_patch_id, a.second_patch_id
@@ -270,24 +272,37 @@ def _panel_rings(context, structure):
             paths[_find(paths, pair[0])] = _find(paths, pair[1])
         if allowed.issuperset(pair) and not rigid.issuperset(pair) and (a.chain_id, frozenset(pair)) not in said:
             links.append(a)
-    rings = []
+            groups[_find(groups, pair[0])] = _find(groups, pair[1])
+    candidates = set()
     for block in _blocks((a.id, a.first_patch_id, a.second_patch_id) for a in links):
-        ring = [a for a in links if a.id in block]
+        on = {p for a in links if a.id in block for p in (a.first_patch_id, a.second_patch_id) if p in rigid}
+        candidates |= on if len(on) > 1 else set()
+    by_group = defaultdict(list)
+    for a in links:
+        by_group[_find(groups, a.first_patch_id)].append(a)
+    rings = []
+    for ring in by_group.values():
         members = {p for a in ring for p in (a.first_patch_id, a.second_patch_id)}
         seams = [(a, panel, free) for a in ring for panel, free in ((a.first_patch_id, a.second_patch_id),
                                                                   (a.second_patch_id, a.first_patch_id))
                  if panel in rigid]  # (seam, panel, frameless patch)
         panels = sorted({p for _, p, _ in seams}, key=place.get)
-        if len(panels) < 2 or len({_find(paths, p) for p in panels}) < len(panels):
+        if candidates.isdisjoint(panels) or len({_find(paths, p) for p in panels}) < len(panels):
             continue
         loose = {p: p for p in members}
         for a in ring:
             if framed.isdisjoint((a.first_patch_id, a.second_patch_id)):
                 loose[_find(loose, a.first_patch_id)] = _find(loose, a.second_patch_id)
-        rings.append((min(map(place.get, members)), links.index(ring[0]), seams, panels, loose, frozenset(members)))
+        rings.append((min(map(place.get, members)), seams, panels, loose, frozenset(members)))
     order = chain_order(top, context.source_snapshot)
-    for *_, seams, panels, loose, members in sorted(rings):  # source order; the index of the first link is unique
-        panels, key, tie, notes = _keeper_order(context, panels, seams)
+    for _, seams, panels, loose, members in sorted(rings):  # source order: disjoint groups, a unique first place
+        # The key of DD-55 orders the candidates, then by itself the other panels of the group (on a bridge, on another
+        # cycle) to which the frameless patches the keeper does not reach go: the keeper is a candidate.
+        (panels, key, tie, notes), *rest = (
+            _keeper_order(context, part, [s for s in seams if s[1] in part])
+            for part in ([p for p in panels if p in candidates], [p for p in panels if p not in candidates]) if part)
+        for more, *_, later in rest:
+            panels, notes = panels + more, tuple(dict.fromkeys(notes + later))
         touching = defaultdict(set)
         for _, panel, free in seams:
             touching[_find(loose, free)].add(panel)

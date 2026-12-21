@@ -64,9 +64,10 @@ KEEPERS = {
 }
 
 
-def _plan(variant, value, up=(0., 0., 1.), shift=None):
-    source, roles = (box(value) if variant == "box" else hanging_fin(value) if variant == "fin"
-                     else figure_eight() if variant == "eight" else rounded_wall(variant, value, shift))
+def _plan(variant, value, up=(0., 0., 1.), shift=None, height=3.):
+    source, roles = (box(value) if variant == "box" else hanging_fin(value, height) if variant == "fin"
+                     else figure_eight(panels=value or 1) if variant == "eight"
+                     else rounded_wall(variant, value, shift))
     context = run_pass_2_features(run_pass_1_relations(run_pass_0(source)), FeatureOptions(straighten_strips=False))
     plan = plan_quilts(run_pass_3_filters(context, FilterOptions(up)))
     patches = plan.context.topology_snapshot.patches
@@ -185,8 +186,16 @@ def test_a_corner_without_a_measured_angle_gives_way_to_the_longer_seam_with_a_n
     plan, names, _ = _plan(variant, None)
     ring = _with_corners(plan, names, {"f85": pi / 2})  # the corners at the seams of f0 are not measured
     f0, = (p for p, n in names.items() if n == "f0")
-    assert (names[ring.keeper], ring.key, ring.tie, ring.notes) == ("f0", "LENGTH", True,
+    # The length, the first key read, decides alone: no tie.
+    assert (names[ring.keeper], ring.key, ring.tie, ring.notes) == ("f0", "LENGTH", False,
                                                                     (f"PANEL_RING_CORNER_UNMEASURED {f0}",))
+
+
+def _cut_only_by_openings(plan, proposal):
+    """Every seam left cut inside the group of the ring is an opening of its record: none was cut by the tree order."""
+    cut = {d.chain_id for d in plan.topology.assembly.decisions
+           if not d.accepted and {d.first_patch_id, d.second_patch_id} <= proposal.scope.patch_ids}
+    return cut == set(proposal.evidence.openings) and cut
 
 
 def _ring(plan):
@@ -215,6 +224,7 @@ def test_the_plan_opens_a_ring_of_panels_at_the_panels_it_cuts_off(variant, valu
     sewn = [d for d in decisions if ring.keeper in (d.first_patch_id, d.second_patch_id)
             and {names[d.first_patch_id], names[d.second_patch_id]} & WALLS]
     assert sewn and all(d.accepted for d in sewn)
+    assert _cut_only_by_openings(plan, next(p for p in plan.accepted if p.scope.kind == "PANEL_RING"))
 
 
 @pytest.mark.parametrize("by_source", [False, True])
@@ -247,25 +257,37 @@ def test_without_the_filter_there_is_no_ring_of_panels(variant, value):
     assert [q.patch_ids for q in plan.topology.assembly.islands] == [q.patch_ids for q in plain.islands]
 
 
-@pytest.mark.parametrize("ring", [False, True])
-def test_a_panel_hanging_on_a_bridge_is_no_part_of_a_ring(ring):
-    plan, names, pieces = _plan("fin", ring)
-    rings = [p for p in plan.accepted if p.scope.kind == "PANEL_RING"]
-    fin, = (p for p, n in names.items() if n == "f85")
-    hanging, = (d for d in plan.topology.assembly.decisions if fin in (d.first_patch_id, d.second_patch_id))
+@pytest.mark.parametrize("height", [3., .8])  # .8: the seam of the fin, 1 m, is longer than the seams of the ring
+def test_a_panel_hanging_on_a_bridge_is_no_ring_and_no_keeper(height):
+    # The cycle f0-w1-w2 holds one panel: no ring, the fin on w2 does not make one; the tree order as main.
+    plan, names, pieces = _plan("fin", False, height=height)
     structure = inspect_chain_structure(plan.context)
     cycles = {p.evidence.cut for p in plan.accepted if p.scope.kind == "CYCLE_CUT"}
     plain = build_islands(plan.context, transitions=structure.transitions, openings=cycles)
-    assert (hanging.outcome, hanging.reason) == next((d.outcome, d.reason) for d in plain.decisions
-                                                     if d.chain_id == hanging.chain_id)  # the tree order
-    if not ring:  # the cycle f0-w1-w2 holds one panel: no ring, the fin on w2 does not make one
-        assert not rings and [(d.chain_id, d.outcome) for d in plan.topology.assembly.decisions] == [
-            (d.chain_id, d.outcome) for d in plain.decisions]
-        return
-    (proposal,) = rings
-    assert {names[p] for p in proposal.scope.patch_ids} == {"f0", "g", "w1", "w2"}
-    assert {names[proposal.evidence.keeper], *(names[p] for p in proposal.evidence.cut_off)} == {"f0", "g"}
-    assert hanging.chain_id not in proposal.evidence.openings and ["f85"] in pieces
+    assert not [p for p in plan.accepted if p.scope.kind == "PANEL_RING"]
+    assert [(d.chain_id, d.outcome, d.reason) for d in plan.topology.assembly.decisions] == [
+        (d.chain_id, d.outcome, d.reason) for d in plain.decisions]
+
+
+@pytest.mark.parametrize("backwards", [False, True])
+@pytest.mark.parametrize("height", [3., .8])
+def test_a_panel_hanging_on_a_bridge_of_a_ring_is_cut_off_by_an_opening(height, backwards, monkeypatch):
+    # The group of the ring is f0, g, w1, w2 and the fin f85 on w2; the cycle f0-w1-g-w2 holds the candidates.
+    # backwards: a key that puts the fin, the last in the source, first; it still orders the candidates alone.
+    if backwards:
+        monkeypatch.setattr(seam_plan, "_keeper_order", lambda context, panels, seams: (
+            panels[::-1], "SOURCE_ORDER", True, ()))
+    plan, names, pieces = _plan("fin", True, height=height)
+    proposal, = (p for p in plan.accepted if p.scope.kind == "PANEL_RING")
+    ring = proposal.evidence
+    fin, = (p for p, n in names.items() if n == "f85")
+    hanging, = (d for d in plan.topology.assembly.decisions if fin in (d.first_patch_id, d.second_patch_id))
+    assert {names[p] for p in proposal.scope.patch_ids} == {"f0", "f85", "g", "w1", "w2"}
+    assert names[ring.keeper] in {"f0", "g"} and [names[p] for p in ring.cut_off][-1] == "f85"  # not the keeper
+    assert hanging.chain_id in ring.openings and not hanging.accepted and ["f85"] in pieces
+    keeper = next(p for p in pieces if names[ring.keeper] in p)
+    assert {"w1", "w2"} <= set(keeper) and len(pieces) == 3  # the walls whole with the one keeper
+    assert _cut_only_by_openings(plan, proposal)
 
 
 def test_two_rings_meeting_in_one_frameless_wall_are_no_ring_of_panels():
@@ -281,6 +303,23 @@ def test_two_rings_meeting_in_one_frameless_wall_are_no_ring_of_panels():
     assert len(cycles) == 2 and [(d.chain_id, d.outcome, d.reason) for d in plan.topology.assembly.decisions] == [
         (d.chain_id, d.outcome, d.reason) for d in plain.decisions]
     assert [q.patch_ids for q in plan.topology.assembly.islands] == [q.patch_ids for q in plain.islands]
+
+
+def test_two_rings_of_panels_in_one_frameless_wall_are_one_ring_with_one_keeper():
+    # The figure eight with two panels on each cycle, P and G: one group, one record, one keeper for both cycles.
+    plan, names, pieces = _plan("eight", 2)
+    rigidity = seam_rigidity(plan.context)
+    assert {names[p] for p in rigidity.planar_patch_ids - rigidity.warped_patch_ids} == {"P1", "P2", "G1", "G2"}
+    assert not [p for p in plan.accepted if p.scope.kind == "CYCLE_CUT"]
+    proposal, = (p for p in plan.accepted if p.scope.kind == "PANEL_RING")
+    ring = proposal.evidence
+    assert {names[p] for p in proposal.scope.patch_ids} == {"P1", "P2", "G1", "G2", "Wa1", "Wa2", "Wb1", "Wb2", "X"}
+    assert len({ring.keeper, *ring.cut_off}) == 4
+    keeper = next(p for p in pieces if names[ring.keeper] in p)
+    assert {"Wa1", "X", "Wa2"} <= set(keeper)  # the wall shared by both cycles lies whole with the keeper
+    walls = [p for p in pieces if set(p) & {"Wa1", "Wa2", "Wb1", "Wb2", "X"}]
+    assert len(walls) == 2 and all(len(set(p) & {"P1", "P2", "G1", "G2"}) == 1 for p in walls)  # Wb of the other
+    assert _cut_only_by_openings(plan, proposal)  # Wb of the other cycle: to its first panel by the key
 
 
 def test_two_parallel_links_are_a_cycle_and_one_link_a_bridge():
