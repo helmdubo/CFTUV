@@ -27,8 +27,9 @@ APPLIED; остальные меши трёх сцен побитово как �
 - rounded_wall.001 (testscene) и rounded_wall_noise_top, rounded_wall_noise_top.001
   (E:/test_scene_straightenUV.blend), кнопка S: побитово как main;
 - снимки `dev/tools/cftuv_parity/reference/*.capture.json` и фикстуры с формами:
-  побитово как main, кроме d_cyl_s2 — его острова и разрезы записаны числом и
-  строкой, почему (сосед за торцом не держит рельсы по главной решётке);
+  побитово как main, кроме d_cyl_s2 (`tests/data/bevel_cases/`) — 10 островов,
+  22 разреза и список оставленных торцов (гнутые рельсы по главной решётке не
+  лежат ни в одном регионе);
 - остальные меши E:/testscene.blend, E:/building+.blend,
   E:/test_scene_straightenUV.blend, кнопки U и S: побитово как main; кнопка U
   везде побитово (форм без кнопки S нет);
@@ -50,8 +51,8 @@ DD-50); регионы листа в `islands._leaving_ends`. Остаётся: 
 читают её skeleton, pins, islands. Новых порогов и полей нет. Отказ формы
 по-прежнему именной (NOT_TIED_TO_THE_LATTICE).
 Объём: ≤ 4 файла и ≤ 200 строк нетто на срез; удаление без потолка.
-Проверочная пара: Horizontal_Seams и d_cyl_s2 (построенный цилиндр с 4 формами,
-где ответ меняется).
+Проверочная пара: Horizontal_Seams и построенный меш S1 (две полосы, сосед за
+торцом связан только через торец); снимок d_cyl_s2 — где ответ меняется.
 
 ## Срезы
 
@@ -76,7 +77,7 @@ DD-50); регионы листа в `islands._leaving_ends`. Остаётся: 
       главную решётку); исход торца именной. Приёмка: xfail S1 сняты; полный набор зелёный; d_cyl_s2 — числа
       S1.
       Итог:
-- [ ] **S4 Удаление листа.** Файлы: `form.py`, `skeleton.py`, `pins.py`,
+- [ ] **S4 Удаление листа.** Файлы: `form.py`, `skeleton.py`, `pins.py`, `islands.py`,
       `line_lattice.py` (и докстринги), `layer_4_features/model.py`, `build.py`,
       `docs/STATE.md`, `docs/phases/G4a_strip_feature.md`. Сделать: удалить список «Удаляет»; тесты листа
       (`test_declared_form.py`, `test_layer_4_features.py`) переписать на
