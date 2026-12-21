@@ -15,8 +15,8 @@ file when a gate closes. A test holds it to 60 lines.
 
 ## For the user to look at
 
-- Gate ring-frame (PR #68): E:/testscene.blend, rounded_wall.001, button U: walls one piece, upright edges 0.0017° (main 9.33°), sloped end apart;
-  Joints read "panel cut off: second frame of the ring" (drawn overlay not run by an agent); max stretch 1.0109 on one face.
+- PR #68, E:/testscene.blend rounded_wall.001, button U: walls one piece, upright edges 0.0017° (main 9.33°), sloped end apart, Joints "panel cut off: second frame of the ring"; stretch 1.0109 on one face.
+- PR #73, E:/testscene.blend Horizontal_Seams, button S: 12 pieces (main 6), 0 overlaps (main 15), 4 strips straight; wall 0.2957°, stretch 1.290 (main 1.194).
 
 ## Open, the user's word
 
@@ -34,7 +34,8 @@ file when a gate closes. A test holds it to 60 lines.
   Blender's own unwrap differs by place. Next: repair on the final grid. Tests: `test_uv_quality_place.py` (xfail).
 - The stitch gate judges a Chain whole: it may cut a closed Chain around a cube corner that could be unfolded when the rest is one patch with its own seam (from a review, not measured).
 - Not decided for rings of panels: a box of rigid panels, a ring with windows; building_walls cannot be rebuilt from its capture (BEVEL_JOIN_INVALID_DATA).
-- Button S reads a patch with a form as records of its declaration (`form_relations`, `layer_4_features/form.py`): no second lattice; following at a hinge between two forms is stepped by `node_steps` over the declared corners.
+- Button S, open: a hinge of two forms (`_stack(0,0,30,30)`) is refused NOT_TIED (xfail); there a rail run has two runs before it against G0 DD-56
+  "one before it at most"; following across a form / non-form boundary has no test.
 - Limits of quilts: G0 DD-55 ("stated limits"); of strips and bevels: `docs/phases/G4a_strip_feature.md`; open questions: G0 OQ-11.
 
 ## Traps
