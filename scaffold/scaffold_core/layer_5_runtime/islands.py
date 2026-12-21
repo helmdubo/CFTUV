@@ -78,8 +78,11 @@ class FrameClosure:
     """Pre-solve residuals of returning along the tree to the same seam."""
 
     reason: str
+    rotation_error: float | None = None
+    normal_error: float | None = None
     station_gaps: tuple[tuple[str, float], ...] = ()
     drift: float | None = None
+    tree_path: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -373,7 +376,7 @@ def build_islands(context: Any, *, transitions=(), openings=()) -> IslandAssembl
             reason="compatible rigid frame closure" if accepted else STITCH_NON_TREE_REASON,
             blocked_by=() if accepted else path,
             gate_accepted=passed, gate_reason=gate_reason, gate_vertex_ids=tested, gate_bypassed=False,
-            overlap_checked=proof.reason != "NO_SHARED_RIGID_FRAME", closure=proof,
+            overlap_checked=proof.reason != "NO_SHARED_RIGID_FRAME", closure=replace(proof, tree_path=path),
         )
 
     stitched_by_root = defaultdict(list)
@@ -788,7 +791,7 @@ def _station_proof(context, d, gaps, turn=0., normal_error=0., angles_ok=True):
         reason = "STATION_GAP"
     else:
         reason = "CLOSED"
-    return FrameClosure(reason, tuple(gaps), drift)
+    return FrameClosure(reason, turn, normal_error, tuple(gaps), drift)
 
 
 def _planar_patch_ids(geometry) -> set[str]:

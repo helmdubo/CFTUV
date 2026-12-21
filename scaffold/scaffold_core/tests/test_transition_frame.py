@@ -137,3 +137,4 @@ def test_unframed_leaf_does_not_invalidate_closures_in_the_rigid_subtree(straigh
     for d in result.assembly.decisions:
         if d.chain_id in island.closure_chain_ids:
             assert d.closure.reason == "CLOSED" and d.overlap_checked
+            assert "chain:e11" not in d.closure.tree_path

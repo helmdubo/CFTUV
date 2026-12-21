@@ -69,10 +69,22 @@
       (решение координатора): держат проверки происхождения прогона. Кандидат консолидации: прогоны без
       происхождения в записи — решить, нужно ли оно продукту. Не удалены: `Shell.id` (читает
       `pipeline/profile_rails.py`), остальные OPEN и CUT-7 ключ не повторяют.
-- [ ] **S3 Выше слоя 4 и мёртвые писатели.** Удалить поля и функции списка выше
+- [x] **S3 Выше слоя 4 и мёртвые писатели.** Удалить поля и функции списка выше
       слоя 4, `write_pinned_uvs`, `write_quilt_uvs` и прочее из «Удаляет»; группа S1
       пустеет. Приёмка: полный набор и `tests/` хоста зелёные; снимки байт в байт.
-      Итог:
+      Итог: Gate Lead разрезал на S3a (поля слоя 5) и S3b (план, параметры). Удалены `AxisSolve.equation_count`,
+      `ConformalResult.iterations / steps`, `StitchDecision.adjacency_id / shared_length`, 8 полей `StretchReport`,
+      `PassTiming` и `pass_timings` с замером проходов, `StructuralIdentity.edges`, `LAYOUT_UV_PER_MESH_UNIT` и
+      `layout_scale`, привязка `solve` в `cftuv/envelope_wall_cut.py`; бюджет солвера 70 → 69; снимки байт в байт;
+      набор 2945 passed (3.13, 3.11), хост 5316. Спека расходилась с кодом в 6 пунктах, решения координатора: 1 вернуть
+      (`FrameClosure.rotation_error / normal_error / tree_path` показывает Inspect UV Graph), 2–6 оставить
+      (`PanelRing.keeper / cut_off / tie / key / notes` — G0 DD-55; `BeltCut.plan` несёт план в тестах;
+      `StitchDecision.signed_angle_radians` — копия слоя 3; `tolerance` у `islands._overlaps`;
+      `horizontal_angle_degrees` задаёт отладочный оверлей). Аудит ошибся насчёт `tolerance`: он читается в теле
+      (`limit = tolerance`), его передают тесты. Не удалены `write_pinned_uvs` / `write_quilt_uvs` (стоп-кран S3b):
+      их зовут кнопка записи UV отладочной панели (`scaffold_graph_debug/operators.py:201–242`), `cftuv_parity`
+      (`--pins-only`, у продукта аналога нет), `blender_smoke` и 4 теста; названы в G0.md:1403 — решать координатору.
+      Группа S1 в тесте пуста; 7 полей — в группе `COORDINATOR` с причиной.
 - [ ] **S4 Поле.** Сборка `tools/build_blender_addon.py`, фоновый Blender, три
       сцены, кнопки U и S против main. Приёмка: всё побитово. Итог:
 

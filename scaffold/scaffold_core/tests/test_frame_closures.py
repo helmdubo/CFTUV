@@ -143,7 +143,7 @@ def test_panels_sew_every_compatible_station_before_solve(bevel, noise):
     assert {d.chain_id for d in closures} == set(wall.closure_chain_ids)
     for d in closures:
         assert d.accepted and d.gate_accepted and not d.gate_bypassed and d.overlap_checked
-        assert not d.blocked_by
+        assert not d.blocked_by and d.closure.tree_path and set(d.closure.tree_path) <= set(wall.tree_chain_ids)
         assert d.closure.reason == "CLOSED"
         assert len(d.closure.station_gaps) == 2
         assert all(gap <= d.closure.drift for _, gap in d.closure.station_gaps)
@@ -187,6 +187,7 @@ def test_cube_corner_reports_the_angle_and_checks_the_tree_even_for_join(forced)
     assert all(d.gate_accepted and not d.gate_bypassed and d.overlap_checked for d in (a, b))
     assert not c.gate_bypassed and not c.gate_accepted and c.gate_vertex_ids == ("o",)
     assert c.outcome is StitchOutcome.CYCLE and c.closure.reason == "ANGLE_CONFLICT"
+    assert c.closure.rotation_error > 1.
     assert set(c.blocked_by) == {a.chain_id, b.chain_id}
     for d in assembly.decisions:
         assert d.vertex_defects["o"] == pytest.approx(pi / 2)
@@ -203,7 +204,7 @@ def test_a_developable_ring_returns_with_equal_rotations_but_an_open_translation
     context = run_pass_1_relations(run_pass_0(replace(source, marks=marks)))
     assembly = build_islands(context)
     cycle, = (d for d in assembly.decisions if not d.accepted)
-    assert cycle.gate_accepted
+    assert cycle.gate_accepted and cycle.closure.rotation_error < 1e-10
     assert cycle.closure.reason == "STATION_GAP"
     assert all(gap > cycle.closure.drift for _, gap in cycle.closure.station_gaps)
 

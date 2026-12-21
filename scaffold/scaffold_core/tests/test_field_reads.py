@@ -146,6 +146,9 @@ KEPT = {
     # charts cftuv/scaffold_uv_marks.py:236; edges cftuv/scaffold_uv_marks.py:236; points
     # cftuv/scaffold_uv_marks.py:236; state cftuv/scaffold_uv_marks.py:168; uv cftuv/scaffold_uv_marks.py:168
     "Edit": "charts edges points state uv",
+    # normal_error rotation_error tree_path: the JSON of the UV graph, pipeline/display/uv_graph.py:344
+    # (asdict of the closure, shown by Inspect UV Graph), decision of the coordinator
+    "FrameClosure": "normal_error rotation_error tree_path",
     # axis_edges layer_5_runtime/quilt_fill.py:711; measure layer_5_runtime/quilt_fill.py:1004; mesh_scale
     # layer_5_runtime/quilt_fill.py:783 getattr; place pipeline/height_layout.py:41
     "HeightLayout": "axis_edges measure mesh_scale place",
@@ -234,19 +237,18 @@ KEPT = {
 }
 
 UNREAD_TOP = {
-    # Left by S3a, the coordinator decides. PanelRing: DD-55 of G0.md names the keeper, the panels cut off, the key
-    # and the tie as one record (and the note), tests read them. StitchDecision.signed_angle_radians copies
-    # PatchAdjacency.signed_angle_radians, which only it and the display read: both go together or neither.
-    # BeltCut.plan: the test fixtures (fixtures/planning.py
-    # plan_belt_cut, test_bevel_joins, test_chain_roles, test_uv_graph, test_quilt_scope) carry the plan on it.
-    "OPEN-5": {
+    # Nobody reads them, the coordinator keeps them (gate dead-unread), one reason per field.
+    "COORDINATOR": {
+        # plan: the test fixtures carry the plan on it (fixtures/planning.py plan_belt_cut and about 8 tests).
         "BeltCut": "plan",
+        # all five: the recorded diagnosis of a ring of panels, named by G0 DD-55 (gate ring-frame).
         "PanelRing": "cut_off keeper key notes tie",
+        # signed_angle_radians: a copy of PatchAdjacency.signed_angle_radians, its only reader; both go together.
         "StitchDecision": "signed_angle_radians",
     },
 }
-UNREAD_TOP_COUNT = 7  # 130 fields the run and the display leave unread
-KEPT_COUNT = 123  # of the 130
+UNREAD_TOP_COUNT = 7  # 133 fields the run and the display leave unread
+KEPT_COUNT = 126  # of the 133
 
 
 def _records(layers=LAYERS):
