@@ -20,7 +20,7 @@ from scaffold_core.layer_3_relations.model import DihedralKind
 from scaffold_core.layer_5_runtime.islands import seam_rigidity
 from scaffold_core.pipeline.context import PipelineContext
 from scaffold_core.pipeline.loop_outline import projected_winding
-from scaffold_core.pipeline.seam_plan import SeamProposal, proposal_scope
+from scaffold_core.pipeline.seam_plan import SeamProposal, framed_patch_ids, proposal_scope
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.user_filters.model import PatchClass, SeamDirective, SeamDirectiveKind
 
@@ -164,9 +164,7 @@ def wall_proposals(context: PipelineContext, *, structure=None):
         # flexible wall still requires the post-fill wall-belt verification.
         failed = tuple(sorted(joins & noisy))
         if failed:
-            rigidity = seam_rigidity(context)
-            framed = (rigidity.planar_patch_ids - rigidity.warped_patch_ids) | {t.patch_id for t in structure.transitions}
-            if len(members & framed) < 2:
+            if len(members & framed_patch_ids(seam_rigidity(context), structure)) < 2:
                 failed = ()
         refusal = Diagnostic(
             "WALL_BELT_ANGLE_DEFECT", DiagnosticSeverity.INFO,

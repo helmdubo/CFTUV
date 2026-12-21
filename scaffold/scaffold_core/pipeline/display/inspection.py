@@ -212,12 +212,14 @@ def inspect_uncertain(context, graph, lattice: LatticeView | None = None) -> Unc
     return UncertainView(corners, pieces, pairs, links)
 
 
-def inspect_joints(context, assembly) -> tuple[tuple[str, str, str], ...]:
+def inspect_joints(context, assembly, accepted=()) -> tuple[tuple[str, str, str], ...]:
     """Every seam decision of the accepted plan as the Joints layer draws it: (chain id, style, caption).
 
     A seam inside one patch (SEAM_SELF), a mesh border and a Chain of three or more sides have no decision and are
     not drawn. The caption is the shapes of the two sides (G0 DD-48), which decide nothing, and why it is cut.
     A CYCLE is the layout even where the angles refuse it: they count the seams sewn before it (a box corner).
+    accepted: the accepted proposals of the quilt plan. An opening of a ring of panels (G0 DD-55, the PANEL_RING
+    record) that stays cut reads the one reason of the record, not the outcome the assembly met on it.
     Limit: under a SPLIT the plan does not ask the paired line proof, so a borderline line reads Must cut there.
     """
     def shape(use):
@@ -228,6 +230,7 @@ def inspect_joints(context, assembly) -> tuple[tuple[str, str, str], ...]:
             return "unknown"
         return "line" if len(kinds) == 1 else "corners"
 
+    rings = {chain for p in accepted if p.scope.kind == "PANEL_RING" for chain in p.evidence.openings}
     joints = []
     for d in assembly.decisions:
         if d.accepted:
@@ -235,6 +238,8 @@ def inspect_joints(context, assembly) -> tuple[tuple[str, str, str], ...]:
         elif (not d.gate_accepted and d.outcome is not StitchOutcome.CYCLE
               and all(isfinite(d.vertex_defects.get(v, nan)) for v in d.gate_vertex_ids)):
             style, why = "Must cut", " · angles"
+        elif d.chain_id in rings:
+            style, why = "Cut by layout", " · panel cut off: second frame of the ring"
         elif d.gate_accepted and d.outcome is StitchOutcome.SPLIT:
             style, why = "Cut by rule", f" · {d.directive.rule}"
         else:

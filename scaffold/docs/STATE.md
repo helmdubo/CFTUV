@@ -15,7 +15,9 @@ file when a gate closes. A test holds it to 60 lines.
 
 ## For the user to look at
 
-- Nothing now. The Joints of building.005 were closed by the user unseen (2026-12-21).
+- Gate ring-frame (PR #68): E:/testscene.blend, rounded_wall.001, button U: walls one piece,
+  upright edges 0.0017° (main 9.33°), sloped end apart; Joints read "panel cut off: second
+  frame of the ring" (drawn overlay not run by an agent); max stretch 1.0109 on one face.
 
 ## Open, the user's word
 
@@ -31,7 +33,7 @@ file when a gate closes. A test holds it to 60 lines.
 - Two sides of a wall can be stitched through a window; with pins on one side only, the fill turns the other over. Seen on main turned on its side.
 - On building_walls the stretch peak of one face depends on where the mesh stands: about 10 at the origin, 497 at (100, 100, 0). Cause not proven.
 - The stitch gate judges a Chain whole: it may cut a closed Chain around a cube corner that could be unfolded when the rest is one patch with its own seam (from a review, not measured).
-- A ring of walls without a frame: the gate ring-frame (`docs/gates/ring-frame.md`). Not in it: a box of rigid panels, a ring with windows; building_walls cannot be rebuilt from its capture (BEVEL_JOIN_INVALID_DATA).
+- Not decided for rings of panels: a box of rigid panels, a ring with windows; building_walls cannot be rebuilt from its capture (BEVEL_JOIN_INVALID_DATA).
 - Button S builds a second lattice on the straightened form (`declared_relations`, `layer_4_features/form.py`).
 - Limits of quilts: G0 DD-55 ("stated limits"); of strips and bevels: `docs/phases/G4a_strip_feature.md`; open questions: G0 OQ-11.
 
