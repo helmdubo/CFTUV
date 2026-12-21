@@ -94,9 +94,9 @@ rounded_wall и `s` выбрал то же, что правило с «верх�
       который фиксирует выбор и называет его пределом.
       Приёмка: xfail выбора снят; полный набор зелёный.
       Итог: `_keeper_order` (угол `development_residual` по `turns`, затем длина, затем исходник), `PanelRing.notes`; на 8 вариантах с отвесным торцом держит f85; trap — предел; noise и ramp держит f85; box4 — ничья, SOURCE_ORDER.
-- [ ] **S4 Подпись Joints.** Файлы: `pipeline/display/`. Сделать: подпись из
+- [x] **S4 Подпись Joints.** Файлы: `pipeline/display/`. Сделать: подпись из
       записи решения S3. Приёмка: тест показа.
-      Итог:
+      Итог: `inspect_joints(…, accepted)`: открытия кольца — «panel cut off: second frame of the ring» вместо «frame barrier»; пара — figure_eight как прежде; хост (`cftuv/scaffold_graph.accepted_quilts`) запись пока не передаёт.
 - [ ] **S5 Поле.** Сборка `tools/build_blender_addon.py`, фоновый Blender на
       E:/testscene.blend и E:/building+.blend, кнопки U и S, с фильтром и
       без. Сделать: таблица «до/после» (куски, наложения, растяжение, угол

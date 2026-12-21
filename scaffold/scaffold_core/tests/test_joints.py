@@ -4,6 +4,7 @@ Layer: tests
 Rules:
 - The Joints layer of the overlay shows the decisions of the assembled plan, never an answer of its own.
 - The angles decide, never the shape: a flat sheet cut along an arc is sewn, the rim of a capped cylinder is not.
+- A seam the plan opens for a ring of panels (G0 DD-55) reads the one reason of the record, not the assembly's.
 - No production logic here.
 """
 
@@ -21,6 +22,7 @@ from scaffold_core.tests.fixtures.planning import plan_quilts
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.test_bevel_joins import _curved_input
 from scaffold_core.tests.test_declared_form import _features
+from scaffold_core.tests.test_panel_rings import _plan as _ring_plan
 from scaffold_core.tests.test_profile_hinge import _corner
 from scaffold_core.tests.test_strip_profile import _sector
 from scaffold_core.user_filters.model import FilterOptions, FilterSnapshot, SeamDirective, SeamDirectiveKind
@@ -126,3 +128,35 @@ def test_a_borderline_line_under_a_split_reads_must():
     styles = [style for c in (context, _directed(context, SeamDirectiveKind.SPLIT))
               for _, style, _ in inspect_joints(c, build_islands(c))]
     assert styles == ["Cut by layout", "Must cut"]
+
+
+RING = "line | line · panel cut off: second frame of the ring"
+
+
+def test_the_seams_of_a_panel_cut_off_a_ring_read_the_one_reason_of_the_plan():
+    # rounded_wall with the up axis +Z: f85 keeps the frame, f0 is cut off at its two seams with the walls (DD-55).
+    plan, names, pieces = _ring_plan("rounded", None)
+    ring, = (p.evidence for p in plan.accepted if p.scope.kind == "PANEL_RING")
+    assert (names[ring.keeper], [names[p] for p in ring.cut_off]) == ("f85", ["f0"]) and ["f0"] in pieces
+    joints = {c: (style, caption) for c, style, caption in
+              inspect_joints(plan.context, plan.topology.assembly, plan.accepted)}
+    walls = {d.chain_id for d in plan.topology.assembly.decisions
+             if {names[d.first_patch_id], names[d.second_patch_id]} & {"outer", "inner"}
+             and "f0" in (names[d.first_patch_id], names[d.second_patch_id])}
+    assert len(walls) == 2 and walls == set(ring.openings)
+    assert [joints[c] for c in sorted(walls)] == [("Cut by layout", RING)] * 2
+    assert sum(caption == RING for _, caption in joints.values()) == 2  # no other seam reads it
+    # Without the record the assembly's own outcome shows: the frame barrier the ring met on the walls.
+    bare = dict((c, caption) for c, _, caption in inspect_joints(plan.context, plan.topology.assembly))
+    assert [bare[c] for c in sorted(walls)] == ["line | line · frame barrier"] * 2
+
+
+def test_a_ring_of_walls_opened_by_a_cycle_opening_reads_as_before():
+    # The pair: a figure eight has no ring of panels; its two CycleOpenings read what the assembly met.
+    plan, _, _ = _ring_plan("eight", None)
+    assert not [p for p in plan.accepted if p.scope.kind == "PANEL_RING"]
+    cycles = {p.evidence.cut for p in plan.accepted if p.scope.kind == "CYCLE_CUT"}
+    with_plan = inspect_joints(plan.context, plan.topology.assembly, plan.accepted)
+    assert len(cycles) == 2 and with_plan == inspect_joints(plan.context, plan.topology.assembly)
+    assert {style for c, style, _ in with_plan if c in cycles} == {"Cut by layout"}
+    assert not [caption for _, _, caption in with_plan if caption == RING]
