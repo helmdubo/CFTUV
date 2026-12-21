@@ -6,13 +6,16 @@ Rules:
   axis +Z: the walls without a frame lie in one piece, and where an end is an
   upright rectangle it keeps the frame.
 - The split and the keeper are separate tests. The plan opens the ring at the panels it cuts off (gate ring-frame
-  S2); the keeper is still the first panel in the source, so the keeper test fails where that is the leaned end.
+  S2); the key of DD-55 chooses the keeper (S3): the corners of the walls at its seams closest to right, then the
+  longer seam, then the source order.
 """
 
 from dataclasses import replace
+from math import pi
 
 import pytest
 
+from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE
 from scaffold_core.layer_4_features.model import FeatureOptions
 from scaffold_core.layer_5_runtime import islands
 from scaffold_core.layer_5_runtime.islands import StitchOutcome, build_islands, seam_rigidity
@@ -40,16 +43,30 @@ SPLIT = "SPLIT: the frameless walls of the ring lie in more than one piece"
 KEEPER = "KEEPER: the upright end f85 does not hold the walls"
 WALLS, PANELS = {"outer", "inner", "Q1", "Q2", "Q3", "Q4"}, {"f0", "f85", "F1", "F2", "F3", "F4"}
 CAPS = {"top", "bottom"}
-# The first panel in the source keeps the frame until the key of DD-55 (S3): right where f85 comes first or both
-# ends are upright.
-KEEPER_BY_SOURCE = {("rev", None), ("s", 0.)}
-keeper_on_main = pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "S2: the first panel in the source keeps the frame, here the leaned end f0; the key of DD-55 is S3"))
+# The keeper, the key that chose it and whether the first key tied (S3). The largest departure from a right angle of
+# the wall corners at the seams of each end, f0 / f85, measured on these meshes:
+KEEPERS = {
+    **{case: ("f85", "CORNER", False) for case in UPRIGHT},  # f85 0; f0 0.50 (s=0) to 4.66 degrees
+    # f0 at s=0 is upright but sheared 0.5 degrees in its plane: the end is oblique to the walls (RUN_OUTER is not
+    # RUN_INNER), so the lean along the walls keeps a part in its plane. Both ends upright never tie here.
+    ("f85norm", None): ("f0", "CORNER", False),  # f85 leans along its normal: 4.38 against 0.50
+    ("f85side", None): ("f0", "CORNER", False),  # f85 sheared in its plane: 2.31 against 0.50
+    ("rhomb", .1): ("f0", "CORNER", False),  # f85 shifted aside by 0.1 of its height: 3.48 against 0.50
+    ("rhomb", .3): ("f0", "CORNER", False),  # by 0.3: 15.06 against 0.50
+    ("both", None): ("f85", "CORNER", False),  # both lean: f85 4.38 against f0 4.66, neither upright
+    # The stated limit of DD-55: a trapezoid end with sloped sides meets the walls as square as an upright end, here
+    # squarer (0.24 against f0 0.50), and keeps the frame.
+    ("trap", None): ("f85", "CORNER", False),
+    ("noise", None): ("f85", "CORNER", False),  # the upright end keeps it: 0.38 (rim raised 5 mm) against 0.50
+    ("ramp", None): ("f85", "CORNER", False),  # the upright tall end keeps it: 1.14 against 12.12 at the low end
+    ("split", None): ("f85", "CORNER", False),  # both lean as in `both`: 4.38 against 4.66
+    ("box", 4): ("F1", "SOURCE_ORDER", True),  # four right-angled panels of one height: the first in the source
+}
 
 
-def _plan(variant, value, up=(0., 0., 1.)):
+def _plan(variant, value, up=(0., 0., 1.), shift=None):
     source, roles = (box(value) if variant == "box" else hanging_fin(value) if variant == "fin"
-                     else rounded_wall(variant, value))
+                     else rounded_wall(variant, value, shift))
     context = run_pass_2_features(run_pass_1_relations(run_pass_0(source)), FeatureOptions(straighten_strips=False))
     plan = plan_quilts(run_pass_3_filters(context, FilterOptions(up)))
     patches = plan.context.topology_snapshot.patches
@@ -62,7 +79,7 @@ def _plan(variant, value, up=(0., 0., 1.)):
 
 def test_every_variant_is_built():
     assert len(UPRIGHT) == 8 and len(OTHER) == 11 and SPLIT_ON_MAIN <= set(UPRIGHT + OTHER)
-    assert set(OPENED_AT_THE_KEEPER) <= set(UPRIGHT + OTHER) and KEEPER_BY_SOURCE < set(UPRIGHT)
+    assert set(OPENED_AT_THE_KEEPER) <= set(UPRIGHT + OTHER) and set(KEEPERS) == set(UPRIGHT + OTHER) - {("box", 1)}
 
 
 @pytest.mark.parametrize("variant, value", UPRIGHT + OTHER)
@@ -97,13 +114,79 @@ def test_walls_of_a_ring_of_panels_lie_in_one_piece(variant, value):
     assert variant == "box" or len(set(walls[0]) & PANELS) == 1
 
 
-@pytest.mark.parametrize("variant, value", [case if case in KEEPER_BY_SOURCE else pytest.param(*case, marks=keeper_on_main)
-                                            for case in UPRIGHT])
+@pytest.mark.parametrize("variant, value", UPRIGHT)
 def test_an_upright_rectangular_end_keeps_the_frame(variant, value):
     _, _, pieces = _plan(variant, value)
-    keepers = ("f0", "f85") if value == 0. else ("f85",)  # s=0: both ends upright, the tie goes on to the next keys
-    assert any([k] + ["inner", "outer"] in [sorted(p) for p in pieces] and [{"f0", "f85"}.difference([k]).pop()]
-               in pieces for k in keepers), f"{KEEPER}: {pieces}"
+    assert ["f85", "inner", "outer"] in [sorted(p) for p in pieces] and ["f0"] in pieces, f"{KEEPER}: {pieces}"
+
+
+@pytest.mark.parametrize("variant, value, shift", [("noise", None, (40., -70., 25.)), ("trap", None, (-60., 30., -45.))])
+def test_the_keeper_does_not_depend_on_the_place_of_the_mesh(variant, value, shift):
+    plan, names, _ = _plan(variant, value)
+    moved, moved_names, _ = _plan(variant, value, shift=shift)
+    ring, there = _ring(plan), _ring(moved)
+    assert (names[ring.keeper], ring.key, ring.tie) == KEEPERS[variant, value]
+    assert (moved_names[there.keeper], there.key, there.tie, there.notes) == (*KEEPERS[variant, value], ())
+
+
+def _with_corners(plan, names, angles, lengths=None):
+    """The context of the plan where every corner of a wall at an end of its seam with the end `n` has the angle
+    angles[n]; without angles[n] those corners are dropped, as unmeasured ones. lengths[n]: the 3D length of those
+    seams."""
+    relations = plan.context.relation_snapshot
+    use_of = {e.id: e.patch_chain_id for e in relations.patch_chain_directional_evidence}
+    end_of = {use: names[panel] for a in relations.patch_adjacencies.values()
+              for panel, free, use in ((a.first_patch_id, a.second_patch_id, a.second_patch_chain_id),
+                                       (a.second_patch_id, a.first_patch_id, a.first_patch_chain_id))
+              if names[panel] in ("f0", "f85") and names[free] in WALLS}
+    corners, touched = [], 0
+    for c in relations.run_corner_relations:
+        ends = {end_of.get(use_of[c.first_directional_evidence_id]), end_of.get(use_of[c.second_directional_evidence_id])}
+        end = (ends - {None} or {None}).pop()
+        if end is None:
+            corners.append(c)
+        else:
+            touched += 1
+            corners += [replace(c, interior_angle_sum=angles[end])] if end in angles else []
+    assert touched == 8 and len(corners) == len(relations.run_corner_relations) - 4 * (len(angles) < 2)  # 2 seams x 2
+    seams = {k: a if not lengths or {names[a.first_patch_id], names[a.second_patch_id]}.isdisjoint(WALLS)
+             else replace(a, shared_length=lengths.get(names[a.first_patch_id], lengths.get(names[a.second_patch_id],
+                                                                                              a.shared_length)))
+             for k, a in relations.patch_adjacencies.items()}
+    relations = replace(relations, run_corner_relations=tuple(corners), patch_adjacencies=seams)
+    context = replace(plan.context, relation_snapshot=relations)
+    (ring, _), = seam_plan._panel_rings(context, inspect_chain_structure(context))
+    return ring
+
+
+@pytest.mark.parametrize("variant", ["rounded", "rev"])
+@pytest.mark.parametrize("beyond", [False, True])
+def test_corners_equal_within_the_structural_tolerance_give_way_to_the_longer_seam(variant, beyond):
+    # f0 is the longer end (4.368 m against 4.354, far beyond the tolerance); rev puts f85 first in the source.
+    plan, names, _ = _plan(variant, None)
+    departure = STRUCTURAL_TOLERANCE * (1.001 if beyond else .999)
+    ring = _with_corners(plan, names, {"f0": pi / 2 + departure, "f85": 3 * pi / 2})  # f85 a reflex right angle
+    assert (names[ring.keeper], ring.key, ring.tie) == (("f85", "CORNER", False) if beyond else ("f0", "LENGTH", True))
+
+
+@pytest.mark.parametrize("variant", ["rounded", "rev"])
+@pytest.mark.parametrize("beyond", [False, True])
+def test_lengths_equal_within_the_structural_tolerance_of_the_longest_give_way_to_the_source(variant, beyond):
+    plan, names, _ = _plan(variant, None)
+    longer = 4. * (1 + STRUCTURAL_TOLERANCE * (1.001 if beyond else .999))
+    ring = _with_corners(plan, names, {"f0": pi / 2, "f85": pi / 2}, {"f0": longer, "f85": 4.})
+    first = "f85" if variant == "rev" else "f0"
+    assert (names[ring.keeper], ring.key, ring.tie) == (("f0", "LENGTH", True) if beyond
+                                                        else (first, "SOURCE_ORDER", True))
+
+
+@pytest.mark.parametrize("variant", ["rounded", "rev"])
+def test_a_corner_without_a_measured_angle_gives_way_to_the_longer_seam_with_a_note(variant):
+    plan, names, _ = _plan(variant, None)
+    ring = _with_corners(plan, names, {"f85": pi / 2})  # the corners at the seams of f0 are not measured
+    f0, = (p for p, n in names.items() if n == "f0")
+    assert (names[ring.keeper], ring.key, ring.tie, ring.notes) == ("f0", "LENGTH", True,
+                                                                    (f"PANEL_RING_CORNER_UNMEASURED {f0}",))
 
 
 def _ring(plan):
@@ -121,9 +204,9 @@ def test_the_plan_opens_a_ring_of_panels_at_the_panels_it_cuts_off(variant, valu
     if value == 1:  # box1: its panels meet over rigid seams
         assert ring is None
         return
-    panels = [p for p in plan.context.topology_snapshot.patches if names[p] in PANELS]
-    assert ring.keeper == panels[0] and ring.cut_off == tuple(panels[1:])  # S2: the first in the source keeps it
-    assert ring.key == "SOURCE_ORDER" and ring.tie
+    panels = [names[p] for p in plan.context.topology_snapshot.patches if names[p] in PANELS]
+    assert (names[ring.keeper], ring.key, ring.tie, ring.notes) == (*KEEPERS[variant, value], ())
+    assert [names[p] for p in ring.cut_off] == [p for p in panels if p != names[ring.keeper]]  # box4: a tie of all
     keeper = next(p for p in pieces if names[ring.keeper] in p)
     assert set(keeper) - PANELS and not set(keeper) & PANELS - {names[ring.keeper]}
     opened = [d for d in decisions if d.chain_id in ring.openings]
@@ -134,16 +217,22 @@ def test_the_plan_opens_a_ring_of_panels_at_the_panels_it_cuts_off(variant, valu
     assert sewn and all(d.accepted for d in sewn)
 
 
+@pytest.mark.parametrize("by_source", [False, True])
 @pytest.mark.parametrize("variant, value", OPENED_AT_THE_KEEPER)
-def test_a_cycle_opening_no_longer_cuts_the_keeper(variant, value, monkeypatch):
-    plan, names, _ = _plan(variant, value)
-    ring, structure = _ring(plan), inspect_chain_structure(plan.context)
+def test_a_cycle_opening_no_longer_cuts_the_keeper(variant, value, by_source, monkeypatch):
+    # The key keeps f85 here and opens the ring at f0, where the CycleOpening was. With the keeper of S2, the first
+    # in the source f0, the CycleOpening would cut the keeper: the ring takes none.
     with monkeypatch.context() as m:
+        if by_source:
+            m.setattr(seam_plan, "_keeper_order", lambda context, panels, seams: (panels, "SOURCE_ORDER", True, ()))
+        plan, names, _ = _plan(variant, value)
+        ring, structure = _ring(plan), inspect_chain_structure(plan.context)
         m.setattr(seam_plan, "_panel_rings", lambda *_: ())
         opening, = (p.evidence for p in cycle_proposals(plan.context, structure))
     decision, = (d for d in plan.topology.assembly.decisions if d.chain_id == opening.cut)
     assert {names[decision.first_patch_id], names[decision.second_patch_id]} == {"f0", "outer"}
-    assert ring.keeper in (decision.first_patch_id, decision.second_patch_id) and decision.accepted
+    assert names[ring.keeper] == ("f0" if by_source else "f85")
+    assert decision.accepted is by_source and (decision.chain_id in ring.openings) is not by_source
 
 
 @pytest.mark.parametrize("variant, value", UPRIGHT + OTHER)
@@ -222,4 +311,5 @@ def test_a_wall_the_keeper_refuses_is_sewn_to_a_panel_cut_off_and_noted(monkeypa
     assert _ring(plan) == ring
     sewn = [d.chain_id for d in plan.topology.assembly.decisions if d.accepted and d.chain_id in ring.openings]
     assert sewn == [n.split()[1] for n in plan.notes if n.startswith("PANEL_RING_OPENING_SEWN")] and sewn
-    assert ["f0"] in pieces and ["f85", "inner", "outer"] in pieces  # the opening is sewn last, not kept cut
+    assert names[ring.keeper] == "f85"  # the opening is sewn last, not kept cut: the panel cut off takes the walls
+    assert ["f85"] in pieces and ["f0", "inner", "outer"] in pieces

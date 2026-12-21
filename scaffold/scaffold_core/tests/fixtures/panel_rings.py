@@ -32,8 +32,8 @@ def _lean(p, face, *, scale=None, shift=None, side=None):
     return sum(leans) / 2
 
 
-def rounded_wall(variant="rounded", value=None):
-    """The source and the patch name of every face, in the source order."""
+def rounded_wall(variant="rounded", value=None, shift=None):
+    """The source and the patch name of every face, in the source order; `shift` moves the whole mesh."""
     p, last = {}, ARC + 1
     for side, radius, run in (("o", OUTER, RUN_OUTER), ("i", INNER, RUN_INNER)):
         plan = [(-radius, -run)] + [(radius * cos(pi - pi / 2 * k / ARC), radius * sin(pi - pi / 2 * k / ARC))
@@ -70,6 +70,8 @@ def rounded_wall(variant="rounded", value=None):
     if variant == "rot":
         c, s = cos(radians(37.)), sin(radians(37.))
         p = {k: (x * c - y * s + 50., x * s + y * c - 30., z + 10.) for k, (x, y, z) in p.items()}
+    if shift:
+        p = {k: tuple(x + d for x, d in zip(v, shift)) for k, v in p.items()}
     return _source(f"rounded_wall_{variant}", p, faces, roles, seams, reverse=variant == "rev")
 
 

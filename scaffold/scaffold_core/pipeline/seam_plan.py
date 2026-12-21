@@ -16,7 +16,9 @@ from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
 from scaffold_core.layer_2_geometry.measures import dot, normalize
 from scaffold_core.layer_3_relations.belts import Panels
 from scaffold_core.layer_3_relations.line_lattice import chain_order, source_order, walks
-from scaffold_core.layer_3_relations.roundoff import structural_match
+from scaffold_core.layer_3_relations.model import RunCornerKind
+from scaffold_core.layer_3_relations.roundoff import development_residual, structural_match
+from scaffold_core.layer_3_relations.run_corners import turns
 from scaffold_core.layer_5_runtime.islands import is_rigid_seam, seam_rigidity
 from scaffold_core.user_filters.build import rib_preference
 from scaffold_core.user_filters.model import (
@@ -157,8 +159,14 @@ class PanelRing:
     keeper: str
     cut_off: tuple[str, ...]
     openings: tuple[str, ...]
-    key: str
-    tie: bool
+    key: str  # the key that chose the keeper: CORNER, LENGTH or SOURCE_ORDER
+    tie: bool  # the first key that was read left more than one panel
+    notes: tuple[str, ...] = ()  # PANEL_RING_CORNER_UNMEASURED <panel>: the corner key gave way to the length
+
+
+def _equal(residual):
+    """Two measures of one kind, radians or relative lengths, are equal within the structural tolerance."""
+    return structural_match(residual, 0.)
 
 
 def _find(parent, item):
@@ -199,6 +207,40 @@ def _bridges(links):
     return bridges
 
 
+def _keeper_order(context, panels, seams):
+    """The panels of a ring in the order of the key of DD-55, the key that chose the first, whether the first key read
+    tied and the notes. Key: the largest departure from a right angle of the corners (RunCornerRelation) on the
+    frameless patch at the two ends of each seam with the panel, the smaller first; then the longer seam; then the
+    source order. Equal within the structural tolerance, lengths against the longest of their tie."""
+    relations = context.relation_snapshot
+    use_of = {e.id: e.patch_chain_id for e in relations.patch_chain_directional_evidence}
+    ends = defaultdict(list)  # a use: the corners where its patch's boundary leaves it or comes to it
+    for (arriving, leaving), corner in turns(relations.run_corner_relations).items():
+        if use_of[arriving] != use_of[leaving]:
+            ends[use_of[arriving]].append(corner)
+            ends[use_of[leaving]].append(corner)
+    departure, longest, notes = defaultdict(list), defaultdict(list), []
+    for seam, panel, free in seams:
+        corners = ends[seam.first_patch_chain_id if seam.first_patch_id == free else seam.second_patch_chain_id]
+        if len(corners) != 2:  # an end without one fan of faces (RUN_CORNER_UNMEASURED) or a closed use
+            notes.append(f"PANEL_RING_CORNER_UNMEASURED {panel}")
+        departure[panel] += [development_residual(c.interior_angle_sum, RunCornerKind.RIGHT) for c in corners]
+        longest[panel].append(seam.shared_length)
+    order, first = [], None
+    while len(order) < len(panels):
+        tied, key = [p for p in panels if p not in order], "CORNER"
+        if not notes:
+            best = min(max(departure[p]) for p in tied)
+            tied = [p for p in tied if _equal(max(departure[p]) - best)]
+        tie = len(tied) > 1
+        if tie or notes:
+            top = max(max(longest[p]) for p in tied)
+            tied, key = [p for p in tied if _equal((top - max(longest[p])) / top)], "LENGTH"
+        first = first or (key if len(tied) == 1 else "SOURCE_ORDER", tie)
+        order.append(tied[0])  # the first in the source of the tie
+    return order, *first, tuple(dict.fromkeys(notes))
+
+
 def _panel_rings(context, structure):
     """Each ring of panels (DD-55) in source order, with its patches.
 
@@ -234,21 +276,20 @@ def _panel_rings(context, structure):
         members[_find(parts, a.first_patch_id)].update((a.first_patch_id, a.second_patch_id))
         for panel, free in ((a.first_patch_id, a.second_patch_id), (a.second_patch_id, a.first_patch_id)):
             if panel in rigid:
-                sides[_find(parts, panel)].append((a.chain_id, panel, free))
+                sides[_find(parts, panel)].append((a, panel, free))
     order = chain_order(top, context.source_snapshot)
     for root in dict.fromkeys(_find(parts, p) for p in top.patches if _find(parts, p) in sides):
         seams = sides[root]
         panels = sorted({p for _, p, _ in seams}, key=place.get)
         if len(panels) < 2 or len({_find(paths, p) for p in panels}) < len(panels):
             continue
-        keeper = panels[0]  # S3 chooses the keeper by the key of DD-55; until then the first in the source, a tie
+        panels, key, tie, notes = _keeper_order(context, panels, seams)
         touching = defaultdict(set)
         for _, panel, free in seams:
             touching[_find(loose, free)].add(panel)
-        owner = {part: keeper if keeper in near else next(p for p in panels if p in near)
-                 for part, near in touching.items()}
-        openings = sorted({k for k, panel, free in seams if owner[_find(loose, free)] != panel}, key=order.get)
-        yield PanelRing(keeper, tuple(panels[1:]), tuple(openings), "SOURCE_ORDER", True), frozenset(members[root])
+        owner = {part: next(p for p in panels if p in near) for part, near in touching.items()}  # the keeper first
+        openings = sorted({a.chain_id for a, panel, free in seams if owner[_find(loose, free)] != panel}, key=order.get)
+        yield PanelRing(panels[0], tuple(panels[1:]), tuple(openings), key, tie, notes), frozenset(members[root])
 
 
 def _support_normal(geo, seam, patch):
@@ -312,7 +353,7 @@ def _support_opening(context, rails, bridges, rules, adjacent):
     def tied(value, best):
         # Both scores are cosines. A fixed difference in cosine would
         # erase an inclination of nearly a degree at a vertical rail.
-        return structural_match(acos(max(-1., min(1., best))) - acos(max(-1., min(1., value))), 0.)
+        return _equal(acos(max(-1., min(1., best))) - acos(max(-1., min(1., value))))
 
     for i in range(2):
         best = min(c[0][i] for c in candidates)
