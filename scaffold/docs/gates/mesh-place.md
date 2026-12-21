@@ -117,4 +117,4 @@
 Круг 2:
 
 ## Стоп
-S5 не принят (`E:/CFTUV-builds/2026-12-21/mesh-place/s5/TABLE.md`): building_walls ПОСЛЕ отказ QUILT_INVALID_UV на 7 из 9 мест (с S2: на сырой сетке ухо UNRESOLVED, ремонт не идёт, `_verify` на финальной сетке — COLLAPSED_UV); f1344 497 на (100,100,0); хуже main: CFTUV_D_PERIODIC_CYLINDER — отказ, Main_wall.001 — растяжение 297 877 → 1 247 301 (S2).
+S5 хуже main (`mesh-place/s5/TABLE.md`): ремонт решает на сырой сетке, отказ — на финальной.
