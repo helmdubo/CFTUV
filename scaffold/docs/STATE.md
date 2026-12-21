@@ -15,9 +15,8 @@ file when a gate closes. A test holds it to 60 lines.
 
 ## For the user to look at
 
-- Gate ring-frame (PR #68): E:/testscene.blend, rounded_wall.001, button U: walls one piece,
-  upright edges 0.0017° (main 9.33°), sloped end apart; Joints read "panel cut off: second
-  frame of the ring" (drawn overlay not run by an agent); max stretch 1.0109 on one face.
+- Gate ring-frame (PR #68): E:/testscene.blend, rounded_wall.001, button U: walls one piece, upright edges 0.0017° (main 9.33°), sloped end apart;
+  Joints read "panel cut off: second frame of the ring" (drawn overlay not run by an agent); max stretch 1.0109 on one face.
 
 ## Open, the user's word
 
@@ -31,7 +30,8 @@ file when a gate closes. A test holds it to 60 lines.
 - `EPSILON = 1e-9` of `layer_2_geometry/measures.py` is absolute: a very small mesh can get other facts.
 - A collapsed triangle whose repair makes new overlaps stays collapsed and the quilt is refused (`quilt_fill.py`, `_improved`); seen on building.005 and building_walls turned on their side.
 - Two sides of a wall can be stitched through a window; with pins on one side only, the fill turns the other over. Seen on main turned on its side.
-- The stretch peak depends on where the mesh stands (building_walls: 10 at the origin, 497 at (100, 100, 0)): the gate mesh-place (`docs/gates/mesh-place.md`).
+- Not solved (gate mesh-place, PR #70): the stretch peak depends on where the mesh stands (building_walls 10 / 497). Repair is decided on the raw fill grid, refusal on the final one; one storage rule did not join them (rolled back).
+  Blender's own unwrap differs by place. Next: repair on the final grid. Tests: `test_uv_quality_place.py` (xfail).
 - The stitch gate judges a Chain whole: it may cut a closed Chain around a cube corner that could be unfolded when the rest is one patch with its own seam (from a review, not measured).
 - Not decided for rings of panels: a box of rigid panels, a ring with windows; building_walls cannot be rebuilt from its capture (BEVEL_JOIN_INVALID_DATA).
 - Button S builds a second lattice on the straightened form (`declared_relations`, `layer_4_features/form.py`).
