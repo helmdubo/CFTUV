@@ -4,7 +4,7 @@ Layer: tests
 Rules:
 - A declared form (layer_4_features/form.py) lays the two rails of a patch as two parallel lines; the measured
   relations and lengths stay as they are.
-- A form the sheet cannot take is refused by name and the patch keeps its measured shape.
+- A form the records cannot take is refused by name and the patch keeps its measured shape.
 - No production logic.
 """
 
@@ -19,7 +19,7 @@ from dev.tools.scaffold_graph_debug.snapshot_io import load_source_snapshot
 from scaffold_core.layer_0_source.marks import SourceFaceStrength
 from scaffold_core.layer_3_relations.model import RunCornerKind
 from scaffold_core.layer_3_relations.run_corners import turns
-from scaffold_core.layer_4_features.form import declared_forms, sheet_relations
+from scaffold_core.layer_4_features.form import declared_forms, form_relations
 from scaffold_core.layer_4_features.model import BevelEvidenceSource, FeatureOptions
 from scaffold_core.layer_5_runtime import skeleton
 from scaffold_core.layer_5_runtime.islands import build_islands
@@ -85,7 +85,7 @@ def _steps(ctx, result, form):
 def _assert_laid(ctx, result):
     forms = ctx.feature_snapshot.forms
     assert [(o.patch_id, o.status) for o in result.form_outcomes] == [(f.patch_id, "APPLIED") for f in forms]
-    assert forms or not ctx.feature_snapshot.sheet
+    assert forms or form_relations(ctx) is ctx.relation_snapshot
     for form in forms:
         steps, spread = _steps(ctx, result, form)
         assert max(spread) < 1e-6 * abs(sum(steps[0]))
@@ -124,9 +124,9 @@ def test_both_rails_lie_on_parallel_lines(make):
 @pytest.mark.parametrize("make", SOURCES)
 def test_the_form_never_changes_the_measured_relations(make):
     off, on = _features(make(), straighten=False), _features(make())
-    assert sheet_relations(off) is off.relation_snapshot and not off.feature_snapshot.forms
+    assert form_relations(off) is off.relation_snapshot and not off.feature_snapshot.forms
     assert on.relation_snapshot == off.relation_snapshot
-    (form,), sheet = on.feature_snapshot.forms, sheet_relations(on)
+    (form,), sheet = on.feature_snapshot.forms, form_relations(on)
     measured, declared = (turns(r.run_corner_relations) for r in (on.relation_snapshot, sheet))
     patch_of = {e.id: (e.patch_id, e.patch_chain_id) for e in sheet.patch_chain_directional_evidence}
     for (a, b), corner in declared.items():
@@ -134,7 +134,7 @@ def test_the_form_never_changes_the_measured_relations(make):
             assert corner == measured[a, b]
         elif any({patch_of[a][1], patch_of[b][1]} <= set(rail) for rail in form.rails):
             assert corner.kind is RunCornerKind.STRAIGHT and corner.interior_angle_sum == pi
-    # Both rails are one group of the lattice of the sheet, whatever their directions in space.
+    # Both rails are one group of the lattice of the form, whatever their directions in space.
     group = {patch_of[run][1]: line.group for p in sheet.line_lattice.patches if p.patch_id == form.patch_id
              for line in p.lines for run in line.run_ids}
     assert len({group[use] for rail in form.rails for use in rail}) == 1
@@ -146,7 +146,7 @@ def test_only_the_option_straightens_and_a_marked_bevel_takes_the_same_form():
     mesh = load_source_snapshot(CASES / "u_rounded_wall_noise_top.capture.json")
     off, on = _features(mesh, straighten=False), _features(mesh)
     assert len([b for b in off.feature_snapshot.bevels if b.reading_index is not None]) == 9
-    assert off.feature_snapshot.forms == () and off.feature_snapshot.sheet is None
+    assert off.feature_snapshot.forms == () and form_relations(off) is off.relation_snapshot
     assert [f.patch_id[11:] for f in on.feature_snapshot.forms] == ["f35", "f36", "f71", "f73", "f96"]
 
 
@@ -337,7 +337,7 @@ def test_a_form_between_two_measured_lengths_is_refused_by_name():
     assert [(o.patch_id, o.status, o.reason) for o in result.form_outcomes] == [
         (form.patch_id, "REFUSED", "CONTRADICTS_MEASURED_LENGTHS")]
     # The patch keeps its measured shape: the layout is the one without the form.
-    plain = run_skeleton_solve(replace(ctx, feature_snapshot=replace(ctx.feature_snapshot, forms=(), sheet=None)))
+    plain = run_skeleton_solve(replace(ctx, feature_snapshot=replace(ctx.feature_snapshot, forms=())))
     assert result.vertices == plain.vertices and not result.axis_parallel_violations
 
 

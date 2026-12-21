@@ -8,8 +8,8 @@ Rules:
 - The lattice (G0 DD-56) reads only the relation snapshot, the Layer 2 facts and the
   Layer 0 edge order: no drift or solver metric, plan, solver mode, feature or filter. It is built
   last in build_relation_snapshot and stored as RelationSnapshot.line_lattice; every reader
-  reads that record. Where a strip is straightened, Layer 4 builds it again on the sheet of the
-  declared form (form.declared_relations): a second record, for that sheet alone. Every pair has a relation; whether it carries a
+  reads that record. Where a strip is straightened, Layer 4 reads the patch of its declared form as
+  records of the declaration (form.form_relations): no second lattice. Every pair has a relation; whether it carries a
   group is a separate field. Conflicts (odd cycles, rings) are named, never resolved.
 - By rule C a tolerance alone decides a relation of the lattice. Lengths within the
   line tolerance tie and a tie is decided by source order (the smallest Layer 0 edge
@@ -27,7 +27,6 @@ from enum import Enum
 from heapq import heappop, heappush
 from itertools import combinations
 from math import atan2, fsum, pi
-from types import MappingProxyType
 from typing import Mapping, NamedTuple
 
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
@@ -783,7 +782,6 @@ def mesh_lattice(
     geometry: GeometryFactSnapshot,
     topology: SurfaceModel,
     source: SourceMeshSnapshot,
-    parallel: Mapping[PatchId, tuple[str, ...]] = MappingProxyType({}),
 ) -> MeshLattice:
     """Every patch lattice, the relations of every pair at each node, the skeleton and its conflicts.
 
@@ -800,9 +798,7 @@ def mesh_lattice(
     that is the solver's. The skeleton joins supports by carrying relations
     across straight hinge runs (of a SEAM_SELF Chain and of a slit too). Odd
     cycles and rings are named; choosing the hinge to cut is the planner's.
-    build_relation_snapshot calls it and stores the result; form.declared_relations calls it again for the
-    sheet of a declared form. parallel names, for a patch with a declared form
-    (Layer 4), its one parallel class: the directions in space of a bent rail say nothing of the sheet.
+    build_relation_snapshot calls it and stores the result: the one lattice of a mesh.
     """
     index = _Index(relations, geometry, topology, source)
     patches, views = [], []
@@ -811,9 +807,8 @@ def mesh_lattice(
         views.append(view)
         facts = geometry.patch_facts.get(patch_id)
         parallel_uncertain = {}
-        classes = (tuple((view.line_of[run], run) for run in parallel[patch_id]),) if patch_id in parallel else \
-            _parallel_classes(view, facts, boundary_normals(view.runs, geometry).get(patch_id), index,
-                              parallel_uncertain)
+        classes = _parallel_classes(view, facts, boundary_normals(view.runs, geometry).get(patch_id), index,
+                                    parallel_uncertain)
         patches.append(_patch_record(patch_id, view, classes, index, parallel_uncertain))
     patches = tuple(patches)
     line_of = {run: line.id for p in patches for line in p.lines for run in line.run_ids}

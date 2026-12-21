@@ -22,8 +22,8 @@ model.py  - frozen records: FeatureCandidate, FeatureInstance,
             DeclaredForm, Transition, FeatureSnapshot, FeatureOptions.
 build.py  - build_feature_snapshot: the strip rule and the resolver.
 bevels.py - the bevel records.
-form.py   - the declared forms and the sheet: the Layer 3 relations with
-            the forms read into them.
+form.py   - the declared forms and form_relations: the Layer 3 relations
+            with the forms read into them.
 ```
 
 Layer 4 imports Layers 0-3 only. It never writes Layer 3 (DD-25) and never
@@ -76,15 +76,15 @@ The rule reads structure only: no world axis, no H/V, no patch types.
 
 ## Consumer (Layer 5)
 
-Layer 5 reads the forms and the sheet only; it does not recognise strips.
+Layer 5 reads the forms and form_relations only; it does not recognise strips.
 
 ```text
-The sheet (FeatureSnapshot.sheet, read through form.sheet_relations) is the
+form_relations (form.py) is the
 Layer 3 snapshot with each rail one surface line, the corners inside a rail
 straight, the corner at the end of a rail turned by half of the turn beside
 it, and the two rails parallel. Layer 3 itself never changes, and the plan of
 quilts reads Layer 3.
-The solver (skeleton.py) lays an island with a form from the sheet like any
+The solver (skeleton.py) lays an island with a form from form_relations like any
 frame-free island. The runs of the patch measure nothing; the form asks, in
 the freedom the measured lengths leave (_asked_lengths):
   - each rail its length, shared by its steps in proportion;

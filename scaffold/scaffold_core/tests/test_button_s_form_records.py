@@ -128,13 +128,11 @@ def test_a_cylinder_leaves_the_ends_its_main_lattice_does_not_tie():
     assert (len(result.assembly.islands), len(result.uv_cut_chain_ids)) == (10, 22)
 
 
-@pytest.mark.xfail(strict=True, reason="the form builds a second lattice (mesh_lattice) for the sheet in pass 2")
 def test_no_lattice_is_built_after_pass_1(monkeypatch):
     from scaffold_core.layer_3_relations import build, line_lattice
-    from scaffold_core.layer_4_features import form
     ctx = run_pass_1_relations(run_pass_0(load_source_snapshot(CASES / "u_rounded_wall_noise_top.capture.json")))
     calls = []
-    for module in (form, build, line_lattice):
+    for module in (build, line_lattice):
         real = module.mesh_lattice
         monkeypatch.setattr(module, "mesh_lattice", lambda *a, _real=real, **k: calls.append(1) or _real(*a, **k))
     ctx = run_pass_3_filters(run_pass_2_features(ctx, FeatureOptions(straighten_strips=True)), FilterOptions())

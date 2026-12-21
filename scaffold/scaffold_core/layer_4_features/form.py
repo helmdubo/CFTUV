@@ -6,9 +6,9 @@ Rules:
   from a recognised feature (a bevel strip by its role or mark, a strip), only under the straighten option.
 - The measured relations of Layer 3 never change: the plan reads them. form_relations reads the forms as a view of
   the same records: inside a patch with a form the lattice says what the declaration says, built from nothing but
-  the declaration and the measured corners, no lattice is built; everywhere else it is that of pass 1. Only the
-  solver reads it. declared_relations (the sheet, a second lattice) is read by islands._leaving_ends alone, until
-  that reads the lattice of pass 1.
+  the declaration and the measured corners, no lattice is built; everywhere else it is that of pass 1. Following
+  at a hinge between two forms is stepped by the rule of DD-56 over the declared corners (node_steps). Only the
+  solver reads it.
 - No length, position, axis, sign or coordinate: the solver shares what the rails measure (skeleton.py).
 """
 
@@ -19,7 +19,7 @@ from dataclasses import replace
 from math import pi
 
 from scaffold_core.layer_3_relations.line_lattice import (
-    LatticeLine, LatticeRelation, LatticeRelationKind, LatticeSupport, PatchLattice, chain_order, mesh_lattice,
+    LatticeLine, LatticeRelation, LatticeRelationKind, LatticeSupport, PatchLattice, chain_order,
     node_steps, walks,
 )
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind, RelationSnapshot, RunCornerKind
@@ -27,12 +27,6 @@ from scaffold_core.layer_3_relations.run_corners import build_run_corner_relatio
 from scaffold_core.layer_4_features.model import (
     BevelEvidenceSource, DeclaredForm, FeatureInstanceStatus, FeatureKind,
 )
-
-
-def sheet_relations(context) -> RelationSnapshot:
-    """What the solver lays: the measured relations with the declared forms read into them."""
-    features = getattr(context, "feature_snapshot", None)
-    return features.sheet if features is not None and features.sheet is not None else context.relation_snapshot
 
 
 def declared_forms(topology, source, strips, bevels, straight) -> tuple[DeclaredForm, ...]:
@@ -65,14 +59,6 @@ def _walked(loop, rail):
     return tuple(use for use in loop[start:] + loop[:start] if use in rail)
 
 
-def declared_relations(topology, geometry, relations, source, forms: tuple[DeclaredForm, ...]) -> RelationSnapshot:
-    """The relations with each rail one surface line, its inner corners straight and the two rails parallel."""
-    if not forms:
-        return relations
-    view, parallel = _read_forms(geometry, relations, forms)
-    return replace(view, line_lattice=mesh_lattice(view, geometry, topology, source, parallel=parallel))
-
-
 def form_relations(context, forms: tuple[DeclaredForm, ...] | None = None) -> RelationSnapshot:
     """What the solver lays: the relations with the forms (those of the context unless given) read into them, the
     lattice of pass 1 outside the formed patches."""
@@ -80,23 +66,22 @@ def form_relations(context, forms: tuple[DeclaredForm, ...] | None = None) -> Re
     forms = (features.forms if features is not None else ()) if forms is None else forms
     if not forms:
         return relations
-    view, _ = _read_forms(context.geometry_facts, relations, forms)
+    view = _read_forms(context.geometry_facts, relations, forms)
     _, steps = node_steps(view, context.geometry_facts, context.topology_snapshot, context.source_snapshot)
     return replace(view, line_lattice=_formed_lattice(view, relations.line_lattice, forms, steps))
 
 
 def _read_forms(geometry, relations, forms):
-    """The relations with each rail one surface line and its corners declared, and the first run of each rail.
+    """The relations with each rail one surface line and its corners declared.
 
     Straightening a rail gives each side of a turn one half of it, so the corner at the end of a rail takes half
     of the turn next to it.
     """
     rail_of = {use: (form.patch_id, i) for form in forms for i, rail in enumerate(form.rails) for use in rail}
-    runs, rails, parallel = [], {}, {}
+    runs, rails = [], {}
     for e in relations.patch_chain_directional_evidence:
         if e.patch_chain_id in rail_of:
-            rails[e.id] = patch, side = rail_of[e.patch_chain_id]
-            parallel.setdefault(patch, {}).setdefault(side, e.id)
+            rails[e.id] = rail_of[e.patch_chain_id]
             e = replace(e, shape_kind=PatchChainShapeKind.SURFACE_LINE)
         runs.append(e)
     angles, before, after = {}, {}, {}
@@ -109,8 +94,7 @@ def _read_forms(geometry, relations, forms):
         if (a, b) not in angles and (a in before or b in after):
             angles[a, b] = angle + (before.get(a, 0.) + after.get(b, 0.)) / 2.
     corners, _ = build_run_corner_relations(geometry, tuple(runs), angles)
-    view = replace(relations, patch_chain_directional_evidence=tuple(runs), run_corner_relations=corners)
-    return view, {patch: tuple(sides.values()) for patch, sides in parallel.items()}
+    return replace(relations, patch_chain_directional_evidence=tuple(runs), run_corner_relations=corners)
 
 
 def _formed_lattice(view, lattice, forms, steps):

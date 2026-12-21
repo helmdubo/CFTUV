@@ -34,7 +34,7 @@ file when a gate closes. A test holds it to 60 lines.
   Blender's own unwrap differs by place. Next: repair on the final grid. Tests: `test_uv_quality_place.py` (xfail).
 - The stitch gate judges a Chain whole: it may cut a closed Chain around a cube corner that could be unfolded when the rest is one patch with its own seam (from a review, not measured).
 - Not decided for rings of panels: a box of rigid panels, a ring with windows; building_walls cannot be rebuilt from its capture (BEVEL_JOIN_INVALID_DATA).
-- Button S builds a second lattice on the straightened form (`declared_relations`, `layer_4_features/form.py`).
+- Button S reads a patch with a form as records of its declaration (`form_relations`, `layer_4_features/form.py`): no second lattice; following at a hinge between two forms is stepped by `node_steps` over the declared corners.
 - Limits of quilts: G0 DD-55 ("stated limits"); of strips and bevels: `docs/phases/G4a_strip_feature.md`; open questions: G0 OQ-11.
 
 ## Traps

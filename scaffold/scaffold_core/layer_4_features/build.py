@@ -25,7 +25,7 @@ from scaffold_core.layer_2_geometry.measures import length, scale, subtract
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind, RelationSnapshot, RunCornerKind
 from scaffold_core.layer_3_relations.roundoff import structural_match, uncertain_count, uncertain_near
 from scaffold_core.layer_4_features.bevels import bevel_instances
-from scaffold_core.layer_4_features.form import declared_forms, declared_relations
+from scaffold_core.layer_4_features.form import declared_forms
 from scaffold_core.layer_4_features.transitions import frame_transitions
 from scaffold_core.layer_4_features.model import (
     FeatureCandidate,
@@ -57,8 +57,8 @@ def build_feature_snapshot(
     """Run every feature rule, then resolve its candidates and declare the forms.
 
     The bevel rule runs always: it emits records. With the option straighten_strips the accepted strips and the
-    bevel strips by role or mark get a declared form, and sheet holds the relations with the forms read into them
-    (form.py). The bevel rule and the forms need the Layer 0 source faces: without source there are none of either.
+    bevel strips by role or mark get a declared form (form.py). The bevel rule and the forms need the Layer 0 source
+    faces: without source there are none of either.
     Pass 2 always passes it.
     """
 
@@ -68,19 +68,17 @@ def build_feature_snapshot(
     contact_marks = []
     candidates = strip_candidates(topology, geometry, relations, junctions, source=source, contact_marks=contact_marks)
     instances = tuple(resolve_strip(candidate, options) for candidate in candidates)
-    forms, sheet = (), None
+    forms = ()
     if options.straighten_strips and source is not None:
         strips = {c.patch_id: tuple(c.sides[i].patch_chain_ids for i in STRIP_OPPOSITE_PAIRS[strip_rail_pair(c)])
                   for c, instance in zip(candidates, instances) if instance.status is FeatureInstanceStatus.ACCEPTED}
         forms = declared_forms(topology, source, strips, bevels, _straight_sides(relations, candidates))
-        sheet = declared_relations(topology, geometry, relations, source, forms) if forms else None
     transitions, transfer_notes = frame_transitions(topology, geometry, relations, source, bevels)
     return FeatureSnapshot(
         options=options,
         candidates=candidates,
         instances=instances,
         forms=forms,
-        sheet=sheet,
         bevels=bevels,
         diagnostics=bevel_diagnostics + transfer_notes
         + uncertain_count("STRIP_STRAIGHT_CONTACT", contact_marks),

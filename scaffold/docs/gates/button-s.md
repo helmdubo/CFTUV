@@ -89,13 +89,13 @@ DD-50); регионы листа в `islands._leaving_ends`. Остаётся: 
       Итог: торец держит любой пробег рельсов в регионе соседа (проход 1); d_cyl_s2 10/22/8 торцов,
       `_stack` APPLIED×2; 9 ожиданий test_declared_form перевёрнуты (DD-50); красный только
       test_field_reads (FeatureSnapshot.sheet — удаляет S4); xfail «без решётки» ждёт S4.
-- [ ] **S4 Удаление листа.** Файлы: `form.py`, `skeleton.py`, `pins.py`, `islands.py`,
+- [x] **S4 Удаление листа.** Файлы: `form.py`, `skeleton.py`, `pins.py`, `islands.py`,
       `line_lattice.py` (и докстринги), `layer_4_features/model.py`, `build.py`,
       `docs/STATE.md`, `docs/phases/G4a_strip_feature.md`. Сделать: удалить список «Удаляет»; тесты листа
       (`test_declared_form.py`, `test_layer_4_features.py`) переписать на
       новую функцию по строкам стража. Приёмка: полный набор зелёный; бюджеты
       `lattice_budget.json` не растут.
-      Итог:
+      Итог: лист, `declared_relations`, `sheet_relations`, `parallel=` удалены; 2936 passed, 0 red.
 - [ ] **S5 Поле.** Сборка `tools/build_blender_addon.py`, фоновый Blender:
       E:/testscene.blend, E:/building+.blend, E:/test_scene_straightenUV.blend,
       кнопки U и S. Сделать: таблица «до/после», картинки UV Horizontal_Seams до

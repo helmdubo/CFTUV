@@ -25,7 +25,7 @@ Rules:
   diagnostic. No world axes; roles and
   signs read no 3D directions, and the axis solve uses the signs as they
   are (plan Slice AM).
-- A declared form (layer_4_features/form.py, G0 DD-50, DD-54) is read as the lattice of the sheet: its rails are
+- A declared form (layer_4_features/form.py, G0 DD-50, DD-54) is read as records of its declaration (form.form_relations): its rails are
   lines, its inner corners straight, its two rails parallel and walked opposite ways. Its runs measure nothing;
   they ask for their lengths after the measured ones (_asked_lengths), so a form never moves a measured length.
   An island with a form has no rigid frame. A form the island cannot lay is refused by name and the island is
@@ -260,7 +260,7 @@ def _island_skeleton(island, assembly, relations, geometry, lookups, forms=(), *
         length_by_line, fill_runs = frame_free.surface_support(
             runs, line_of, length_by_line, island.stitched_chain_ids)
         available = tuple(e for e in runs if e.id not in fill_runs)
-        # The directions in space of a patch with a form say nothing of the sheet.
+        # The directions in space of a patch with a form say nothing of the declaration.
         flat = {p: n for p, n in boundary_normals(runs, geometry).items() if p not in formed}
         tolerance = RESIDUAL_TOLERANCE_PER_SPAN * max((e.length for e in available), default=0.)
         errors = frame_free.chord_errors(available, geometry)
@@ -374,7 +374,7 @@ def _fit_axes(runs, roles, signs, node_by_run_end, bridge_vectors, soft, asked):
 def _form_sides(form, loops, runs):
     """The runs of one rail, the end after it, the other rail and the end after that, in the walk of their loop.
 
-    The longer rail comes first: the sheet has its origin there, wherever the loop starts.
+    The longer rail comes first: the form has its origin there, wherever the loop starts.
     """
     by_use = defaultdict(list)
     for e in runs:
