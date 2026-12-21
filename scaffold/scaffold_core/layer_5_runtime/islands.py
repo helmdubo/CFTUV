@@ -45,7 +45,7 @@ from scaffold_core.layer_3_relations.roundoff import (
     angle_match, is_same_direction, relative_match, roundoff_match, straight_chord_error, vector_angle,
 )
 from scaffold_core.layer_3_relations.run_corners import turns
-from scaffold_core.layer_4_features.form import sheet_relations
+from scaffold_core.layer_4_features.form import form_relations
 from scaffold_core.layer_4_features.model import WindowProfile
 from scaffold_core.layer_5_runtime.transition_frame import TransportFrame, develop_fold, develop_transition
 from scaffold_core.user_filters.model import SeamDirective, SeamDirectiveChange, SeamDirectiveKind
@@ -396,24 +396,25 @@ def build_islands(context: Any, *, transitions=(), openings=()) -> IslandAssembl
 def _leaving_ends(context) -> set[str]:
     """The end seams a declared form leaves (layer_4_features/form.py). Its rails carry their lines on and stay.
 
-    Either nothing in the lattice of the sheet ties the neighbour behind an end to the rails (a junction without a
-    right corner), so the strip has no direction there; or both ends are square to the rails and measure two
+    Either no run of the neighbour behind an end lies in one region of the lattice of pass 1 with a run of either
+    rail (a run in no region ties nothing), so the strip has no direction there; or both ends are square to the rails and measure two
     widths: one sheet cannot hold both neighbours, and the strip keeps neither.
     """
     forms = context.feature_snapshot.forms if context.feature_snapshot else ()
     if not forms:
         return set()
-    sheet, topology = sheet_relations(context), context.topology_snapshot
-    region_of = {support: i for i, region in enumerate(sheet.line_lattice.regions) for support in region.supports}
+    relations, topology = form_relations(context), context.topology_snapshot
+    lattice = context.relation_snapshot.line_lattice
+    region_of = {support: i for i, region in enumerate(lattice.regions) for support in region.supports}
     regions, runs = defaultdict(set), defaultdict(list)
     region_by_run = {run: region_of.get((p.patch_id, line.support))
-                     for p in sheet.line_lattice.patches for line in p.lines for run in line.run_ids}
-    for e in sheet.patch_chain_directional_evidence:
+                     for p in lattice.patches for line in p.lines for run in line.run_ids}
+    for e in relations.patch_chain_directional_evidence:
         regions[e.patch_id].add(region_by_run.get(e.id))
         runs[e.patch_chain_id].append(e)
-    square = {pair for pair, corner in turns(sheet.run_corner_relations).items() if corner.kind is RunCornerKind.RIGHT}
+    square = {pair for pair, corner in turns(relations.run_corner_relations).items() if corner.kind is RunCornerKind.RIGHT}
     behind = {}
-    for seam in sheet.patch_adjacencies.values():
+    for seam in context.relation_snapshot.patch_adjacencies.values():
         behind[seam.first_patch_chain_id], behind[seam.second_patch_chain_id] = seam.second_patch_id, seam.first_patch_id
     formed, found = {form.patch_id for form in forms}, set()
     for form in forms:
@@ -421,7 +422,8 @@ def _leaving_ends(context) -> set[str]:
         loop = topology.loops[topology.patch_chains[form.rails[0][0]].loop_id].patch_chain_ids
         ends = [use for use in loop if use not in form.rails[0] + form.rails[1] and behind.get(use, form.patch_id) != form.patch_id]
         chains = {use: topology.patch_chains[use].chain_id for use in ends}
-        found.update(chains[use] for use in ends if region_by_run.get(rails[0][0].id) not in regions[behind[use]])
+        held = {region_by_run.get(e.id) for rail in rails for e in rail} - {None}
+        found.update(chains[use] for use in ends if not held & regions[behind[use]] - {None})
         widths = [runs[use][0].length for use in ends if len(runs[use]) == 1 and behind[use] not in formed
                   and any({(rail[-1].id, runs[use][0].id), (runs[use][0].id, other[0].id)} <= square
                           for rail, other in (rails, rails[::-1]))]

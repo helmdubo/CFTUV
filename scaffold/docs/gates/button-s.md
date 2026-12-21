@@ -82,11 +82,13 @@ DD-50); регионы листа в `islands._leaving_ends`. Остаётся: 
       Итог: `form_relations` + `line_lattice.node_steps` (тот же вызов в проходе 1); 34 прогона
       снимков и `_stack` побитово как main; following внутри формы и на шарнире двух форм — по
       объявленным углам (так и на листе: торец→рельс). Попытка 1 — стоп, решение координатора.
-- [ ] **S3 Торец по главной решётке.** Файлы: `layer_5_runtime/islands.py`.
+- [x] **S3 Торец по главной решётке.** Файлы: `layer_5_runtime/islands.py`.
       Сделать: правило торца из «Цели» (регион пробега — по его id через
       главную решётку); исход торца именной. Приёмка: xfail S1 сняты; полный набор зелёный; d_cyl_s2 — числа
-      S1.
-      Итог:
+      S1. Расширено координатором: test_declared_form.py, test_button_s_form_records.py в S3.
+      Итог: торец держит любой пробег рельсов в регионе соседа (проход 1); d_cyl_s2 10/22/8 торцов,
+      `_stack` APPLIED×2; 9 ожиданий test_declared_form перевёрнуты (DD-50); красный только
+      test_field_reads (FeatureSnapshot.sheet — удаляет S4); xfail «без решётки» ждёт S4.
 - [ ] **S4 Удаление листа.** Файлы: `form.py`, `skeleton.py`, `pins.py`, `islands.py`,
       `line_lattice.py` (и докстринги), `layer_4_features/model.py`, `build.py`,
       `docs/STATE.md`, `docs/phases/G4a_strip_feature.md`. Сделать: удалить список «Удаляет»; тесты листа

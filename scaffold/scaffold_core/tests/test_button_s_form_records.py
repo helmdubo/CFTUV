@@ -76,9 +76,7 @@ def test_the_records_inside_a_formed_patch_are_the_declaration():
 
 
 @pytest.mark.parametrize("skew, answer", (
-    pytest.param((0, 0, 30, 30), ["APPLIED", "APPLIED"], marks=pytest.mark.xfail(strict=True, reason=(
-        "the regions of the sheet (the second lattice) do not tie the strip to the neighbour behind its end: "
-        "the first form NOT_TIED_TO_THE_LATTICE, the second CONTRADICTS_MEASURED_LENGTHS"))),
+    pytest.param((0, 0, 30, 30), ["APPLIED", "APPLIED"], id="tied through the end alone"),
     pytest.param((30, 30, 0, 0), ["APPLIED", "APPLIED"], id="the mirrored column, answered alike before and after"),
     pytest.param((0, 0, 0, 0), ["CONTRADICTS_MEASURED_LENGTHS"] * 2, id="a refusal of lengths stays"),
 ))
@@ -89,12 +87,37 @@ def test_a_neighbour_tied_to_a_strip_only_through_its_end(skew, answer):
     assert [o.reason or o.status for o in result.form_outcomes] == answer
 
 
+def test_an_end_is_held_by_a_run_other_than_the_first_of_its_rails():
+    """The column behind an end of a strip lies in no region with the first run of its first rail, but in one with
+    other runs of its rails: the end is held (a rule on that first run alone leaves it)."""
+    ctx, result = _solve(_stack((30, 0, 0, -30)))
+    assert [o.status for o in result.form_outcomes] == ["APPLIED", "APPLIED"]
+    lattice, topology = ctx.relation_snapshot.line_lattice, ctx.topology_snapshot
+    region_of = {s: i for i, region in enumerate(lattice.regions) for s in region.supports}
+    region = {run: region_of.get((p.patch_id, line.support)) for p in lattice.patches for line in p.lines
+              for run in line.run_ids}
+    runs = ctx.relation_snapshot.patch_chain_directional_evidence
+    behind = {}
+    for seam in ctx.relation_snapshot.patch_adjacencies.values():
+        behind[seam.first_patch_chain_id], behind[seam.second_patch_chain_id] = seam.second_patch_id, seam.first_patch_id
+    other_runs = 0
+    for form in ctx.feature_snapshot.forms:
+        first = next(e.id for e in runs if e.patch_chain_id == form.rails[0][0])
+        held = {region[e.id] for rail in form.rails for use in rail for e in runs if e.patch_chain_id == use} - {None}
+        loop = topology.loops[topology.patch_chains[form.rails[0][0]].loop_id].patch_chain_ids
+        for use in loop:
+            if use not in form.rails[0] + form.rails[1] and behind.get(use, form.patch_id) != form.patch_id:
+                neighbour = {region[e.id] for e in runs if e.patch_id == behind[use]} - {None}
+                other_runs += region[first] not in neighbour and bool(held & neighbour)
+    assert other_runs == 1  # the premise: one end that the first run of the first rail does not tie
+    assert islands._leaving_ends(ctx) == set()
+
+
 def _d_cyl():
     path = CASES / "d_cyl_s2.capture.json"
     return run_pass_3_filters(_features(load_source_snapshot(path)), FilterOptions())
 
 
-@pytest.mark.xfail(strict=True, reason="the end rule reads the regions of the sheet, so the bent rails hold every end")
 def test_a_cylinder_leaves_the_ends_its_main_lattice_does_not_tie():
     ctx = _d_cyl()
     result = run_skeleton_solve(ctx)
