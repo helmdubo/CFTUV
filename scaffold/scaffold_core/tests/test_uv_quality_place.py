@@ -120,8 +120,8 @@ def test_an_exactly_flat_ear_has_one_outcome_at_every_place(height):
 
 
 _REASON = ("not solved: the repair decides on the raw fill grid, the refusal on the final grid - STATE "
-           "(gate mesh-place); meanwhile uv_quality.py:433 calls a UV triangle collapsed only when "
-           "|signed| <= 1e-12 * edge**2, ~20 bits below the float32 step, so an ear one step off flat "
+           "(gate mesh-place); meanwhile uv_quality._measure (_RELATIVE_EPS) calls a UV triangle collapsed only when "
+           "|signed| <= 1e-12 * edge**2, far below the float32 step, so an ear one step off flat "
            "counts as sound and its stretch depends on the place")
 
 
