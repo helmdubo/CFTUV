@@ -17,13 +17,11 @@ from math import atan2, cos, dist, isclose, pi, radians, sin
 import pytest
 
 from scaffold_core.layer_3_relations import roundoff
-from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind as Kind
+from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind as Kind, walks
 from scaffold_core.layer_3_relations.model import PatchChainEndpointRole as Role, RunCornerKind
 from scaffold_core.layer_3_relations.run_corners import build_run_corner_relations
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
-from scaffold_core.pipeline.display.inspection import (
-    inspect_lattice, inspect_nodes, ring_holonomy,
-)
+from scaffold_core.pipeline.display.inspection import inspect_lattice, inspect_nodes
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.strip_patches import _mesh
 from scaffold_core.tests.test_lattice_invariance import (
@@ -551,34 +549,32 @@ def test_a_border_that_passes_a_vertex_twice_has_no_single_turn_there():
     assert turns and all(isclose(turn, pi / 2, abs_tol=1e-9) for turn in turns.values())
 
 
-# =========================================================================== the holonomy of a ring
+# =========================================================================== the closure round a ring of walls
 
 
-def test_the_holonomy_of_a_tapered_ring_is_the_turn_of_its_flat_walls():
+def test_the_pairs_of_a_tapered_ring_close_by_the_turn_of_its_flat_walls():
     # Four walls on a 3 x 5 m plan, each leaning in by 8 mm over 2 m. Flat, a seam side meets the bottom of its wall
-    # at 90 degrees less lean: the bottom and the top line turn at each seam by twice that towards the apex, to the
-    # left of a walk around the plan seen from above. After the four seams a ring returns turned by 8 lean, and
-    # off its start by the sines of the headings its sides were walked at.
+    # at 90 degrees less lean: the bottom and the top line turn at each seam by twice that towards the apex. A walk
+    # of the following that returns to its first run (a ring) closes each step at pi less twice the lean where the
+    # plan is walked counter-clockwise seen from above, and at pi plus twice the lean where it is walked clockwise.
     inset, plan = .008, [(0., 0.), (3., 0.), (3., 5.), (0., 5.)]
     points = {f"b{i}": (x, y, 0.) for i, (x, y) in enumerate(plan)}
     points.update({f"t{i}": (x + (inset if x == 0. else -inset), y + (inset if y == 0. else -inset), 2.)
                    for i, (x, y) in enumerate(plan)})
     faces = {f"w{i}": (f"b{i}", f"b{(i + 1) % 4}", f"t{(i + 1) % 4}", f"t{i}") for i in range(4)}
     context = run_pass_1_relations(run_pass_0(_mesh("tapered", points, faces, [(f"b{i}", f"t{i}") for i in range(4)])))
-    view = inspect_lattice(context, inspect_chain_structure(context))
+    mesh = inspect_lattice(context, inspect_chain_structure(context)).mesh
     runs = {e.id: e for e in context.relation_snapshot.patch_chain_directional_evidence}
     lean = atan2(inset, dist((0., 0.), (2., inset)))
-    assert len(view.mesh.rings) == len(view.ring_holonomy) == 2
-    for ring, (rotation, drift) in zip(view.mesh.rings, view.ring_holonomy):
-        walls = [[int(runs[run].patch_id[-1]) for run in (r.first_run_id, r.second_run_id)] for r in ring.relations]
-        start, = set(walls[0]) & set(walls[-1])
-        ahead = 1 if set(walls[0]) == {start, (start + 1) % 4} else -1
-        top = runs[ring.relations[0].first_run_id].start_source_vertex_id.startswith("t")
-        sides = [(3., 5.)[(start + ahead * k) % 2] - 2. * inset * top for k in range(4)]
-        assert isclose(rotation, ahead * 8. * lean, rel_tol=1e-9)
-        assert isclose(drift, sum(size * sin(ahead * 2. * lean * k) for k, size in enumerate(sides)) / sum(sides),
-                       rel_tol=1e-9)
-    # A ring with a pair that is not closed has no holonomy to show.
-    ring = view.mesh.rings[0]
-    broken = replace(ring, relations=(*ring.relations[1:], replace(ring.relations[0], closure=None)))
-    assert ring_holonomy(context.relation_snapshot, replace(view.mesh, rings=(broken,))) == ((None, None),)
+    relations = [r for pairs in mesh.node_relations.values() for r in pairs]
+    lines = [run for p in mesh.patches for line in p.lines for run in line.run_ids]
+    rings = [ids for ids, returns in walks(lines, {run: into for run, (into, _) in mesh.following.items()}) if returns]
+    assert sorted(len(ring) for ring in rings) == [4, 4]
+    for ring in rings:
+        corners = [points[runs[run].start_source_vertex_id][:2] for run in ring]
+        area = sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(corners, corners[1:] + corners[:1]))
+        assert area != 0.
+        for arriving, leaving in zip(ring, ring[1:] + ring[:1]):
+            assert runs[arriving].end_source_vertex_id == runs[leaving].start_source_vertex_id
+            step, = [r for r in relations if {r.first_run_id, r.second_run_id} == {arriving, leaving}]
+            assert isclose(step.closure.angle, pi - (2. if area > 0. else -2.) * lean, rel_tol=1e-9)

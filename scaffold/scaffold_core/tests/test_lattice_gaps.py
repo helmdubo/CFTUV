@@ -479,7 +479,6 @@ def test_overlay_reads_the_stored_lattice():
 
 def test_overlay_marks_no_divergence_from_the_lattice():
     # LAT-6a: the spines read the lattice and the pChains are drawn by their DD-48 pieces; the view holds the
-    # stored lattice with the holonomy of its rings, and nothing that compares it with another reading of the
-    # lines.
+    # stored lattice, and nothing that compares it with another reading of the lines.
     _, view = _overlay_view()
-    assert [f.name for f in fields(view)] == ["mesh", "ring_holonomy"]
+    assert [f.name for f in fields(view)] == ["mesh"]

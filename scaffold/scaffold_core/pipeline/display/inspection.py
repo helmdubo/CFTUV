@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from math import fsum, isfinite, nan, pi, sin
+from math import fsum, isfinite, nan, pi
 
 from scaffold_core.layer_3_relations.line_lattice import MeshLattice, NodeDefect, edge_sides, walks
 from scaffold_core.layer_3_relations.model import PatchChainEndpointRole, PatchChainShapeKind
@@ -32,18 +32,11 @@ def inspect_semantics(context, graph):
 class LatticeView:
     """The lattice of a mesh (G0 DD-56), the one the relation snapshot stores, as the overlay draws it.
 
-    Display and inspection only: the patch lattices, the skeleton colouring, the conflicts and the node defects
-    are read from mesh; ring_holonomy is that of each ring (ring_holonomy). Pairs of a node are shown as a count
-    only.
+    Display and inspection only: the patch lattices and the node defects are read from mesh. Pairs of a node are
+    shown as a count only.
     """
 
     mesh: MeshLattice
-    ring_holonomy: tuple[tuple[float | None, float | None], ...] = ()
-
-    @property
-    def seed_line_ids(self) -> tuple[str, ...]:
-        """The seed of each skeleton region: its strongest support's seed, group 0."""
-        return tuple(region.seed_line_id for region in self.mesh.regions)
 
     @property
     def line_numbers(self) -> dict[str, int]:
@@ -51,18 +44,6 @@ class LatticeView:
         following = {run: into for run, (into, _) in self.mesh.following.items()}
         runs = [run for lattice in self.mesh.patches for line in lattice.lines for run in line.run_ids]
         return {run: number for number, (ids, _) in enumerate(walks(runs, following)) for run in ids}
-
-    @property
-    def odd_cycle_runs(self) -> tuple[tuple[str, ...], ...]:
-        """The runs of the relations of each witness cycle."""
-        return tuple(tuple(dict.fromkeys(run for r in c.relations for run in (r.first_run_id, r.second_run_id)))
-                     for c in self.mesh.odd_cycles)
-
-    @property
-    def ring_runs(self) -> tuple[tuple[str, ...], ...]:
-        """The runs of the lines of each ring."""
-        runs = {line.id: line.run_ids for lattice in self.mesh.patches for line in lattice.lines}
-        return tuple(tuple(run for line in ring.line_ids for run in runs[line]) for ring in self.mesh.rings)
 
     @property
     def defects(self) -> tuple[NodeDefect, ...]:
@@ -90,43 +71,12 @@ class LatticeView:
 def inspect_lattice(context, graph) -> LatticeView:
     """The lattice of the mesh by Layer 3: the one the relation snapshot stores (G0 DD-56), built from the
     relation records, the Layer 2 facts and the Layer 0 source order; it reads no
-    drift, chord, quilt or solver frame. Only the holonomy of its rings is computed here, to be shown."""
+    drift, chord, quilt or solver frame."""
     graph.require_topology(context)
     mesh = context.relation_snapshot.line_lattice
     if mesh is None:
         raise ValueError("LINE_LATTICE_REQUIRES_SOURCE")
-    return LatticeView(mesh, ring_holonomy(context.relation_snapshot, mesh))
-
-
-def ring_holonomy(relations, mesh) -> tuple[tuple[float | None, float | None], ...]:
-    """Per ring of the lattice its rotation (radians) and its drift (a fraction of the perimeter): walked around
-    by the lengths of its lines and turned at each relation by pi minus the angle of its closure (left of a run
-    that arrives at the node, right of one that leaves it), the walk returns turned and shifted sideways by
-    them. None where a relation has no closure or the ring no relation. Display only."""
-    runs = {e.id: e for e in relations.patch_chain_directional_evidence}
-    lines = {line.id: line for p in mesh.patches for line in p.lines}
-    line_of = {run: line.id for line in lines.values() for run in line.run_ids}
-    vertex_of = {junction.id: junction.source_vertex_id for junction in relations.run_endpoint_junctions}
-
-    def walk(ring):
-        pairs = [[line_of[run] for run in (r.first_run_id, r.second_run_id)] for r in ring.relations]
-        if not pairs or any(r.closure is None for r in ring.relations):
-            return None, None
-        # It starts on the line its first and last relations share.
-        current = next((line for line in pairs[-1] if line in pairs[0]), pairs[0][0])
-        heading = y = perimeter = 0.
-        for relation, pair in zip(ring.relations, pairs):
-            arriving = runs[relation.first_run_id if pair[0] == current else relation.second_run_id]
-            at = vertex_of[relation.node_id]
-            if current not in pair or (arriving.end_source_vertex_id == at) == (arriving.start_source_vertex_id == at):
-                return None, None
-            length = lines[current].length
-            y, perimeter = y + length * sin(heading), perimeter + length
-            heading += (pi - relation.closure.angle) * (1 if arriving.end_source_vertex_id == at else -1)
-            current = pair[1] if pair[0] == current else pair[0]
-        return heading, y / perimeter
-
-    return tuple(walk(ring) for ring in mesh.rings)
+    return LatticeView(mesh)
 
 
 @dataclass(frozen=True)
