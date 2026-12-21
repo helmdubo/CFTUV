@@ -62,7 +62,7 @@ def _fake(normals: dict[str, tuple[float, float, float]], seams=(), bevels=()):
 
     topology = SimpleNamespace(patches={patch_id: None for patch_id in normals})
     geometry = SimpleNamespace(patch_facts={
-        patch_id: PatchGeometryFacts(patch_id, 1.0, normal, (0., 0., 0.), 1.0)
+        patch_id: PatchGeometryFacts(1.0, normal, (0., 0., 0.), 1.0)
         for patch_id, normal in normals.items()
     })
     relations = SimpleNamespace(patch_adjacencies={

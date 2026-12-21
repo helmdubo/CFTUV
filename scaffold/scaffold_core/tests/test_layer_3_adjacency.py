@@ -84,8 +84,8 @@ def test_a_missing_local_normal_is_never_replaced_by_the_patch_normal():
     topology = build_topology_snapshot(source)
     geometry = build_geometry_facts(source, topology)
     sides = dict(geometry.patch_chain_facts)
-    side = next(f for f in sides.values() if f.chain_id == "chain:e1:e2")
-    sides[side.patch_chain_id] = replace(side, segment_side_normals=(None, side.segment_side_normals[1]))
+    side_id, side = next((k, f) for k, f in sides.items() if f.chain_id == "chain:e1:e2")
+    sides[side_id] = replace(side, segment_side_normals=(None, side.segment_side_normals[1]))
     relations = build_relation_snapshot(topology, replace(geometry, patch_chain_facts=sides))
     adjacency, = relations.patch_adjacencies.values()
     assert adjacency.dihedral_status == "INCOMPLETE"
@@ -156,7 +156,6 @@ def test_seam_self_chain_does_not_build_patch_adjacency() -> None:
     geometry = GeometryFactSnapshot(
         patch_facts={
             PatchId("patch:self"): PatchGeometryFacts(
-                patch_id=PatchId("patch:self"),
                 area=1.0,
                 normal=(0.0, 0.0, 1.0),
                 centroid=(0.5, 0.5, 0.0),
@@ -174,11 +173,9 @@ def test_seam_self_chain_does_not_build_patch_adjacency() -> None:
         },
         vertex_facts={
             VertexId("vertex:0"): VertexGeometryFacts(
-                vertex_id=VertexId("vertex:0"),
                 position=(0.0, 0.0, 0.0),
             ),
             VertexId("vertex:1"): VertexGeometryFacts(
-                vertex_id=VertexId("vertex:1"),
                 position=(1.0, 0.0, 0.0),
             ),
         },

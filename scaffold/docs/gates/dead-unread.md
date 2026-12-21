@@ -58,9 +58,17 @@
       `StitchDecision.shared_length / signed_angle_radians`, `StructuralIdentity.edges`) и C (`PassTiming`,
       `pass_timings`) удаляются в S3; B (`PinChange.reason`, `SeamDirectiveChange.stage`) и D
       (`StretchReport.stretch_area_over_2 / worst_source_area`) остаются (читатели вне ядра).
-- [ ] **S2 Слои 0–4.** Удалить перечисленные поля слоёв 0–4 с их расчётом; снять их
+- [x] **S2 Слои 0–4.** Удалить перечисленные поля слоёв 0–4 с их расчётом; снять их
       с `UNREAD`, `UNREAD_COUNT` вниз. Приёмка: полный набор зелёный; снимки
-      34 прогонов байт в байт. Итог:
+      34 прогонов байт в байт. Итог: удалены `BevelInstance.column_count / other_neighbour_patch_ids /
+      touches_mesh_border`, `FeatureInstance.candidate_id`, `PatchQuadLadderReading.profile_edge_ids`,
+      `PatchGeometryFacts.patch_id`, `VertexGeometryFacts.vertex_id`, `PatchChainGeometryFacts.patch_chain_id`;
+      `UNREAD_COUNT` 100 → 93, бюджет решётки 76 → 74; снимки 34 прогонов байт в байт; набор 2947 passed (3.13, 3.11).
+      4 поля оставлены (читатель вне продукта), решение координатора: `FeatureSnapshot.instances` (DD-20),
+      `PatchChainShapeRelation.surface_turn_max / tilt_min / tilt_max` (overlay_v2.py). `directional_run_id` оставлен
+      (решение координатора): держат проверки происхождения прогона. Кандидат консолидации: прогоны без
+      происхождения в записи — решить, нужно ли оно продукту. Не удалены: `Shell.id` (читает
+      `pipeline/profile_rails.py`), остальные OPEN и CUT-7 ключ не повторяют.
 - [ ] **S3 Выше слоя 4 и мёртвые писатели.** Удалить поля и функции списка выше
       слоя 4, `write_pinned_uvs`, `write_quilt_uvs` и прочее из «Удаляет»; группа S1
       пустеет. Приёмка: полный набор и `tests/` хоста зелёные; снимки байт в байт.

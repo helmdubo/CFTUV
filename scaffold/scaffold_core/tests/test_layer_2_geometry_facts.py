@@ -300,8 +300,8 @@ def test_a_flat_interior_vertex_has_a_full_turn_and_no_defect() -> None:
     topology = _topology_with_vertices("flat_interior_angle", (SourceVertexId("v11"),))
     facts = build_geometry_facts(source, topology)
 
-    vertex, = facts.vertex_facts.values()
-    assert vertex.vertex_id == "vertex:v11"
+    (vertex_id, vertex), = facts.vertex_facts.items()
+    assert vertex_id == "vertex:v11"
     assert isclose(vertex.interior_angle_sum, 2.0 * pi)
     assert isclose(vertex.angle_defect, 0.0, abs_tol=1.0e-9)
     assert vertex.is_boundary is False

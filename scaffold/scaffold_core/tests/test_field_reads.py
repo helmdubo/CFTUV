@@ -50,6 +50,7 @@ UNREAD = {
     "DISPLAY": {
         "ChainPlane": "deviation extent normal reason",
         "LoopSides": "angle_errors angles length_errors lengths loop opposites reason rectangular",
+        # Held by the tests of where a run comes from, not by the product.
         "PatchChainDirectionalEvidence": "directional_run_id",
         # The three tilt fields: read by dev/tools/scaffold_graph_debug/overlay_v2.py.
         "PatchChainShapeRelation": "end_source_vertex_id start_source_vertex_id surface_turn_max tilt_max "
@@ -107,16 +108,14 @@ UNREAD = {
         "MeshFaceRef": "id",
         "MeshVertexRef": "id",
         "PanelTurn": "faces",
-        "PatchChainGeometryFacts": "patch_chain_id patch_id",
-        "PatchGeometryFacts": "patch_id",
+        "PatchChainGeometryFacts": "patch_id",
         "SegmentDihedral": "source_edge_id",
         "Shell": "id",
         "SourceMeshSnapshot": "checksum",
         "SurfaceModel": "id",
-        "VertexGeometryFacts": "vertex_id",
     },
 }
-UNREAD_COUNT = 96  # dead-unread S2: five fields of layers 3-4 gone, FeatureCandidate.id left to the display; 146 of CUT-5; button-s (v6 end rule): MeshLattice.regions, SkeletonRegion.supports; CUT-F removed the ladder layout and the feature constraint, CUT-6 the dump with their fields; CUT-8h: Shell.id
+UNREAD_COUNT = 93  # dead-unread S2: five fields of layers 3-4 gone, PatchGeometryFacts.patch_id, VertexGeometryFacts.vertex_id, PatchChainGeometryFacts.patch_chain_id gone, FeatureCandidate.id left to the display; 146 of CUT-5; button-s (v6 end rule): MeshLattice.regions, SkeletonRegion.supports; CUT-F removed the ladder layout and the feature constraint, CUT-6 the dump with their fields; CUT-8h: Shell.id
 
 TOP = ("pipeline", "layer_5_runtime", "user_filters")
 
