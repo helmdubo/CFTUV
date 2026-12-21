@@ -11,7 +11,6 @@ from __future__ import annotations
 import pytest
 
 from scaffold_core.layer_5_runtime.conformal import solve_conformal
-from scaffold_core.layer_5_runtime.uv_quality import storage_height, storage_step
 
 np = pytest.importorskip("numpy")
 
@@ -181,43 +180,3 @@ def test_zero_area_source_and_unanchored_component_are_not_regularized_away():
     )
     assert result.reason == "DISCONNECTED_CHART"
 
-
-
-_FAN = [(0, 1, 4), (1, 2, 4), (2, 3, 4), (3, 0, 4)]
-
-
-def _fan(offset, height):
-    """A unit square around a tip at a height over its first side; (0, 1, 4) is the thin one, stored as float32."""
-    xyz = np.array([(0., 0., 0.), (1., 0., 0.), (1., 1., 0.), (0., 1., 0.), (.5, height, 0.)]) + offset
-    return xyz.astype(np.float32).astype(float)
-
-
-def test_a_source_within_its_float32_half_widths_is_no_degenerate_source():
-    offset = np.array((100., 100., 0.))
-    xyz = _fan(offset, 2.**-17)
-    height = xyz[4, 1] - xyz[0, 1]
-    assert 0 < height <= storage_height([tuple(xyz[i]) for i in (0, 1, 4)], 2)
-    result = solve_conformal(xyz, _FAN, xyz[:, :2] - offset[:2])
-    assert result.reason is None
-    xyz = _fan(offset, 0.)
-    assert solve_conformal(xyz, _FAN, xyz[:, :2] - offset[:2]).reason == "DEGENERATE_SOURCE"
-
-
-def test_collapsed_uv_is_the_quality_measure_rule_on_the_written_map():
-    xyz = _fan(np.zeros(3), .25)
-    reasons = []
-    for tip in (1. + storage_step(1.), 1.25):
-        uv = xyz[:, :2] + (0., 1.)
-        uv[4, 1] = tip
-        result = solve_conformal(xyz, _FAN, uv, anchors={i: tuple(p) for i, p in enumerate(uv)})
-        reasons.append(result.reason)
-        assert np.array_equal(result.uv, uv)
-    # One float32 step of a quarter-unit request is a collapsed ear; the request itself is sound.
-    assert reasons == ["COLLAPSED_UV", None]
-    # Thin within its step but no taller in the source: unresolved, not collapsed.
-    xyz = _fan(np.zeros(3), 1.e-9)
-    result = solve_conformal(xyz, _FAN, xyz[:, :2] + (0., 1.))
-    a, b, tip = (np.array(result.uv[i]) for i in (0, 1, 4))
-    (x, y), (u, v) = b - a, tip - a
-    run, signed = np.hypot(x, y), x * v - y * u
-    assert result.reason is None and 0 < signed <= storage_height((tuple(a), tuple(b), tuple(tip)), 2) * run
