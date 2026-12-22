@@ -10,6 +10,33 @@ import pytest
 
 from cftuv import scaffold_bevel
 
+REF, LAST = ".cftuv_ref_" + "ab12" * 6, ".cftuv_last_" + "ab12" * 6
+LONE = ".cftuv_ref_" + "0" * 24
+
+
+class _Attributes(list):
+    """Blender keeps the active attribute as an index: removing an entry in front of it moves it."""
+
+    def __init__(self, names, active):
+        super().__init__(NS(name=n) for n in names)
+        self.active_index = self.find(active)
+
+    def find(self, name):
+        return next((i for i, a in enumerate(self) if a.name == name), -1)
+
+    def keys(self):
+        return [a.name for a in self]
+
+    def __contains__(self, name):
+        return self.find(name) >= 0
+
+    def __getitem__(self, key):
+        return super().__getitem__(self.find(key) if isinstance(key, str) else key)
+
+    @property
+    def active(self):
+        return self[self.active_index] if 0 <= self.active_index < len(self) else None
+
 
 class _Layers(list):
     """The artist edits the second map and renders from the first."""
@@ -60,10 +87,8 @@ def host(monkeypatch):
     monkeypatch.setattr(bpy, "types", NS(Operator=object), raising=False)
     from cftuv import scaffold_uv_operator as uv
 
-    marks = NS(ensure_fresh_name=Mock(), seed_grid=Mock(), _names=lambda name, slot: (f"{slot}-{name}",))
     monkeypatch.setitem(sys.modules, "cftuv.envelope_production_operator",
                         NS(_session=lambda ctx: NS(width_drag_active=False, width_live=None)))
-    monkeypatch.setitem(sys.modules, "cftuv.scaffold_uv_marks", marks)
     layers = _Layers()
     matrix = MagicMock()
     matrix.to_3x3.return_value.inverted.return_value.__matmul__.side_effect = lambda v: v
@@ -71,6 +96,7 @@ def host(monkeypatch):
         uv_layers, users, library = layers, 1, None
 
     mesh = Mesh()
+    mesh.attributes = attrs = _Attributes(["sharp_face", REF, LAST, LONE, "color", "uv_a", "uv_b"], "color")
     obj = NS(mode="OBJECT", library=None, matrix_world=matrix, data=mesh)
     ctx = NS(active_object=obj)
     monkeypatch.setattr(uv.bridge, "height_settings", lambda _: ("OFF", 1.))
@@ -105,7 +131,7 @@ def host(monkeypatch):
         for key in walls:
             charts[key]["wall_scales"] = {"outer": 1.}
         layout = dict(mode="NEAREST", charts=charts, diagnostics=[], aligned=len(charts), unsupported=0, max_error=0.)
-        info = dict(quilts=2, layout=layout, conformal={"main": "LOCAL"}, strip_marks=("grid",))
+        info = dict(quilts=2, layout=layout, conformal={"main": "LOCAL"})
         required = checked | ({"profile"} if case == "profile" else set()) | {"plain"}
         result.assembly = NS(islands=[NS(id=k) for k in sorted(required | walls)])
         info["quilts"] = len(result.assembly.islands)
@@ -131,7 +157,8 @@ def host(monkeypatch):
                  check_walls=Mock(return_value=(("WALL_VERIFIED",), report(walls), set())))
         monkeypatch.setattr(uv.bridge, "_scaffold", lambda **_: api)
         return NS(api=api, raw=raw, joined=joined, read=read, plan=plan, result=result, binding=binding,
-                  ctx=ctx, mesh=mesh, layers=layers, before=layers.snapshot(), marks=marks, stage=stage,
+                  ctx=ctx, mesh=mesh, layers=layers, before=layers.snapshot(), stage=stage,
+                  attrs=attrs, attrs_before=(tuple(attrs.keys()), attrs.active_index),
                   info=info, charts=charts, quality=quality, measure=measure,
                   build=lambda flag, trace: uv._build(ctx, flag, capture=trace))
 
@@ -170,7 +197,8 @@ def test_one_plan_one_solve_one_write(host, case, straighten, observe):
         api.measure.assert_not_called()
     assert h.layers.events == ["new", "write"]
     assert h.layers.active.uv == (7., 8.) and h.layers.snapshot()[1][:2] == h.before[1]
-    h.marks.seed_grid.assert_called_once_with(h.mesh, ("grid",))
+    # The accepted press takes the old pair off the mesh; a lone or alien attribute and the active one stay.
+    assert h.attrs.keys() == ["sharp_face", LONE, "color", "uv_a", "uv_b"] and h.attrs.active.name == "color"
     if not observe:
         return
     assert capture["plan"] is plan.context and capture["binding"] is h.binding
@@ -314,12 +342,12 @@ def test_a_triangle_below_the_stored_step_is_a_warning_and_one_more_collapse_is_
     ("slope", "missing", "QUILT_INVALID_UV"),
     ("profile", "invalid", "QUILT_INVALID_UV"),
     ("profile", "switched", "SCAFFOLD_UV_LAYER_CHANGED"),
-    ("plain", "seed", "MARK_ATTRIBUTE_COLLISION"),
+    ("plain", "status", "UV_STATUS_UNAVAILABLE"),
     ("plain", "unmeasured", "QUILT_INVALID_UV"),
     ("plain", "flipped", "QUILT_INVALID_UV"),
     ("plain", "collapsed", "QUILT_INVALID_UV"),
 ])
-def test_late_failure_removes_only_the_new_map_without_retry(host, case, failure, error):
+def test_late_failure_removes_only_the_new_map_without_retry(host, monkeypatch, case, failure, error):
     h = host(case)
     if failure == "unaligned":
         h.charts["end" if h.plan.belt else "wall"]["aligned"] = False
@@ -350,10 +378,12 @@ def test_late_failure_removes_only_the_new_map_without_retry(host, case, failure
             h.layers.active_index = 0
             return written
         h.api.stage.side_effect = switch
+    elif failure == "status":  # after _verify, before the trace is published
+        from cftuv import scaffold_uv_operator as uv
+        monkeypatch.setattr(uv.bridge, "rows_status", Mock(side_effect=ValueError(error)))
     else:
-        failing = dict(bad_stitch=h.api.measure,
-                       seed=h.marks.seed_grid)
-        failing[failure].side_effect = ValueError(error)
+        assert failure == "bad_stitch"
+        h.api.measure.side_effect = ValueError(error)
     capture = {}
     with pytest.raises(ValueError, match=error) as rejected:
         h.build(True, capture)
@@ -367,8 +397,18 @@ def test_late_failure_removes_only_the_new_map_without_retry(host, case, failure
     assert h.read.call_count == h.api.assemble_quilts.call_count == h.api.solve_quilts.call_count == 1
     assert h.api.stage.call_count == 1 and h.layers.events == ["new", "write", "remove"]
     assert h.layers.snapshot() == h.before and not capture
-    if failure != "seed":
-        h.marks.seed_grid.assert_not_called()
+    assert (tuple(h.attrs.keys()), h.attrs.active_index) == h.attrs_before and REF in h.attrs and LAST in h.attrs
+
+
+def test_the_key_of_a_map_is_pinned_and_the_recorded_mode_reads_under_it():
+    from cftuv.scaffold_uv_operator import _MAP_MODES, _names, inspection_mode
+    assert _names("Scaffold", 0) == (".cftuv_ref_a6ce26cf285076a52e28b627", ".cftuv_last_a6ce26cf285076a52e28b627")
+    assert _names("Scaffold", 1)[0] != _names("Scaffold", 0)[0]
+    for mode in ("S", "U"):
+        class Mesh(dict):
+            uv_layers = NS(active=NS(name="Scaffold"), active_index=0)
+        mesh = Mesh({_MAP_MODES: {".cftuv_ref_a6ce26cf285076a52e28b627": mode}})
+        assert inspection_mode(mesh) is (mode == "S")
 
 
 def test_a_strip_that_kept_its_shape_is_named_in_the_status(host):

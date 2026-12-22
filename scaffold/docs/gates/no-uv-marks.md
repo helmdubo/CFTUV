@@ -36,7 +36,7 @@ Straight, Break, Anchor), если владелец 2026-12-22 решил, чт�
 
 ## Срезы
 
-- [ ] **S1 Хост.** Файлы: `cftuv/scaffold_uv_marks.py`, `scaffold_uv_operator.py`,
+- [x] **S1 Хост.** Файлы: `cftuv/scaffold_uv_marks.py`, `scaffold_uv_operator.py`,
       `envelope_production_operator.py`, `envelope_wall_cut.py`, `operators.py`,
       `tests/test_scaffold_belt_cut.py`, `tests/blender/test_scaffold_panel.py`,
       `test_scaffold_marks.py`. Сделать: снять панель, оператор и регистрацию; `_names` перенести.
@@ -47,7 +47,9 @@ Straight, Break, Anchor), если владелец 2026-12-22 решил, чт�
       Приёмка: тест в Blender — сцена с метками, нажали U: пары нет, прежняя карта
       UV побитово цела; атрибут без пары остался; отказ оставил пару. Режим старых
       карт читается.
-      Итог:
+      Итог: панели, оператора и `scaffold_uv_marks.py` нет; пары снимает последний шаг
+      принятого нажатия (`_drop_old_marks`), активный атрибут остаётся. 11 поломок — 11 красных.
+      Ещё файл: `tests/test_scaffold_display_boundary.py` звал снятый параметр `marks`.
 - [ ] **S2 Ядро.** Файлы: `uv_marks.py`, `uv_transfer.py`, `quilt_fill.py`,
       `conformal.py`, `test_uv_marks.py`, `test_conformal.py`, `test_quilt_fill.py`,
       `test_declared_form.py` (строка 280 зовёт `allow_existing_flips`: проверку оставить),
