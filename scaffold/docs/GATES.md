@@ -29,6 +29,9 @@
 Кандидаты: исполняемая проверка читателя `KEPT`; `index, loops` в `uv_transfer.py`;
 `solve_rows(enabled=)`, `rows_status(None)`, пара `bevels` / `join_bevels`,
 `SCAFFOLD_BEVEL_UNAVAILABLE` (`envelope_wall_cut.py`): у продукта одно значение.
+`PatchLattice.supports`, `LatticeOddCycle`, `_odd_cycle`: читает только показ и тесты.
+Без теста (N8, PR #80): номер линии через шарнир, опорная линия формы, метка погрешности длины.
+G0 не называет исход CLOSURE; «the seam sewn last stays cut» (DD-55) неверно для плоского кольца.
 
 ## Следующий эпик
 

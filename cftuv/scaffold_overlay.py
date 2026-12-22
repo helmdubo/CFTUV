@@ -31,7 +31,7 @@ _LAYERS = {
     "Patches": tuple(_PATCH_STYLES.values()),
     "pChains": ("Line", "Line · bends", "Turns", "Unknown"),
     "Spines": ("Spine", "Rib", "Free", "Inexact"),
-    "Lattice": ("Group 0", "Group 1", "No group", "Node pairs"),
+    "Lattice": ("Along longest", "Square to it", "No group", "Node pairs"),
     "Nodes": ("Node", "Bend", "Border"),
     "Uncertain": ("Corner", "Shape piece", "Lattice pair", "Link"),
     "Openings": ("Reveal", "Rim"),
@@ -66,10 +66,10 @@ _STYLE = {
     "Rib": ("COLLECTION_COLOR_02", (1., .45, .09, 1.), 4),
     "Free": ("DOT", (.72, .72, .72, 1.), 2),
     "Inexact": ("COLLECTION_COLOR_05", (.1, .95, 1., 1.), 4),
-    # The lattice runs lie on an inner track, coloured by the group of their line inside its patch. Node pairs
-    # are a count only: no stroke.
-    "Group 0": ("COLLECTION_COLOR_04", (0., .78, .45, 1.), 3),
-    "Group 1": ("COLLECTION_COLOR_06", (.62, .32, 1., 1.), 3),
+    # The lattice runs lie on an inner track, coloured by the group of their line inside its support: that
+    # of its longest line, or the one square to it. Node pairs are a count only: no stroke.
+    "Along longest": ("COLLECTION_COLOR_04", (0., .78, .45, 1.), 3),
+    "Square to it": ("COLLECTION_COLOR_06", (.62, .32, 1., 1.), 3),
     "No group": ("DOT", (.5, .5, .5, 1.), 2),
     "Node pairs": ("NONE", (0., 0., 0., 0.), 1),
     # Every node: a solid marker inside the mesh, a smaller one at a bend inside a pChain, a hollow one on the
@@ -228,7 +228,7 @@ def _nodes(obj, base, markers):
 
 
 def _lattice(obj, base, graph, view):
-    """The lattice of the mesh on an inner track: each run in the group of its line inside its patch.
+    """The lattice of the mesh on an inner track: each run in the group of its line inside its support.
 
     A line is captioned by its number, the same where it goes on through a hinge. Everything is computed here,
     once: the draw callback only draws these points.
@@ -240,7 +240,7 @@ def _lattice(obj, base, graph, view):
     counts, labels = Counter(), []
     for lattice in view.mesh.patches:
         for line in lattice.lines:
-            style = "No group" if line.group is None else f"Group {line.group}"
+            style = "No group" if line.group is None else _LAYERS["Lattice"][line.group]
             drawn = []
             for run in line.run_ids:
                 e = runs[run]
