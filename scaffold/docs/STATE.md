@@ -36,7 +36,7 @@ file when a gate closes. A test holds it to 60 lines.
 - Not decided for rings of panels: a box of rigid panels, a ring with windows; building_walls cannot be rebuilt from its capture (BEVEL_JOIN_INVALID_DATA).
 - Button S, open: a hinge of two forms (`_stack(0,0,30,30)`) is refused NOT_TIED (xfail); there a rail run has two runs before it against G0 DD-56
   "one before it at most"; following across a form / non-form boundary has no test.
-- Slits: the mouth of a slit is two variables of the solve, so its banks part by the noise of the vertices. `pins._open_slits` hides it: without it a wall off by 1-10 µm is refused SLIT_CROSSED 70 times of 80 (gate slit-opening, closed by refusal). On main a slit in a sewn quilt is refused at 1 µm 11 times of 20, at 10 µm 20 of 20.
+- Slits: the mouth of a slit is two variables of the solve, so the banks part by vertex noise; `pins._open_slits` hides it (without it 70 of 80 walls off by 1-10 µm are refused SLIT_CROSSED). On main a slit in a sewn quilt is refused at 1 µm 11 times of 20, at 10 µm 20 of 20.
 - Limits of quilts: G0 DD-55 ("stated limits"); of strips and bevels: `docs/phases/G4a_strip_feature.md`; open questions: G0 OQ-11.
 
 ## Traps
