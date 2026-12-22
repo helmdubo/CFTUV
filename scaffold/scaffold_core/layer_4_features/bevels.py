@@ -41,10 +41,8 @@ from scaffold_core.layer_4_features.model import (
 
 # ---------------------------------------------------------------- BEVEL rule
 #
-# Rule A (by mark) decides every patch with a marked face; Rule B (by
-# structure) looks only at patches none of whose faces is marked. A patch
-# that is neither gets no record. A record by mark is the truth; a record by
-# structure is a candidate the mesh topology suggests.
+# A patch is a bevel by the role bound to it or, by Rule A, by the marks of
+# its faces. Any other patch gets no record: the mesh alone makes no bevel.
 #
 # Known limit of Rule A (behaviour by design): a marked strip whose end lies
 # on an unbevelled face (a partial bevel, e.g. only the vertical edges of a
@@ -71,14 +69,13 @@ def bevel_instances(
     source: SourceMeshSnapshot | None,
     bound_roles: tuple[BoundBevelRole, ...] = (),
 ) -> tuple[tuple[BevelInstance, ...], tuple[Diagnostic, ...]]:
-    """Bevel strips and junctions by mark (Rule A) or by structure (Rule B), in patch order."""
+    """Bevel strips and junctions by mark (Rule A) or by a bound role, in patch order."""
 
     if source is None:
         return (), ()
     mesh = _BevelMesh(topology, relations, source)
     bound = {role.patch_id: role for role in bound_roles}
     found: dict[PatchId, tuple[BevelInstance, str | None]] = {}
-    unmarked: list[PatchId] = []
     for patch_id in mesh.patch_ids:
         marks = {mesh.mark(face_id) for face_id in topology.patches[patch_id].source_face_ids}
         role = bound.get(patch_id)
@@ -90,13 +87,9 @@ def bevel_instances(
                       else _strip_record(mesh, patch_id, role.source, role.reading_index, role.boundary))
             found[patch_id] = record, None
             continue
-        if marks == {None}:
-            unmarked.append(patch_id)
-            continue
         by_mark = _bevel_by_mark(mesh, patch_id, marks)
         if by_mark is not None:
             found[patch_id] = by_mark
-    found.update(_bevels_by_structure(mesh, unmarked))
 
     accepted_strips = {
         patch_id: record
@@ -131,7 +124,7 @@ def _bevel_by_mark(mesh, patch_id: PatchId, marks: set) -> tuple[BevelInstance, 
 
     bevel_marks = marks & BEVEL_FACE_MARKS
     if not bevel_marks:
-        return None  # STRONG only (or STRONG and unmarked): not a bevel, and Rule B does not apply
+        return None  # STRONG or unmarked faces only: not a bevel
     kind = FeatureKind.BEVEL_STRIP if SourceFaceStrength.MEDIUM in bevel_marks else FeatureKind.BEVEL_JUNCTION
     reason = None
     if marks - BEVEL_FACE_MARKS:
@@ -185,113 +178,6 @@ def _marked_perimeter(mesh, patch_id):
     return strip_boundary(top, mesh.source, patch, open_slots(top, uses))
 
 
-def _bevels_by_structure(mesh, unmarked: list[PatchId]) -> dict[PatchId, tuple[BevelInstance, str | None]]:
-    """Rule B over unmarked patches: a fixpoint over decided ladder readings.
-
-    Rule B decides only unmarked patches; marked ladder patches take part in
-    its state as ladders (step 1 reads every ladder patch, marked or not, so
-    a marked strip can make its unmarked neighbours junctions).
-
-    Across a boundary edge lies the mesh border (no face on the other side
-    within the model; faces outside the selection count as border, as in
-    G1), the patch itself, one other patch, or several faces.
-
-    1. A reading is end-strict when every end edge borders a patch without
-       a ladder relation, the mesh border or the patch itself (a closed
-       reading has no ends). A ladder patch with exactly one end-strict
-       reading is DECIDED with that reading; with two it is UNDECIDED; with
-       none it takes no part.
-    2. An unmarked patch without a ladder relation is a JUNCTION when at
-       least one of its boundary edges is an end edge of a neighbour's
-       decided reading, and every one of them lies on the mesh border, is an
-       end edge of a neighbour's decided reading, or borders an undecided
-       ladder patch. Any other edge (a rail edge of a decided reading, an
-       edge on any other patch, on the patch itself or non-manifold) breaks it.
-    3. An undecided patch whose edges on junctions are end edges in exactly
-       one of its readings becomes decided with that reading; when they
-       point to both readings it is BLOCKED: it stays undecided for good (it
-       still counts as undecided in step 2) and is never decided.
-    Steps 2 and 3 run in rounds, each over the whole state at once, until a
-    round decides or blocks nothing. Decided and blocked only grow, so this
-    ends; a round does not depend on the order of patches or ids. The
-    junctions are those of step 2 on the final state, so a junction of an
-    earlier round that no longer qualifies (one of its edges became a rail
-    edge) is gone; a decision is never taken back.
-    4. A strip candidate is an unmarked decided patch whose decided reading
-       has an end edge on a junction and whose every column has its two rail
-       edges on two different other patches. A candidate with a candidate
-       among its rail neighbours is dropped (judged against the candidate
-       set before dropping): a bevel strip lies between surfaces that are
-       not strips. A junction gets a record only when one of its edges is an
-       end edge of the decided reading of a kept strip.
-    """
-
-    decided, _undecided, _blocked, junctions = rule_b_fixpoint(mesh, unmarked)
-    unmarked_set = set(unmarked)
-    candidates = {
-        patch_id
-        for patch_id, index in decided.items()
-        if patch_id in unmarked_set
-        and any(mesh.across(patch_id, edge_id)[1] in junctions for edge_id in mesh.end_edges(patch_id, index))
-        and mesh.rails_on_two_patches(patch_id, mesh.ladders[patch_id].readings[index])
-    }
-    strips = {
-        patch_id
-        for patch_id in candidates
-        if not any(
-            neighbour in candidates
-            for neighbour in mesh.neighbour_patches(patch_id, mesh.rail_edges(patch_id, decided[patch_id]))
-        )
-    }
-
-    found: dict[PatchId, tuple[BevelInstance, str | None]] = {}
-    for patch_id in unmarked:
-        if patch_id in strips:
-            found[patch_id] = (_strip_record(mesh, patch_id, BevelEvidenceSource.STRUCTURE, decided[patch_id]), None)
-        elif patch_id in junctions and any(
-            mesh.across(patch_id, edge_id)[1] in strips
-            and edge_id in mesh.end_edges(mesh.across(patch_id, edge_id)[1], decided[mesh.across(patch_id, edge_id)[1]])
-            for edge_id in mesh.boundary_edges[patch_id]
-        ):
-            found[patch_id] = (_bevel_record(patch_id, FeatureKind.BEVEL_JUNCTION, BevelEvidenceSource.STRUCTURE), None)
-    return found
-
-
-def rule_b_fixpoint(mesh, unmarked: list[PatchId]) -> tuple[dict[PatchId, int], set[PatchId], set[PatchId], set[PatchId]]:
-    """Rule B steps 1-3: decided readings (patch -> reading index), undecided, blocked and junctions."""
-
-    end_strict = {
-        patch_id: tuple(index for index, reading in enumerate(relation.readings) if mesh.end_strict(patch_id, reading))
-        for patch_id, relation in mesh.ladders.items()
-    }
-    decided = {patch_id: indices[0] for patch_id, indices in end_strict.items() if len(indices) == 1}
-    undecided = {patch_id for patch_id, indices in end_strict.items() if len(indices) == 2}
-    blocked: set[PatchId] = set()
-    open_patches = [patch_id for patch_id in unmarked if patch_id not in mesh.ladders]
-    while True:
-        junctions = {patch_id for patch_id in open_patches if mesh.is_junction(patch_id, decided, undecided)}
-        newly_decided: dict[PatchId, int] = {}
-        newly_blocked: set[PatchId] = set()
-        for patch_id in undecided - blocked:
-            pointed = {
-                index
-                for edge_id in mesh.boundary_edges[patch_id]
-                if mesh.across(patch_id, edge_id)[1] in junctions
-                for index in end_strict[patch_id]
-                if edge_id in mesh.end_edges(patch_id, index)
-            }
-            if len(pointed) == 1:
-                newly_decided[patch_id] = pointed.pop()
-            elif len(pointed) == 2:
-                newly_blocked.add(patch_id)
-        if not newly_decided and not newly_blocked:
-            break
-        decided.update(newly_decided)
-        undecided -= set(newly_decided)
-        blocked |= newly_blocked
-    return decided, undecided, blocked, junctions
-
-
 def _bevel_record(patch_id, kind, source, *, reason=None) -> BevelInstance:
     name = "bevel_strip" if kind is FeatureKind.BEVEL_STRIP else "bevel_junction"
     return BevelInstance(
@@ -337,9 +223,8 @@ def _strip_record(mesh, patch_id: PatchId, source: BevelEvidenceSource, reading_
 def _with_junction_contacts(mesh, record: BevelInstance, accepted_strips: dict) -> BevelInstance:
     """The accepted bevel strips met along each boundary loop in loop order.
 
-    A junction never lies across a rail edge of a strip's chosen reading: by
-    mark a rail has no bevel-marked face across, by structure a rail edge
-    breaks a junction. So a contact is on an end of the strip's reading.
+    By mark a rail of a strip's chosen reading has no bevel-marked face
+    across, so a contact is on an end of the reading.
     """
 
     contacts: list[BevelJunctionContact] = []
@@ -372,7 +257,6 @@ class _BevelMesh:
         self.source = source
         self.patch_ids = tuple(sorted(topology.patches, key=str))
         self.ladders = {relation.patch_id: relation for relation in relations.patch_quad_ladder_relations}
-        self._end_edges: dict[tuple[PatchId, int], frozenset] = {}
         self.patch_of_face: dict[SourceFaceId, PatchId] = {}
         self.faces_of_edge: dict[SourceEdgeId, list[SourceFaceId]] = defaultdict(list)
         for patch_id in self.patch_ids:
@@ -381,13 +265,6 @@ class _BevelMesh:
                 face = source.faces.get(face_id)
                 for edge_id in face.edge_ids if face is not None else ():
                     self.faces_of_edge[edge_id].append(face_id)
-        self.boundary_edges: dict[PatchId, tuple[SourceEdgeId, ...]] = {}
-        for patch_id in self.patch_ids:
-            seen: dict[SourceEdgeId, None] = {}
-            for loop_edges in self.loop_edges(patch_id):
-                for edge_id in loop_edges:
-                    seen.setdefault(edge_id, None)
-            self.boundary_edges[patch_id] = tuple(seen)
         self.adjacencies_by_use = defaultdict(list)
         for adjacency in relations.patch_adjacencies.values():
             self.adjacencies_by_use[adjacency.first_patch_chain_id].append((adjacency, adjacency.second_patch_id))
@@ -432,56 +309,6 @@ class _BevelMesh:
             if kind == ACROSS_PATCH:
                 seen.setdefault(other, None)
         return tuple(seen)
-
-    def end_edges(self, patch_id: PatchId, reading_index: int) -> frozenset:
-        """The end edges (end A and end B) of one reading of a ladder patch."""
-
-        key = (patch_id, reading_index)
-        if key not in self._end_edges:
-            reading = self.ladders[patch_id].readings[reading_index]
-            self._end_edges[key] = frozenset(reading.end_a_source_edge_ids + reading.end_b_source_edge_ids)
-        return self._end_edges[key]
-
-    def rail_edges(self, patch_id: PatchId, reading_index: int) -> tuple[SourceEdgeId, ...]:
-        reading = self.ladders[patch_id].readings[reading_index]
-        return reading.rail_a_source_edge_ids + reading.rail_b_source_edge_ids
-
-    def is_junction(self, patch_id: PatchId, decided: dict, undecided: set) -> bool:
-        """Rule B step 2 for a patch without a ladder relation, on the given decided / undecided state."""
-
-        touches = False
-        for edge_id in self.boundary_edges[patch_id]:
-            kind, other = self.across(patch_id, edge_id)
-            if kind == ACROSS_BORDER:
-                continue
-            if kind != ACROSS_PATCH:
-                return False
-            if other in decided:
-                if edge_id not in self.end_edges(other, decided[other]):
-                    return False
-                touches = True
-            elif other not in undecided:
-                return False
-        return touches
-
-    def end_strict(self, patch_id: PatchId, reading: PatchQuadLadderReading) -> bool:
-        """Every end edge borders a patch without a ladder relation, the mesh border or the patch itself."""
-
-        for edge_id in reading.end_a_source_edge_ids + reading.end_b_source_edge_ids:
-            kind, other = self.across(patch_id, edge_id)
-            if kind == ACROSS_SEVERAL or (kind == ACROSS_PATCH and other in self.ladders):
-                return False
-        return True
-
-    def rails_on_two_patches(self, patch_id: PatchId, reading: PatchQuadLadderReading) -> bool:
-        """Every column's two rail edges border two different other patches."""
-
-        for rail_a, rail_b in zip(reading.rail_a_source_edge_ids, reading.rail_b_source_edge_ids):
-            kind_a, other_a = self.across(patch_id, rail_a)
-            kind_b, other_b = self.across(patch_id, rail_b)
-            if kind_a != ACROSS_PATCH or kind_b != ACROSS_PATCH or other_a == other_b:
-                return False
-        return True
 
     def fits_marks(self, reading: PatchQuadLadderReading) -> bool:
         """No rail edge has a bevel-marked face across; every end edge has one, or no face (mesh border)."""

@@ -24,22 +24,20 @@ from scaffold_core.layer_3_relations.line_lattice import (
 )
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind, RelationSnapshot, RunCornerKind
 from scaffold_core.layer_3_relations.run_corners import build_run_corner_relations
-from scaffold_core.layer_4_features.model import (
-    BevelEvidenceSource, DeclaredForm, FeatureInstanceStatus, FeatureKind,
-)
+from scaffold_core.layer_4_features.model import DeclaredForm, FeatureInstanceStatus, FeatureKind
 
 
 def declared_forms(topology, source, strips, bevels, straight) -> tuple[DeclaredForm, ...]:
     """A form for every accepted strip and for every bevel strip by role or mark that does not unfold straight.
 
     strips: patch -> its two rails. straight: the sides that are one surface line. A bevel strip without a
-    direction, a closed one and one by structure alone (a candidate) have no form.
+    direction and a closed one have no form.
     """
     found = dict(strips)
     for b in bevels:
         rails = b.rail_a_patch_chain_ids, b.rail_b_patch_chain_ids
         if (b.kind is FeatureKind.BEVEL_STRIP and b.status is FeatureInstanceStatus.ACCEPTED
-                and b.source is not BevelEvidenceSource.STRUCTURE and not b.is_closed and all(rails)
+                and not b.is_closed and all(rails)
                 and not all(frozenset(rail) in straight for rail in rails)):
             found[b.patch_id] = rails
     order, forms = chain_order(topology, source), []

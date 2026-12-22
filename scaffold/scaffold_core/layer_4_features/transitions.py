@@ -24,9 +24,7 @@ from scaffold_core.layer_3_relations.roundoff import (
     straight_chord_error, structural_match, structural_measures, uncertain_count, uncertain_near, uncertain_reached,
     uncertain_within,
 )
-from scaffold_core.layer_4_features.model import (
-    BevelEvidenceSource, FeatureInstanceStatus, FeatureKind, Transition, WindowProfile,
-)
+from scaffold_core.layer_4_features.model import FeatureInstanceStatus, FeatureKind, Transition, WindowProfile
 
 
 def frame_transitions(topology, geometry, relations, source, bevels):
@@ -41,9 +39,7 @@ def frame_transitions(topology, geometry, relations, source, bevels):
     pieces = defaultdict(list)
     for piece in relations.patch_chain_shape_relations:
         pieces[piece.patch_chain_id].append(piece.kind)
-    # Structural ladder similarity alone does not establish bevel ownership.
-    roles = {b.patch_id: b for b in bevels if b.status is FeatureInstanceStatus.ACCEPTED
-             and b.source is not BevelEvidenceSource.STRUCTURE}
+    roles = {b.patch_id: b for b in bevels if b.status is FeatureInstanceStatus.ACCEPTED}
     results, notes, profile_marks, contact_marks, planar_marks = [], [], [], [], []
     for relation in relations.patch_quad_ladder_relations:
         patch = relation.patch_id

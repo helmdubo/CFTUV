@@ -4,7 +4,7 @@ Layer: tests
 Rules:
 - Layer 4 bevel strip and bevel junction tests: the bevel cases of
   tests/data/bevel_cases with their Face Strength marks (Rule A) and with
-  the marks stripped (Rule B), the non-bevel captures, synthetic rule edges.
+  the marks stripped, the non-bevel captures, synthetic rule edges.
 - The rule reads marks, incidence, ladders and PatchAdjacency only; nothing
   in Layer 5 reads the records.
 - No production logic here.
@@ -37,45 +37,42 @@ from scaffold_core.ids import SourceEdgeId, SourceFaceId, SourceVertexId
 from scaffold_core.layer_0_source.snapshot import MeshEdgeRef, MeshFaceRef, MeshVertexRef
 from scaffold_core.tests.fixtures.bevel_patches import (
     MEDIUM,
+    STRONG,
     WEAK,
-    make_capped_prism_source,
     make_corner_bevel_source,
-    make_open_slab_source,
-    make_quad_between_two_surfaces_source,
-    make_quad_pointed_both_ways_source,
     make_quad_with_bevel_faces_on_both_readings_rails_source,
-    make_quad_with_triangles_source,
     make_single_quad_source,
-    make_tube_with_one_quad_column_source,
 )
 
 DATA = Path(__file__).with_name("data")
 BEVEL_CASES = DATA / "bevel_cases"
 CASE_NAMES = sorted(path.name[: -len(".capture.json")] for path in BEVEL_CASES.glob("*.capture.json"))
+CAPTURES = sorted(DATA.glob("*.json"))  # meshes without a bevel
 
 # Strips whose direction stays unresolved with the marks on, and why.
 USER_MESH_SEGMENTS = 1  # the user's mesh has no segments entry; its bevel is one segment
 UNRESOLVED_BY_MARK = {"h_rect_s2_tri": 4}  # triangulated bevel: no quad ladder relation
-# Without marks, the structural rule finds these cases exactly ...
-EXACT_BY_STRUCTURE = ("a_cube_s1", "a_cube_s3", "g_short", "u_rounded_wall_noise_top")
-# ... and nothing on the others (known limit, accepted): a window rim whose
-# strips meet at a miter without junction faces, a closed rim ring, an arch,
-# a tube rim, a strip that runs to the mesh border, junctions that also touch
-# the main surfaces (inner arc miter) and triangulated bevels give no
-# junction, so only the mark finds them.
-NOTHING_BY_STRUCTURE = tuple(name for name in CASE_NAMES if name not in EXACT_BY_STRUCTURE)
+# Cases with a strip whose section varies along it: without its mark the frame transfer declines it.
+VARYING_SECTION = ("b_rect_s2", "c_arch_s2", "d_cyl_s2", "e_arch_s2_n20", "f_rect_inarc", "m_rect_s2_trimain",
+                   "u_rounded_wall_noise_top")
 
 
 def _run(source):
     return run_pass_2_features(run_pass_1_relations(run_pass_0(source)))
 
 
-def _case(name: str, *, marks: bool = True):
-    source = load_source_snapshot(BEVEL_CASES / f"{name}.capture.json")
-    if not marks:
-        source = replace(source, faces={key: replace(face, face_strength=None) for key, face in source.faces.items()})
-    truth = json.loads((BEVEL_CASES / f"{name}.gt.json").read_text(encoding="utf-8"))
-    return _run(source), truth
+def _source(name: str):
+    return load_source_snapshot(BEVEL_CASES / f"{name}.capture.json")
+
+
+def _case(name: str):
+    return _run(_source(name)), json.loads((BEVEL_CASES / f"{name}.gt.json").read_text(encoding="utf-8"))
+
+
+def _unmarked(source, kept=()):
+    """The mesh without its marks, but those of the faces kept."""
+    return replace(source, faces={
+        key: face if key in kept else replace(face, face_strength=None) for key, face in source.faces.items()})
 
 
 def _truth_by_patch(context, truth) -> dict[str, str]:
@@ -122,7 +119,7 @@ def _faces_across(context, face_id, edge_id):
 
 def test_the_bevel_cases_are_present() -> None:
     assert len(CASE_NAMES) == 13
-    assert set(EXACT_BY_STRUCTURE) <= set(CASE_NAMES)
+    assert CAPTURES and set(VARYING_SECTION) <= set(CASE_NAMES)
 
 
 # --------------------------------------------------------------------------- Rule A: by mark
@@ -205,95 +202,29 @@ def test_by_mark_the_users_mesh_junctions_join_strips_at_their_ends() -> None:
             strip for strip, _end in _ends_met(context, junction)}
 
 
-# --------------------------------------------------------------------------- Rule B: by structure
+# --------------------------------------------------------------------------- without a mark or a role
 
 
-@pytest.mark.parametrize("name", EXACT_BY_STRUCTURE)
-def test_by_structure_finds_the_cubes_the_short_prism_and_the_users_mesh_exactly(name) -> None:
-    context, truth = _case(name, marks=False)
-    marked, _truth = _case(name)
-    by_patch = _truth_by_patch(context, truth)
-    strips = _accepted(context, FeatureKind.BEVEL_STRIP)
-    junctions = _accepted(context, FeatureKind.BEVEL_JUNCTION)
-    assert set(strips) == {patch for patch, kind in by_patch.items() if kind == "STRIP"}
-    assert set(junctions) == {patch for patch, kind in by_patch.items() if kind == "JUNCTION"}
-    assert all(record.source is BevelEvidenceSource.STRUCTURE for record in context.feature_snapshot.bevels)
-    # Frame evidence is independent of bevel classification. The noisy wall
-    # has a varying section even on correctly identified strips.
-    notes = context.feature_snapshot.diagnostics
-    if name == "u_rounded_wall_noise_top":
-        assert notes and all(d.code == "FRAME_TRANSFER_UNPROVEN" and d.severity.value == "INFO" for d in notes)
-    else:
-        assert notes == ()
-    # The structural reading is the one the marks choose.
-    by_mark = _accepted(marked, FeatureKind.BEVEL_STRIP)
-    for patch_id, record in strips.items():
-        assert record.reading_index is not None
-        assert record.reading_index == by_mark[patch_id].reading_index
-        assert record.faces_per_column == by_mark[patch_id].faces_per_column
-        assert replace(record, source=BevelEvidenceSource.SOURCE_MARK) == by_mark[patch_id]
+@pytest.mark.parametrize("path", [*CAPTURES, *(BEVEL_CASES / f"{name}.capture.json" for name in CASE_NAMES)],
+                         ids=lambda path: path.name.split(".")[0])
+def test_a_patch_without_a_mark_or_a_role_has_no_bevel_record(path) -> None:
+    """The mesh alone makes no bevel. The frame transfer asks for none and names each strip it declines."""
+    features = _run(_unmarked(load_source_snapshot(path))).feature_snapshot
+    assert features.bevels == ()
+    assert bool(features.diagnostics) is (path.name.split(".")[0] in VARYING_SECTION)
+    assert all((d.code, d.severity.value) == ("FRAME_TRANSFER_UNPROVEN", "INFO") for d in features.diagnostics)
 
 
-@pytest.mark.parametrize("name", NOTHING_BY_STRUCTURE)
-def test_by_structure_finds_nothing_without_a_junction_known_limit(name) -> None:
-    context, _truth = _case(name, marks=False)
-    assert context.feature_snapshot.bevels == ()
-
-
-@pytest.mark.parametrize("name", CASE_NAMES)
-def test_by_structure_never_calls_a_main_surface_or_reveal_a_bevel(name) -> None:
-    context, truth = _case(name, marks=False)
-    by_patch = _truth_by_patch(context, truth)
-    for record in context.feature_snapshot.bevels:
-        expected = "STRIP" if record.kind is FeatureKind.BEVEL_STRIP else "JUNCTION"
-        assert by_patch[str(record.patch_id)] == expected
-
-
-# The non-bevel captures give no bevel record by structure. Before the
-# conditions "strips between non-strips" and "junctions join a strip" a tube
-# cut into one-column wall pieces between n-gon caps (artist_cyl_multiseam)
-# read as six strips and two junctions, and the caps of artist_cyl32 and the
-# end patches of artist_cross_band as strip-less junctions.
-@pytest.mark.parametrize("path", sorted(DATA.glob("*.json")), ids=lambda path: path.stem)
-def test_by_structure_on_the_non_bevel_captures_finds_nothing(path) -> None:
-    context = _run(load_source_snapshot(path))
-    assert context.feature_snapshot.bevels == ()
+def test_a_marked_strip_among_unmarked_patches_is_the_only_record() -> None:
+    """Its ends lie on faces without a bevel mark, so its mark picks no reading."""
+    source = _source("a_cube_s1")
+    strip = run_pass_0(source).topology_snapshot.patches["patch:seed:f10"]
+    (record,) = _run(_unmarked(source, kept=strip.source_face_ids)).feature_snapshot.bevels
+    assert (record.patch_id, record.kind, record.status, record.source, record.reading_index) == (
+        strip.id, FeatureKind.BEVEL_STRIP, FeatureInstanceStatus.ACCEPTED, BevelEvidenceSource.SOURCE_MARK, None)
 
 
 # --------------------------------------------------------------------------- corner kind
-
-
-def test_rule_b_reads_a_marked_ladder_patch_as_a_ladder() -> None:
-    """Rule B decides only unmarked patches; a marked ladder patch takes part in its state as a ladder."""
-
-    unmarked, _truth = _case("a_cube_s1", marks=False)
-    kept = "patch:seed:f10"  # one bevel strip keeps its mark, every other face is unmarked
-    source = load_source_snapshot(BEVEL_CASES / "a_cube_s1.capture.json")
-    marked_faces = set(unmarked.topology_snapshot.patches[kept].source_face_ids)
-    source = replace(source, faces={
-        key: face if key in marked_faces else replace(face, face_strength=None) for key, face in source.faces.items()
-    })
-    context = _run(source)
-    records = {str(r.patch_id): r for r in context.feature_snapshot.bevels}
-    before = {str(r.patch_id): r for r in unmarked.feature_snapshot.bevels}
-    assert set(records) == set(before)
-    # Every unmarked patch, the junctions at both ends of the marked strip
-    # included, is decided by structure exactly as on the fully unmarked mesh:
-    # Rule B reads the marked strip as a decided ladder.
-    touching = 0
-    for patch_id, record in records.items():
-        if patch_id != kept:
-            assert record == before[patch_id], patch_id
-            touching += any(str(c.strip_patch_id) == kept for c in record.joined_strips)
-    assert touching == 2  # the junctions at its two ends
-    junctions = {p for p, r in records.items() if r.kind is FeatureKind.BEVEL_JUNCTION}
-    assert len(junctions) == 8 and all(records[p].source is BevelEvidenceSource.STRUCTURE for p in junctions)
-    # The marked strip is Rule A's: a strip by mark. Its ends lie on unmarked
-    # patches, so the mark picks no reading (no ladder constraint for it).
-    strip = records[kept]
-    assert strip.kind is FeatureKind.BEVEL_STRIP and strip.status is FeatureInstanceStatus.ACCEPTED
-    assert strip.source is BevelEvidenceSource.SOURCE_MARK and strip.reading_index is None
-    assert before[kept].source is BevelEvidenceSource.STRUCTURE and before[kept].reading_index is not None
 
 
 @pytest.mark.parametrize("name", ("a_cube_s1", "a_cube_s3", "g_short", "u_rounded_wall_noise_top"))
@@ -354,14 +285,10 @@ def test_all_weak_faces_make_a_junction_by_mark() -> None:
     assert record.joined_strips == ()
 
 
-def test_strong_marks_are_authoritative_and_stop_the_structural_rule() -> None:
-    # The quad between two surfaces with a pure junction is a strip by structure,
-    # but not once every face carries the STRONG mark.
-    source = make_quad_between_two_surfaces_source(junction_touches_surface=False)
-    assert _accepted(_run(source), FeatureKind.BEVEL_STRIP)
-    strong = replace(source, faces={k: replace(f, face_strength=feature_bevels.SourceFaceStrength.STRONG)
-                                    for k, f in source.faces.items()})
-    assert _run(strong).feature_snapshot.bevels == ()
+def test_a_strong_patch_is_no_bevel_and_the_same_faces_marked_medium_or_weak_are() -> None:
+    kinds = {mark: [record.kind for record in _run(make_single_quad_source(mark)).feature_snapshot.bevels]
+             for mark in (STRONG, MEDIUM, WEAK)}
+    assert kinds == {STRONG: [], MEDIUM: [FeatureKind.BEVEL_STRIP], WEAK: [FeatureKind.BEVEL_JUNCTION]}
 
 
 def test_a_marked_quad_with_bevel_faces_across_the_rails_of_both_readings_fits_none() -> None:
@@ -391,98 +318,6 @@ def test_a_marked_strip_with_two_fitting_readings_is_accepted_unresolved() -> No
     # Without a chosen reading the strip has no rails, so no form either.
     straight = run_pass_2_features(context, FeatureOptions(straighten_strips=True)).feature_snapshot
     assert straight.bevels == (record,) and straight.forms == ()
-
-
-def _fixpoint(context):
-    mesh = feature_bevels._BevelMesh(context.topology_snapshot, context.relation_snapshot, context.source_snapshot)
-    return mesh, feature_bevels.rule_b_fixpoint(mesh, list(mesh.patch_ids))
-
-
-@pytest.mark.parametrize("top", (False, True), ids=("F2_border_on_top", "triangle_on_top"))
-def test_an_undecided_quad_among_triangles_anchors_nothing(top) -> None:
-    # Reviewer case F2: both readings of the quad end on triangles or the
-    # border, so it is undecided, and no triangle touches a decided end.
-    context = _run(make_quad_with_triangles_source(top=top))
-    assert context.feature_snapshot.bevels == ()
-    _mesh, (decided, undecided, blocked, junctions) = _fixpoint(context)
-    assert (decided, undecided, blocked, junctions) == ({}, {"patch:seed:f0"}, set(), set())
-
-
-def test_a_quad_whose_junctions_point_to_both_readings_is_blocked() -> None:
-    # The bottom and left triangles of q are junctions (anchored by the
-    # decided strips D1, D2) and lie on ends of different readings of q.
-    context = _run(make_quad_pointed_both_ways_source())
-    _mesh, (decided, undecided, blocked, junctions) = _fixpoint(context)
-    assert blocked == undecided == {"patch:seed:f0"}
-    assert junctions == {"patch:seed:f1", "patch:seed:f4"}
-    assert sorted(_accepted(context, FeatureKind.BEVEL_STRIP)) == ["patch:seed:f5", "patch:seed:f8"]
-    assert sorted(_accepted(context, FeatureKind.BEVEL_JUNCTION)) == ["patch:seed:f1", "patch:seed:f4"]
-    assert "patch:seed:f0" not in decided
-
-
-def test_a_non_manifold_end_edge_is_not_end_strict() -> None:
-    assert _accepted(_run(make_quad_between_two_surfaces_source(junction_touches_surface=False)), FeatureKind.BEVEL_STRIP)
-    finned = _run(make_quad_between_two_surfaces_source(junction_touches_surface=False, fins_on_top=True))
-    assert finned.feature_snapshot.bevels == ()
-
-
-def test_a_junction_next_to_decided_ladders_that_fail_the_rail_test_gets_no_record() -> None:
-    # The quad column q and the wall W of a capped tube are both decided
-    # (ends on the cap and the border) and the cap is a junction of both,
-    # but q has W on both rails and W has q: no strip, so the cap joins none.
-    context = _run(make_tube_with_one_quad_column_source())
-    assert context.feature_snapshot.bevels == ()
-    _mesh, (decided, _undecided, _blocked, junctions) = _fixpoint(context)
-    assert set(decided) == {"patch:seed:f0", "patch:seed:f5"}
-    assert junctions == {"patch:seed:f6"}
-
-
-def test_a_slab_with_an_open_bottom_is_a_known_false_positive() -> None:
-    # Reviewer case F3: outer, inner and top quads with two 5-gon end caps
-    # have the topology of a one-segment bevel (top) between two surfaces
-    # (outer, inner) with its junctions (the caps). Documented, not tuned.
-    context = _run(make_open_slab_source())
-    strips = _accepted(context, FeatureKind.BEVEL_STRIP)
-    junctions = _accepted(context, FeatureKind.BEVEL_JUNCTION)
-    assert list(strips) == ["patch:seed:f2"]
-    assert sorted(junctions) == ["patch:seed:f3", "patch:seed:f4"]
-    assert {strips["patch:seed:f2"].rail_a_neighbour_patch_ids, strips["patch:seed:f2"].rail_b_neighbour_patch_ids} == {
-        ("patch:seed:f0",), ("patch:seed:f1",)
-    }
-    for junction in junctions.values():
-        (contact,) = junction.joined_strips
-        assert [strip for strip, _end in _ends_met(context, junction)] == [contact.strip_patch_id]
-
-
-@pytest.mark.parametrize("name", ("a_cube_s1", "a_cube_s3", "g_short"))
-def test_main_quads_split_into_triangles_make_no_junction_by_structure(name) -> None:
-    # Reviewer case F1: with each main quad split into two triangles in its
-    # patch, every strip has two end-strict readings (undecided) and
-    # no main surface may become a junction. Nothing is found.
-    context = _run(_with_triangulated_main_faces(name))
-    assert context.feature_snapshot.bevels == ()
-    _mesh, (decided, undecided, _blocked, junctions) = _fixpoint(context)
-    assert junctions == set() and decided == {}
-    assert len(undecided) == 12 if name != "g_short" else len(undecided) == 15  # every strip
-
-
-def _with_triangulated_main_faces(name: str):
-    source = load_source_snapshot(BEVEL_CASES / f"{name}.capture.json")
-    truth = json.loads((BEVEL_CASES / f"{name}.gt.json").read_text(encoding="utf-8"))
-    faces, edges, selected = {}, dict(source.edges), []
-    for face_id, face in source.faces.items():
-        if truth["faces"][str(face_id)][0] != "OTHER" or len(face.vertex_ids) != 4:
-            faces[face_id] = replace(face, face_strength=None)
-            selected.append(face_id)
-            continue
-        v, e = face.vertex_ids, face.edge_ids
-        diagonal = SourceEdgeId(f"diag_{face_id}")
-        edges[diagonal] = MeshEdgeRef(diagonal, (v[0], v[2]))
-        first, second = SourceFaceId(f"{face_id}a"), SourceFaceId(f"{face_id}b")
-        faces[first] = MeshFaceRef(first, (v[0], v[1], v[2]), (e[0], e[1], diagonal))
-        faces[second] = MeshFaceRef(second, (v[0], v[2], v[3]), (diagonal, e[2], e[3]))
-        selected.extend((first, second))
-    return replace(source, edges=edges, faces=faces, selected_face_ids=tuple(selected))
 
 
 def _permuted(source, seed: int):
@@ -549,71 +384,29 @@ def _signature(context, face_map=None):
     return out
 
 
-@pytest.mark.parametrize("make", (
-    lambda: _case("u_rounded_wall_noise_top", marks=False)[0].source_snapshot,
-    lambda: _case("g_short", marks=False)[0].source_snapshot,
-    lambda: _with_triangulated_main_faces("a_cube_s3"),
-    make_open_slab_source,
-    make_tube_with_one_quad_column_source,
-), ids=("user_mesh", "g_short", "cube_s3_triangulated_mains", "open_slab", "tube_one_column"))
-def test_rule_b_does_not_depend_on_ids_or_order(make) -> None:
-    source = make()
+@pytest.mark.parametrize("name", ("u_rounded_wall_noise_top", "g_short", "a_cube_s3", "b_ring_s1", "h_rect_s2_tri"))
+def test_the_bevels_by_mark_do_not_depend_on_ids_or_order(name) -> None:
+    source = _source(name)
     expected = _signature(_run(source))
+    assert expected
     for seed in range(4):
         permuted, face_map = _permuted(source, seed)
         assert _signature(_run(permuted), face_map) == expected
-
-
-def test_a_prism_of_quad_columns_between_two_ngon_caps_is_no_bevel() -> None:
-    # Every side patch has an end-strict reading between the caps with its
-    # rails on two different patches, but those are side patches too: strips
-    # must lie between surfaces that are not strips. Then the caps join no strip.
-    source = make_capped_prism_source(6)
-    context = _run(source)
-    assert context.feature_snapshot.bevels == ()
-    mesh = feature_bevels._BevelMesh(context.topology_snapshot, context.relation_snapshot, source)
-    assert len(mesh.ladders) == 6
-    for patch_id, relation in mesh.ladders.items():
-        assert any(
-            mesh.end_strict(patch_id, reading) and mesh.rails_on_two_patches(patch_id, reading)
-            for reading in relation.readings
-        )
-
-
-def test_a_junction_touching_a_main_surface_is_no_pure_junction() -> None:
-    context = _run(make_quad_between_two_surfaces_source(junction_touches_surface=True))
-    assert context.feature_snapshot.bevels == ()
-    control = _run(make_quad_between_two_surfaces_source(junction_touches_surface=False))
-    strip = _accepted(control, FeatureKind.BEVEL_STRIP)["patch:seed:f0"]
-    assert strip.source is BevelEvidenceSource.STRUCTURE and strip.reading_index is not None
-    assert {strip.rail_a_neighbour_patch_ids, strip.rail_b_neighbour_patch_ids} == {("patch:seed:f2",), ("patch:seed:f3",)}
-    junction = _accepted(control, FeatureKind.BEVEL_JUNCTION)["patch:seed:f1"]
-    (contact,) = junction.joined_strips
-    assert str(contact.strip_patch_id) == "patch:seed:f0" and len(_ends_met(control, junction)) == 1
-
-
-def test_an_unmarked_strip_running_to_the_mesh_border_is_not_found_by_structure() -> None:
-    assert _run(make_corner_bevel_source(marked=False)).feature_snapshot.bevels == ()
 
 
 # --------------------------------------------------------------------------- boundaries
 
 
 def test_positions_do_not_change_a_bevel_record_except_its_corner_kind() -> None:
-    source = load_source_snapshot(BEVEL_CASES / "u_rounded_wall_noise_top.capture.json")
+    source = _source("u_rounded_wall_noise_top")
     rng = random.Random(7)
     moved = replace(source, vertices={
         key: replace(vertex, position=tuple(c + rng.uniform(-0.3, 0.3) for c in vertex.position))
         for key, vertex in source.vertices.items()
     })
-    for marks in (True, False):
-        pair = []
-        for snapshot in (source, moved):
-            if not marks:
-                snapshot = replace(snapshot, faces={k: replace(f, face_strength=None) for k, f in snapshot.faces.items()})
-            pair.append(tuple(replace(record, corner_kind=BevelCornerKind.UNDEFINED)
-                              for record in _run(snapshot).feature_snapshot.bevels))
-        assert pair[0] == pair[1] and pair[0]
+    before, after = (tuple(replace(record, corner_kind=BevelCornerKind.UNDEFINED)
+                           for record in _run(snapshot).feature_snapshot.bevels) for snapshot in (source, moved))
+    assert before == after and before
 
 
 def test_bevel_rule_reads_no_geometry_world_axis_or_layer_5() -> None:
@@ -675,11 +468,10 @@ def _contact_order(context, junction_id, strips):
     return order
 
 
-@pytest.mark.parametrize("marks", (True, False))
-def test_junction_contacts_follow_the_boundary_loop_and_lie_on_strip_ends(marks) -> None:
+def test_junction_contacts_follow_the_boundary_loop_and_lie_on_strip_ends() -> None:
     differs_from_ids = False
     for name in ("a_cube_s1", "g_short", "u_rounded_wall_noise_top"):
-        context, _truth = _case(name, marks=marks)
+        context, _truth = _case(name)
         strips = _accepted(context, FeatureKind.BEVEL_STRIP)
         for junction_id, junction in _accepted(context, FeatureKind.BEVEL_JUNCTION).items():
             contacts = [str(contact.strip_patch_id) for contact in junction.joined_strips]
