@@ -12,13 +12,14 @@ from cftuv import scaffold_bevel
 
 REF, LAST = ".cftuv_ref_" + "ab12" * 6, ".cftuv_last_" + "ab12" * 6
 LONE = ".cftuv_ref_" + "0" * 24
+MAPS = [".cftuv_ref_" + "cd34" * 6, ".cftuv_last_" + "cd34" * 6]  # two UV maps under the names of a pair
 
 
 class _Attributes(list):
     """Blender keeps the active attribute as an index: removing an entry in front of it moves it."""
 
     def __init__(self, names, active):
-        super().__init__(NS(name=n) for n in names)
+        super().__init__(NS(name=n, data_type="FLOAT2" if n in MAPS else "FLOAT_VECTOR", domain="CORNER") for n in names)
         self.active_index = self.find(active)
 
     def find(self, name):
@@ -96,7 +97,7 @@ def host(monkeypatch):
         uv_layers, users, library = layers, 1, None
 
     mesh = Mesh()
-    mesh.attributes = attrs = _Attributes(["sharp_face", REF, LAST, LONE, "color", "uv_a", "uv_b"], "color")
+    mesh.attributes = attrs = _Attributes(["sharp_face", REF, LAST, LONE, "color", *MAPS, "uv_b"], "color")
     obj = NS(mode="OBJECT", library=None, matrix_world=matrix, data=mesh)
     ctx = NS(active_object=obj)
     monkeypatch.setattr(uv.bridge, "height_settings", lambda _: ("OFF", 1.))
@@ -197,8 +198,8 @@ def test_one_plan_one_solve_one_write(host, case, straighten, observe):
         api.measure.assert_not_called()
     assert h.layers.events == ["new", "write"]
     assert h.layers.active.uv == (7., 8.) and h.layers.snapshot()[1][:2] == h.before[1]
-    # The accepted press takes the old pair off the mesh; a lone or alien attribute and the active one stay.
-    assert h.attrs.keys() == ["sharp_face", LONE, "color", "uv_a", "uv_b"] and h.attrs.active.name == "color"
+    # The accepted press takes the old pair off the mesh; a lone attribute, a UV map and the active one stay.
+    assert h.attrs.keys() == ["sharp_face", LONE, "color", *MAPS, "uv_b"] and h.attrs.active.name == "color"
     if not observe:
         return
     assert capture["plan"] is plan.context and capture["binding"] is h.binding
