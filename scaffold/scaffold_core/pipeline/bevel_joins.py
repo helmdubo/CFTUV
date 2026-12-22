@@ -291,8 +291,8 @@ def bevel_proposals(context: PipelineContext, binding: BevelBinding, *, structur
 def check_bevel_joins(result: QuiltTopology, binding: BevelBinding, *, notes=None) -> frozenset[str]:
     """Require actual rail attachments and exactly one stitch per junction.
 
-    A strip with a rail the user cut may lie apart from both its surfaces, and a junction where such a strip ends may
-    lie apart from all its strips. Each is noted by name, a strip with the outcome of every rail the user did not cut.
+    What the assembly did not sew because of the user's cut lies apart. It is noted by name, with the outcome of each
+    seam the plan joins. That is a strip with a cut rail, a junction where one ends, or another strip that ends there.
     """
     def note(message):
         if notes is None:
@@ -300,18 +300,29 @@ def check_bevel_joins(result: QuiltTopology, binding: BevelBinding, *, notes=Non
         notes.append(message)
 
     sewn = result.stitched_chain_ids
-    decisions = {d.chain_id: d for d in result.assembly.decisions}
-    asked = {k for k, d in decisions.items() if d.directive and d.directive.by_user}
+    asked = {d.chain_id for d in result.assembly.decisions if d.directive and d.directive.by_user}
     islands = result.assembly.island_by_patch_id
-    degree, beside = Counter(), set()
+    seams = {s.patch.id: {r.use.chain_id for r in s.rail_a + s.rail_b} for s in binding.strips}
+    cut = {p for p, rails in seams.items() if rails & asked}
+    ends = defaultdict(set)  # the strips at each junction
+    for c in binding.contacts:
+        junction = binding.junctions[c.junction_index].id
+        ends[junction].add(binding.strips[c.strip_index].patch.id)
+        seams.setdefault(junction, set()).update(s.use.chain_id for s in c.sides)
+    beside = cut.union(*({junction} | strips for junction, strips in ends.items() if strips & cut))
+
+    def apart(patch, error):
+        if patch not in beside:
+            raise ValueError(error)
+        outcomes = (f"{d.chain_id} {d.outcome.value}" for d in result.assembly.decisions
+                    if d.chain_id in seams[patch] and d.directive and d.directive.kind is SeamDirectiveKind.JOIN)
+        note(" ".join(("BEVEL_JOIN_APART_BY_USER", patch, *outcomes)))
+
+    degree = Counter()
     for strip in binding.strips:
         rails = [{r.use.chain_id for r in rail} for rail in (strip.rail_a, strip.rail_b)]
-        cut = any(rail & asked for rail in rails)
         if not any(rail & sewn for rail in rails):
-            if not cut:
-                raise ValueError(f"BEVEL_JOIN_DETACHED {strip.patch.id}")
-            others = (f"{k} {decisions[k].outcome.value}" for k in sorted(set.union(*rails) - asked))
-            note(" ".join((f"BEVEL_JOIN_APART_BY_USER {strip.patch.id}", *others)))
+            apart(strip.patch.id, f"BEVEL_JOIN_DETACHED {strip.patch.id}")
         for rail in rails:
             if rail & sewn and rail - sewn:
                 note(f"BEVEL_JOIN_PARTIAL_RAIL {strip.patch.id} "
@@ -319,13 +330,13 @@ def check_bevel_joins(result: QuiltTopology, binding: BevelBinding, *, notes=Non
         for end in (strip.start, strip.end):
             if end and end[0].opposite and end[0].use.chain_id in sewn:
                 degree[end[0].opposite.patch_id] += 1
-            if end and end[0].opposite and cut:
-                beside.add(end[0].opposite.patch_id)
-    apart = [p.id for p in binding.joined_junctions if p.id in beside and not degree[p.id]]
-    for p in apart:
-        note(f"BEVEL_JUNCTION_APART_BY_USER {p}")
-    if degree != Counter(p.id for p in binding.joined_junctions) - Counter(apart):
-        raise ValueError("BEVEL_JOIN_JUNCTION expected one sewn contact per junction")
+    error = "BEVEL_JOIN_JUNCTION expected one sewn contact per junction"
+    for junction in binding.joined_junctions:
+        if not degree[junction.id]:
+            apart(junction.id, error)
+            degree[junction.id] = 1
+    if degree != Counter(p.id for p in binding.joined_junctions):
+        raise ValueError(error)
     strips = {s.patch.id for s in binding.strips}
     return frozenset(islands[p] for seam in result.assembly.decisions
                      if seam.first_patch_id in strips or seam.second_patch_id in strips
@@ -400,10 +411,7 @@ def _wall_profile_conflict(facts, square, rows, i):
 
 
 def belt_proposal(plan: PipelineContext, binding: BevelBinding, previous: str, *, graph=None) -> SeamProposal:
-    """Propose detaching one end together with both bevels before the solve, in place of the opening `previous`.
-
-    A strip the user cut off its other surface lies with that end, as does every junction sewn to a strip there.
-    """
+    """Propose detaching one end together with both bevels before the solve, in place of the opening `previous`."""
     filters = plan.filter_snapshot
     directives = {d.chain_id: d for d in filters.directives}
     vertical = {c.patch_id for c in filters.patch_classes if not c.is_bevel and c.patch_class is PatchClass.VERTICAL}
@@ -443,11 +451,6 @@ def belt_proposal(plan: PipelineContext, binding: BevelBinding, previous: str, *
             if evidence is None:
                 continue
             members = {u.patch_id for u in uses}
-            for s in binding.strips:
-                sides = s.rail_a + s.rail_b
-                if (any(directives[r.use.chain_id].by_user for r in sides)
-                        and {r.opposite.patch_id for r in sides if r.use.chain_id in joins} == {owner}):
-                    members.add(s.patch.id)
             members.update(binding.junctions[c.junction_index].id for c in binding.contacts
                            if binding.strips[c.strip_index].patch.id in members and c.sides[0].use.chain_id in joins)
             candidates.append((outer, members, uses, frozenset(rails), evidence))
