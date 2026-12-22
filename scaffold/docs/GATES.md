@@ -29,9 +29,11 @@
   `PatchLattice.supports`, `LatticeOddCycle`, `_odd_cycle`; `None` у `relations` и `rigidity` (`build_islands`, `solve_quilt_topology`, `wall_proposals`, `cycle_proposals`, `_panel_rings`);
 - лишний расчёт `seam_rigidity`: дважды в `wall_cut.py` у пояса с боковыми швами, на каждую часть после отказа фаски (`cftuv/scaffold_bevel.py`), зря в оверлее (`prepare_quilts`);
 - нет теста: номер линии через шарнир, опорная линия формы, метка погрешности длины; ветвистая группа в `_panel_rings`;
-  пустая проверка в `test_a_form_between_two_measured_lengths_is_refused_by_name`; переходы от фаски по метке (`frame_transitions`); MEDIUM вместе с немечеными гранями; `ordered=` и `_improved` в `quilt_fill._profile`; проверка качества прежней карты в `retain_quilt_uvs`;
+  пустая проверка в `test_a_form_between_two_measured_lengths_is_refused_by_name`; переходы от фаски по метке (`frame_transitions`); MEDIUM вместе с немечеными гранями; `ordered=` и `_improved` в `quilt_fill._profile`;
+  в `retain_quilt_uvs` пояса в `coupled` и `source_degenerate`; квилт вне плана в `unmeasured`; `RELIEF_STATION_MOVED`;
 - слой 1: ребро грани с чужой вершиной даёт безымянный `KeyError` (из Blender такой вход не приходит);
-- G0: исход CLOSURE не назван, «the seam sewn last stays cut» (DD-55) неверно для плоского кольца.
+- квилт только с `reference_rows` связан с семьёй по высоте, но может взять прежнюю карту (`retain_quilt_uvs`);
+- `tools/blender_scaffold_facade.py` и `blender_scaffold_variants.py`: KeyError на квилте из плоских граней.
 
 ## Следующий эпик
 
@@ -43,7 +45,6 @@
 
 ## Гейты
 
-- ACTIVE · quilt-apart · ветка claude/gate-quilt-apart · gates/quilt-apart.md · один негодный квилт не отменяет весь объект
-- NEXT · cut-kept · ветка claude/gate-cut-kept · gates/cut-kept.md · ничего нового; разрез не отменяет фаски и пояс стен
+- ACTIVE · cut-kept · ветка claude/gate-cut-kept · gates/cut-kept.md · ничего нового; разрез не отменяет фаски и пояс стен
 - NEXT · filter-switches · ветка claude/gate-filter-switches · gates/filter-switches.md · тумблеры Walls Apart и Cut Inner Corners
 - NEXT · straighten-chain · ветка claude/gate-straighten-chain · gates/straighten-chain.md · выбранный волнистый верх стены стал прямым

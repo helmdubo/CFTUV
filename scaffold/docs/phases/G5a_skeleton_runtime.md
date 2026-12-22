@@ -60,7 +60,8 @@ islands.py   - island assembly: spanning tree of stitch decisions.
   Stitch gate (Level A): would-be-interior vertex set =
   mid-chain seam vertices tested |2pi - angle_sum| <= tolerance;
   chain endpoints excluded while they keep any remaining cut incidence
-  (T-junction rule). SEAM_SELF always splits. Non-tree seams stay cut.
+  (T-junction rule). SEAM_SELF always splits.
+  A seam outside the tree stays cut unless the frame closes it (CLOSURE).
   Tree-edge priority (plan Slice P): rigid seams first (a straight hinge
   or a coplanar join between planar, unwarped patches; the same
   predicate, is_rigid_seam, decides what the rigid frame crosses), then
@@ -242,7 +243,8 @@ islands.py:
   mid-chain would-be-interior vertices use Layer 2 angle sums;
   stitch endpoints are excluded while remaining cut incidence keeps
   them boundary (T-junction rule);
-  SEAM_SELF always splits and non-tree seams stay cut;
+  SEAM_SELF always splits; a seam outside the tree stays cut unless the
+  frame closes it (CLOSURE);
   rigid seams enter the tree first (plan Slice P), so a planar patch
   with a path of rigid seams to the frame root joins the frame
   instead of hanging off a warped n-gon;
