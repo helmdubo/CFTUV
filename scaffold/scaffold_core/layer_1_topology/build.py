@@ -229,27 +229,19 @@ def _boundary_run_kind(
     return _BoundaryRunKind.PATCH_ADJACENCY_RUN
 
 
-def _boundary_endpoint_vertex_id(
-    face_id: SourceFaceId,
-    patch_id: PatchId,
-    source_vertex_id: SourceVertexId,
-    materialized_vertex_ids: dict[tuple[PatchId, SourceFaceId, SourceVertexId], VertexId],
-) -> VertexId:
-    return materialized_vertex_ids.get(
-        (patch_id, face_id, source_vertex_id),
-        VertexId(f"vertex:{source_vertex_id}"),
-    )
-
-
-def _materialized_vertex_ids_by_face(
+def vertex_occurrences(
     source: SourceMeshSnapshot,
     patch_face_ids: dict[PatchId, tuple[SourceFaceId, ...]],
-    face_to_patch_id: dict[SourceFaceId, PatchId],
     edge_incidence: dict[SourceEdgeId, tuple[SourceFaceId, ...]],
     boundary_mark_edge_ids: set[SourceEdgeId],
-    vertices: dict[VertexId, Vertex],
 ) -> dict[tuple[PatchId, SourceFaceId, SourceVertexId], VertexId]:
-    materialized: dict[tuple[PatchId, SourceFaceId, SourceVertexId], VertexId] = {}
+    """Map every face corner of every Patch to its occurrence of the source vertex (DD-37).
+
+    The faces of a Patch about a vertex have one occurrence where inner edges join them all, else one per joined
+    component. The map runs by Patch, vertex, component and face, each in source order.
+    """
+
+    occurrences: dict[tuple[PatchId, SourceFaceId, SourceVertexId], VertexId] = {}
     edge_ids_by_vertex: dict[SourceVertexId, list[SourceEdgeId]] = defaultdict(list)
     for edge_id, source_edge in source.edges.items():
         for edge_vertex_id in dict.fromkeys(source_edge.vertex_ids):
@@ -262,9 +254,6 @@ def _materialized_vertex_ids_by_face(
 
         for source_vertex_id, vertex_face_ids in faces_by_vertex.items():
             face_set = dict.fromkeys(vertex_face_ids)  # in source order
-            if len(face_set) <= 1:
-                continue
-
             parents = {face_id: face_id for face_id in face_set}
 
             def find(face_id: SourceFaceId) -> SourceFaceId:
@@ -279,7 +268,7 @@ def _materialized_vertex_ids_by_face(
                 if first_root != second_root:
                     parents[second_root] = first_root
 
-            for edge_id in edge_ids_by_vertex.get(source_vertex_id, ()):
+            for edge_id in edge_ids_by_vertex.get(source_vertex_id, ()) if len(face_set) > 1 else ():
                 if is_patch_boundary_edge(
                     edge_id,
                     edge_incidence.get(edge_id, ()),
@@ -290,7 +279,6 @@ def _materialized_vertex_ids_by_face(
                     incident_face_id
                     for incident_face_id in edge_incidence.get(edge_id, ())
                     if incident_face_id in face_set
-                    and face_to_patch_id[incident_face_id] == patch_id
                 ]
                 for incident_face_id in incident_patch_face_ids[1:]:
                     union(incident_patch_face_ids[0], incident_face_id)
@@ -298,22 +286,14 @@ def _materialized_vertex_ids_by_face(
             components: dict[SourceFaceId, list[SourceFaceId]] = defaultdict(list)
             for vertex_face_id in face_set:
                 components[find(vertex_face_id)].append(vertex_face_id)
-            if len(components) <= 1:
-                continue
 
             for component_index, component in enumerate(components.values()):
-                vertex_id = VertexId(f"vertex:{source_vertex_id}:patch_chain:{patch_id}:{component_index}")
-                vertices.setdefault(
-                    vertex_id,
-                    Vertex(
-                        id=vertex_id,
-                        source_vertex_ids=(source_vertex_id,),
-                    ),
-                )
+                split = f":patch_chain:{patch_id}:{component_index}" if len(components) > 1 else ""
+                vertex_id = VertexId(f"vertex:{source_vertex_id}{split}")
                 for component_face_id in component:
-                    materialized[(patch_id, component_face_id, source_vertex_id)] = vertex_id
+                    occurrences[(patch_id, component_face_id, source_vertex_id)] = vertex_id
 
-    return materialized
+    return occurrences
 
 
 def _run_start_vertex_id(run: _BoundaryRun) -> VertexId:
@@ -519,14 +499,10 @@ def build_topology_snapshot(source: SourceMeshSnapshot) -> SurfaceModel:
 
     boundary_sides_by_patch: dict[PatchId, list[_BoundarySide]] = defaultdict(list)
     edge_patch_contexts = _edge_patch_contexts(edge_incidence, face_to_patch_id)
-    materialized_vertex_ids = _materialized_vertex_ids_by_face(
-        source,
-        patch_face_ids,
-        face_to_patch_id,
-        edge_incidence,
-        boundary_mark_edge_ids,
-        vertices,
-    )
+    occurrences = vertex_occurrences(source, patch_face_ids, edge_incidence, boundary_mark_edge_ids)
+    for (_, _, source_vertex_id), vertex_id in occurrences.items():
+        if vertex_id not in vertices:
+            vertices[vertex_id] = Vertex(id=vertex_id, source_vertex_ids=(source_vertex_id,))
 
     for face_id in face_ids:
         face = source.faces[face_id]
@@ -551,26 +527,13 @@ def build_topology_snapshot(source: SourceMeshSnapshot) -> SurfaceModel:
                 side_start_source_vertex_id = source_edge.vertex_ids[1]
                 side_end_source_vertex_id = source_edge.vertex_ids[0]
 
-            side_start_vertex_id = _boundary_endpoint_vertex_id(
-                face_id,
-                patch_id,
-                side_start_source_vertex_id,
-                materialized_vertex_ids,
-            )
-            side_end_vertex_id = _boundary_endpoint_vertex_id(
-                face_id,
-                patch_id,
-                side_end_source_vertex_id,
-                materialized_vertex_ids,
-            )
-
             boundary_sides_by_patch[patch_id].append(
                 _BoundarySide(
                     face_id=face_id,
                     edge_id=source_edge_id,
                     edge_index=edge_index,
-                    start_vertex_id=side_start_vertex_id,
-                    end_vertex_id=side_end_vertex_id,
+                    start_vertex_id=occurrences[patch_id, face_id, side_start_source_vertex_id],
+                    end_vertex_id=occurrences[patch_id, face_id, side_end_source_vertex_id],
                     run_kind=_boundary_run_kind(
                         source_edge_id,
                         selected_incident_face_ids,

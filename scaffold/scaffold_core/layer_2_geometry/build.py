@@ -15,8 +15,14 @@ from math import pi
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
 
 from scaffold_core.ids import ChainId, PatchChainId, PatchId, SourceEdgeId, SourceFaceId, SourceVertexId, VertexId
-from scaffold_core.layer_0_source.marks import SourceMarkKind
 from scaffold_core.layer_0_source.snapshot import SourceMeshSnapshot
+from scaffold_core.layer_1_topology.build import (
+    is_patch_boundary_edge,
+    marked_patch_boundary_edge_ids,
+    selected_edge_incidence,
+    selected_face_ids,
+    vertex_occurrences,
+)
 from scaffold_core.layer_1_topology.model import Chain, Patch, SurfaceModel, Vertex
 from scaffold_core.layer_2_geometry.facts import (
     ChainGeometryFacts,
@@ -76,12 +82,12 @@ def build_geometry_facts(
         chain.id: _build_chain_geometry_facts(source, topology, chain, diagnostics)
         for chain in topology.chains.values()
     }
-    selected_face_ids = _selected_face_ids(source)
-    corners = {f: _face_corner_angles(source, f) for f in selected_face_ids if len(source.faces[f].vertex_ids) >= 3}
+    face_ids = selected_face_ids(source)
+    corners = {f: _face_corner_angles(source, f) for f in face_ids if len(source.faces[f].vertex_ids) >= 3}
     corner_angles = {f: angles for f, (angles, _) in corners.items()}
     corner_errors = {f: errors for f, (_, errors) in corners.items()}
     source_vertex_angle_sums = _source_vertex_angle_sums(source, corner_angles)
-    source_vertex_boundary_flags = _source_vertex_boundary_flags(source, selected_face_ids)
+    source_vertex_boundary_flags = _source_vertex_boundary_flags(source, face_ids)
     vertex_facts = {
         vertex.id: _build_vertex_geometry_facts(
             source,
@@ -115,8 +121,8 @@ def _build_patch_chain_geometry_facts(
         for patch in topology.patches.values()
         for source_face_id in patch.source_face_ids
     }
-    edge_incidence = _selected_edge_incidence(source, tuple(face_to_patch_id))
-    boundary_mark_edge_ids = _marked_patch_boundary_edge_ids(source)
+    edge_incidence = selected_edge_incidence(source, tuple(face_to_patch_id))
+    boundary_mark_edge_ids = marked_patch_boundary_edge_ids(source)
     face_normals = {f: item for p in topology.patches.values()
                     for f, item in zip(p.source_face_ids, patch_facts[p.id].face_normals)}
     facts: dict[PatchChainId, PatchChainGeometryFacts] = {}
@@ -186,7 +192,7 @@ def _fan_normals(
             return None
         edge_id, = across
         incident = edge_incidence[edge_id]
-        if _is_patch_boundary_edge(edge_id, incident, boundary_mark_edge_ids):
+        if is_patch_boundary_edge(edge_id, incident, boundary_mark_edge_ids):
             return None
         face_id = incident[0] if incident[1] == face_id else incident[1]
         if face_id == last_face_id:
@@ -564,10 +570,6 @@ def _build_vertex_geometry_facts(
     )
 
 
-def _selected_face_ids(source: SourceMeshSnapshot) -> tuple[SourceFaceId, ...]:
-    return tuple(source.selected_face_ids) if source.selected_face_ids else tuple(source.faces)
-
-
 def _source_vertex_angle_sums(
     source: SourceMeshSnapshot,
     corner_angles: dict[SourceFaceId, tuple[float, ...]],
@@ -652,7 +654,7 @@ def _source_vertex_boundary_flags(
         source_vertex_id: False
         for source_vertex_id in source.vertices
     }
-    edge_incidence = _selected_edge_incidence(source, source_face_ids)
+    edge_incidence = selected_edge_incidence(source, source_face_ids)
     for source_edge_id, incident_face_ids in edge_incidence.items():
         if len(incident_face_ids) == 2:
             continue
@@ -667,135 +669,31 @@ def _build_local_face_fan_geometry_facts(
     corner_angles: dict[SourceFaceId, tuple[float, ...]],
     corner_errors: dict[SourceFaceId, tuple[float, ...]],
 ) -> dict[str, LocalFaceFanGeometryFacts]:
-    face_to_patch_id = {
-        source_face_id: patch.id
-        for patch in topology.patches.values()
-        for source_face_id in patch.source_face_ids
-    }
-    selected_face_ids = tuple(face_to_patch_id)
-    edge_incidence = _selected_edge_incidence(source, selected_face_ids)
-    boundary_mark_edge_ids = _marked_patch_boundary_edge_ids(source)
-    edge_ids_by_vertex: dict[SourceVertexId, list[SourceEdgeId]] = defaultdict(list)
-    for source_edge_id, source_edge in source.edges.items():
-        for edge_vertex_id in dict.fromkeys(source_edge.vertex_ids):
-            edge_ids_by_vertex[edge_vertex_id].append(source_edge_id)
+    patch_face_ids = {patch.id: patch.source_face_ids for patch in topology.patches.values()}
+    edge_incidence = selected_edge_incidence(source, tuple(f for faces in patch_face_ids.values() for f in faces))
+    occurrences = vertex_occurrences(source, patch_face_ids, edge_incidence, marked_patch_boundary_edge_ids(source))
+    fans: dict[tuple[PatchId, SourceVertexId, VertexId], list[SourceFaceId]] = defaultdict(list)
+    for (patch_id, source_face_id, source_vertex_id), vertex_id in occurrences.items():
+        fans[patch_id, source_vertex_id, vertex_id].append(source_face_id)
 
     facts: dict[str, LocalFaceFanGeometryFacts] = {}
-    for patch in topology.patches.values():
-        faces_by_vertex: dict[SourceVertexId, list[SourceFaceId]] = defaultdict(list)
-        for source_face_id in patch.source_face_ids:
-            for source_vertex_id in source.faces[source_face_id].vertex_ids:
-                faces_by_vertex[source_vertex_id].append(source_face_id)
-
-        for source_vertex_id, source_face_ids in faces_by_vertex.items():
-            components = _source_vertex_face_components(
-                source,
-                patch.id,
-                source_vertex_id,
-                tuple(source_face_ids),
-                face_to_patch_id,
-                edge_incidence,
-                boundary_mark_edge_ids,
-                edge_ids_by_vertex,
-            )
-            for component_index, component_face_ids in enumerate(components):
-                vertex_id = _vertex_id_for_fan_component(
-                    topology,
-                    patch.id,
-                    source_vertex_id,
-                    component_index,
-                    len(components),
-                )
-                fan_id = f"local_face_fan:{patch.id}:{vertex_id}"
-                facts[fan_id] = LocalFaceFanGeometryFacts(
-                    id=fan_id,
-                    patch_id=patch.id,
-                    vertex_id=vertex_id,
-                    source_vertex_id=source_vertex_id,
-                    source_face_ids=component_face_ids,
-                    normal=_face_fan_normal(source, component_face_ids),
-                    interior_angle_sum=_source_vertex_angle_sum(
-                        source,
-                        source_vertex_id,
-                        component_face_ids,
-                        corner_angles,
-                    ),
-                    angle_error_radians=_source_vertex_angle_sum(
-                        source, source_vertex_id, component_face_ids, corner_errors,
-                    ),
-                )
+    for (patch_id, source_vertex_id, vertex_id), fan_face_ids in fans.items():
+        if vertex_id not in topology.vertices:
+            raise ValueError(f"VERTEX_OCCURRENCE_MISSING {vertex_id}")
+        source_face_ids = tuple(fan_face_ids)
+        fan_id = f"local_face_fan:{patch_id}:{vertex_id}"
+        facts[fan_id] = LocalFaceFanGeometryFacts(
+            id=fan_id,
+            patch_id=patch_id,
+            vertex_id=vertex_id,
+            source_vertex_id=source_vertex_id,
+            source_face_ids=source_face_ids,
+            normal=_face_fan_normal(source, source_face_ids),
+            interior_angle_sum=_source_vertex_angle_sum(source, source_vertex_id, source_face_ids, corner_angles),
+            angle_error_radians=_source_vertex_angle_sum(source, source_vertex_id, source_face_ids, corner_errors),
+        )
 
     return facts
-
-
-def _source_vertex_face_components(
-    source: SourceMeshSnapshot,
-    patch_id: PatchId,
-    source_vertex_id: SourceVertexId,
-    source_face_ids: tuple[SourceFaceId, ...],
-    face_to_patch_id: dict[SourceFaceId, PatchId],
-    edge_incidence: dict[SourceEdgeId, tuple[SourceFaceId, ...]],
-    boundary_mark_edge_ids: set[SourceEdgeId],
-    edge_ids_by_vertex: dict[SourceVertexId, list[SourceEdgeId]],
-) -> tuple[tuple[SourceFaceId, ...], ...]:
-    face_set = dict.fromkeys(source_face_ids)  # in source order, as Layer 1 numbers the occurrences
-    if len(face_set) <= 1:
-        return (tuple(face_set),)
-
-    parents = {source_face_id: source_face_id for source_face_id in face_set}
-
-    def find(source_face_id: SourceFaceId) -> SourceFaceId:
-        while parents[source_face_id] != source_face_id:
-            parents[source_face_id] = parents[parents[source_face_id]]
-            source_face_id = parents[source_face_id]
-        return source_face_id
-
-    def union(first: SourceFaceId, second: SourceFaceId) -> None:
-        first_root = find(first)
-        second_root = find(second)
-        if first_root != second_root:
-            parents[second_root] = first_root
-
-    for source_edge_id in edge_ids_by_vertex.get(source_vertex_id, ()):
-        if _is_patch_boundary_edge(
-            source_edge_id,
-            edge_incidence.get(source_edge_id, ()),
-            boundary_mark_edge_ids,
-        ):
-            continue
-        incident_patch_face_ids = [
-            incident_face_id
-            for incident_face_id in edge_incidence.get(source_edge_id, ())
-            if incident_face_id in face_set
-            and face_to_patch_id[incident_face_id] == patch_id
-        ]
-        for incident_face_id in incident_patch_face_ids[1:]:
-            union(incident_patch_face_ids[0], incident_face_id)
-
-    components: dict[SourceFaceId, list[SourceFaceId]] = defaultdict(list)
-    for source_face_id in face_set:
-        components[find(source_face_id)].append(source_face_id)
-    return tuple(map(tuple, components.values()))
-
-
-def _vertex_id_for_fan_component(
-    topology: SurfaceModel,
-    patch_id: PatchId,
-    source_vertex_id: SourceVertexId,
-    component_index: int,
-    component_count: int,
-) -> VertexId:
-    vertex_id = (
-        VertexId(f"vertex:{source_vertex_id}")
-        if component_count == 1
-        else VertexId(f"vertex:{source_vertex_id}:patch_chain:{patch_id}:{component_index}")
-    )
-    if vertex_id in topology.vertices:
-        return vertex_id
-    for topology_vertex in sorted(topology.vertices.values(), key=lambda item: str(item.id)):
-        if source_vertex_id in topology_vertex.source_vertex_ids:
-            return topology_vertex.id
-    return vertex_id
 
 
 def _face_fan_normal(
@@ -834,41 +732,6 @@ def _source_vertex_angle_sum(
                 continue
             total += corner_angles[source_face_id][index]
     return total
-
-
-def _selected_edge_incidence(
-    source: SourceMeshSnapshot,
-    source_face_ids: tuple[SourceFaceId, ...],
-) -> dict[SourceEdgeId, tuple[SourceFaceId, ...]]:
-    incidence: dict[SourceEdgeId, list[SourceFaceId]] = defaultdict(list)
-    for source_face_id in source_face_ids:
-        for source_edge_id in source.faces[source_face_id].edge_ids:
-            incidence[source_edge_id].append(source_face_id)
-    return {
-        source_edge_id: tuple(source_face_ids)
-        for source_edge_id, source_face_ids in incidence.items()
-    }
-
-
-def _marked_patch_boundary_edge_ids(source: SourceMeshSnapshot) -> set[SourceEdgeId]:
-    source_edge_ids = set(source.edges)
-    return {
-        SourceEdgeId(mark.target_id)
-        for mark in source.marks
-        if mark.target_id in source_edge_ids
-        and mark.value
-        and mark.kind in (SourceMarkKind.SEAM, SourceMarkKind.USER)
-    }
-
-
-def _is_patch_boundary_edge(
-    source_edge_id: SourceEdgeId,
-    selected_incident_face_ids: tuple[SourceFaceId, ...],
-    boundary_mark_edge_ids: set[SourceEdgeId],
-) -> bool:
-    if len(selected_incident_face_ids) != 2:
-        return True
-    return source_edge_id in boundary_mark_edge_ids
 
 
 def _face_points(source: SourceMeshSnapshot, source_face_id: SourceFaceId) -> tuple[Vector3, ...]:
