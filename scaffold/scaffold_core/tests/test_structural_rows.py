@@ -75,7 +75,8 @@ def test_existing_run_aligns_both_stations_with_original_fractions_and_frame_gau
 
 def test_the_drift_of_a_row_is_measured_from_the_frame_where_there_is_one():
     context, seen = _notch(stitched=True), []
-    build_island_skeletons(context, build_islands(context), row_solver=lambda s, *rest: seen.append((s, rest[2])) or s)
+    build_island_skeletons(context, build_islands(context), context.relation_snapshot,
+                           row_solver=lambda s, *rest: seen.append((s, rest[2])) or s)
     (skeleton, reference), = seen
     assert skeleton.frame == "UNFOLDED"
     solved = {a.axis: a.coordinate_by_node for a in (skeleton.axis_a, skeleton.axis_b)}

@@ -120,27 +120,30 @@ class SolveResult:
 def run_skeleton_solve(context: Any, *, structural_rows: bool = False, developable_cut: str | None = None) -> SolveResult:
     """G5a entry point: islands -> selection-wide skeleton -> pinned UVs."""
 
+    relations = form_relations(context)
     assembly = build_islands(context)
     if developable_cut is not None and not structural_rows:
         proof = develop_strip(context, assembly, developable_cut)
         if proof is not None:
             candidate, chart = proof
             topology = compile_quilt_topology(context.topology_snapshot, candidate)
-            solved = _solve_assembly(context, topology, structural_rows, development=chart)
+            solved = _solve_assembly(context, topology, relations, structural_rows, development=chart)
             if certified_pins(context, solved, chart, developable_cut):
                 return solved
     topology = compile_quilt_topology(context.topology_snapshot, assembly)
-    return solve_quilt_topology(context, topology, structural_rows=structural_rows)
+    return solve_quilt_topology(context, topology, relations, structural_rows=structural_rows)
 
 
-def solve_quilt_topology(context: Any, topology: QuiltTopology, *, structural_rows: bool = False) -> SolveResult:
-    """Lay out exactly the selected quilts, retaining their assembly and cut sets."""
-    return _solve_assembly(context, topology, structural_rows)
+def solve_quilt_topology(context: Any, topology: QuiltTopology, relations=None, *, structural_rows: bool = False) -> SolveResult:
+    """Lay out exactly the selected quilts, retaining their assembly and cut sets.
+
+    relations: form_relations(context), read here unless given.
+    """
+    return _solve_assembly(context, topology, form_relations(context) if relations is None else relations, structural_rows)
 
 
-def _solve_assembly(context, topology: QuiltTopology, structural_rows, *, development=None):
+def _solve_assembly(context, topology: QuiltTopology, relations, structural_rows, *, development=None):
     assembly = topology.assembly
-    relations = form_relations(context)
     evidence_by_id = {e.id: e for e in relations.patch_chain_directional_evidence}
     surface_spans = defaultdict(list)
     for uid, spans in relations.patch_chain_spans.items():
@@ -171,7 +174,7 @@ def _solve_assembly(context, topology: QuiltTopology, structural_rows, *, develo
         return align_rows(context, skeleton, runs, lookups, frame, drift, sites, vertex_by_face_corner, row_diagnostics)
 
     skeletons = build_island_skeletons(
-        context, assembly, row_solver=solve_rows if structural_rows else None, development=development
+        context, assembly, relations, row_solver=solve_rows if structural_rows else None, development=development
     )
     for skeleton in skeletons:
         residual_max = max(residual_max, skeleton.axis_a.residual_max, skeleton.axis_b.residual_max)

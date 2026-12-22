@@ -150,9 +150,8 @@ class _SelectionLookups:
 
 
 def build_island_skeletons(
-    context: Any, assembly: IslandAssembly, *, row_solver=None, development=None,
+    context: Any, assembly: IslandAssembly, relations, *, row_solver=None, development=None,
 ) -> tuple[IslandSkeleton, ...]:
-    relations = form_relations(context)
     geometry = context.geometry_facts
     lookups = _selection_lookups(context, relations)
     skeletons = []

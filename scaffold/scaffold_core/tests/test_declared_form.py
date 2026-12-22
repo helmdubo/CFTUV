@@ -55,7 +55,7 @@ def test_rows_are_asked_only_of_a_sheet_without_a_declared_form(make):
     for straighten in (False, True):
         ctx, asked = _features(make(), straighten), set()
         islands = skeleton.build_island_skeletons(
-            ctx, build_islands(ctx), row_solver=lambda s, *_: asked.add(s.island_id) or s)
+            ctx, build_islands(ctx), form_relations(ctx), row_solver=lambda s, *_: asked.add(s.island_id) or s)
         assert any(s.laid_forms for s in islands) is straighten
         assert asked == {s.island_id for s in islands if not s.laid_forms}
 
