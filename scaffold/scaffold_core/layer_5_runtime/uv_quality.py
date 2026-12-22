@@ -57,9 +57,9 @@ def signed_double_area(uv, tri):
     return (b[0]-a[0]) * (c[1]-a[1]) - (b[1]-a[1]) * (c[0]-a[0])
 
 
-def score_chart(xyz, triangles, uv, *, track_pairs=True):
+def score_chart(xyz, triangles, uv):
     rows = ((0, i, tuple(xyz[j] for j in tri), tuple(uv[j] for j in tri)) for i, tri in enumerate(triangles))
-    return measure_uv_quality(rows, track_pairs=track_pairs)[0]
+    return measure_uv_quality(rows, track_pairs=True)[0]
 
 
 def comparison_triangulations(xyz, triangles, faces):

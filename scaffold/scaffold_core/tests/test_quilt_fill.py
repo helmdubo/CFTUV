@@ -543,18 +543,17 @@ def test_grid_rows_follow_only_the_proven_strip_side_and_survive_a_quarter_turn(
             "f2": ((6., 1.), (5.8, 2.), (5., 1.))}
     def place(data):
         return {k: tuple((-v, u) for u, v in row) for k, row in data.items()}, {}
-    marks = []
     original = place(seed)[0]
     assert fill.refine_quilts(result, faces, xyz, tris, seed, place)[0] == original
-    after, _, notes = fill.refine_quilts(result, faces, xyz, tris, seed, place, strip_rows=True, assignments=marks)
+    after, _, notes = fill.refine_quilts(result, faces, xyz, tris, seed, place, strip_rows=True)
     assert notes == {"i": "SLIDING_GRID 2 rows, 3 guides"}
     assert after["f2"] == original["f2"]
-    assert len(marks) == 8
-    for fi, offset, axis in marks:
-        assert fi in ("f0", "f1")
-        poly = after[fi]
-        coord = "UV".index(axis)
-        assert poly[offset][coord] == poly[(offset + 1) % 4][coord]
+    # After the quarter turn sides 0 and 2 of a quad share U, sides 1 and 3 share V.
+    sides = [(fi, k, k % 2) for fi in ("f0", "f1") for k in range(4)]
+    assert len(sides) == 8
+    for fi, k, coord in sides:
+        assert after[fi][k][coord] == after[fi][(k + 1) % 4][coord]
+    assert any(original[fi][k][coord] != original[fi][(k + 1) % 4][coord] for fi, k, coord in sides)
 
 
 def _panel(taper=.15, rotate=False):
@@ -710,11 +709,11 @@ def test_full_strip_corrects_an_interior_fold_only_with_a_complete_grid():
                         run("SHARED_B", 11, 10, 9, 8), run("SHARED_A", 8, 4, 0)),
                   rows_a=(), rows_b=())
     uv = [p[:2] for p in xyz]
-    assert fill._profile(snap, xyz, tris, uv, sites, faces, set()) == (None, "UNCHANGED")
+    assert fill._profile(snap, xyz, tris, uv, sites, faces) == (None, "UNCHANGED")
     uv[5] = (2.2, .8)
     assert fill._score(xyz, tris, uv).flipped
-    assert fill._profile(snap, xyz, tris, uv, sites, faces[:-1], set())[0] is None
-    after, reason = fill._profile(snap, xyz, tris, uv, sites, faces, set())
+    assert fill._profile(snap, xyz, tris, uv, sites, faces[:-1])[0] is None
+    after, reason = fill._profile(snap, xyz, tris, uv, sites, faces)
     assert reason == "SLIDING_GRID 3 rows, 4 guides"
     assert fill._score(xyz, tris, after).valid
     assert all(after[i][0] == after[i + 4][0] for i in range(8))

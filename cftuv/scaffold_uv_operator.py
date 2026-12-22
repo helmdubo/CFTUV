@@ -192,8 +192,7 @@ def _verify(api, mesh, plan, result, info, notes, trace):
     if (prior and not failed and broken and broken < wanted and broken.isdisjoint(coupled)
             and not plan.binding):
         retained = {k: dict(flipped=quality[k].flipped, collapsed=quality[k].collapsed) for k in broken}
-        previous, _ = api.retain(mesh, result, broken, prior)
-        quality.update(previous)
+        quality.update(api.retain(mesh, result, broken, prior))
         for key in broken:
             charts[key] = dict(aligned=False, reason="RETAINED_PREVIOUS_UV")
         if info.get("layout"):

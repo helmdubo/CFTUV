@@ -59,33 +59,6 @@ def test_t_junction_with_one_fixed_axis_and_free_stem():
     assert solved[4, 0] != uv[4, 0]
 
 
-def test_two_free_lines_rotate_together_and_preserve_station_order():
-    xyz, tris, uv = _grid()
-    groups = ((0, 4, 8), (3, 4, 5))
-    result = solve_conformal(xyz, tris, uv, straight=groups, proximity=1.)
-    reversed_lines = ((5, 4, 3), (8, 4, 0), (0, 4, 8))
-    duplicate = solve_conformal(xyz, tris, uv, straight=reversed_lines, proximity=1.)
-    assert result.reason is None
-    assert duplicate.uv == result.uv
-    for group in groups:
-        line = np.asarray(result.uv)[list(group)]
-        assert abs(_det(line)) < 1.e-10
-        assert (line[1] - line[0]) @ (line[2] - line[1]) > 0
-        assert abs(np.linalg.det([line[-1] - line[0], uv[group[-1]] - uv[group[0]]])) > 1.e-3
-
-
-def test_free_line_accepts_consistent_moved_anchors_and_rejects_conflicting_ones():
-    xyz, tris, uv = _grid()
-    anchors = {0: (0., 0.), 4: (.9, .9), 8: (2., 2.)}
-    result = solve_conformal(xyz, tris, uv, straight=((0, 4, 8),), anchors=anchors)
-    assert result.reason is None
-    assert all(result.uv[i] == p for i, p in anchors.items())
-    anchors[4] = (.9, 1.1)
-    failure = solve_conformal(xyz, tris, uv, straight=((0, 4, 8),), anchors=anchors)
-    assert failure.reason == "LINE_CONFLICT"
-    assert np.array_equal(failure.uv, uv)
-
-
 def test_release_noncollinear_middle_station_repairs_flat_triangle():
     xyz, tris, uv = _square()
     uv[1] = (.5, .5)
@@ -140,15 +113,13 @@ def test_source_vertex_duplicates_on_two_banks_of_a_slit_stay_distinct():
     assert result.uv[1] != result.uv[5]
 
 
-def test_flip_exception_is_per_triangle():
+def test_flipped_input_with_pinned_sites_is_refused_and_returned_whole():
     xyz, tris, uv = _square()
     uv[2] = (1., -.2)
     old = dict(enumerate(uv))
-    assert solve_conformal(xyz, tris, uv, anchors=old).reason == "FLIPPED_UV"
-    res = solve_conformal(xyz, tris, uv, anchors=old, allow_existing_flips=True)
-    assert res.reason is None and np.array_equal(res.uv, uv)
-    refusal = solve_conformal(xyz, tris, uv, anchors={**old, 2: (-1., 1.)}, allow_existing_flips=True)
-    assert refusal.reason == "FLIPPED_UV" and np.array_equal(refusal.uv, uv)
+    for anchors in (old, {**old, 2: (-1., 1.)}):
+        refusal = solve_conformal(xyz, tris, uv, anchors=anchors)
+        assert refusal.reason == "FLIPPED_UV" and np.array_equal(refusal.uv, uv)
 
 
 @pytest.mark.parametrize("kwargs,reason", [
@@ -160,7 +131,6 @@ def test_flip_exception_is_per_triangle():
     ({"equal_u": ((0, 99),)}, "INVALID_INDEX"),
     ({"shape_faces": (-1,)}, "INVALID_INDEX"),
     ({"shape_weight": -1.}, "INVALID_INPUT"),
-    ({"straight": ((1, 2, 1),)}, "DEGENERATE_LINE"),
 ])
 def test_named_failure_preserves_input(kwargs, reason):
     xyz, tris, uv = _grid()

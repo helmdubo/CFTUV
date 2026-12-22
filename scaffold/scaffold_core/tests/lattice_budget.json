@@ -89,8 +89,8 @@
     },
     "solver": {
       "tolerance_calls": 25,
-      "float_thresholds": 31,
-      "named_threshold_compares": 69,
+      "float_thresholds": 27,
+      "named_threshold_compares": 60,
       "raw_value_keys": 32,
       "round_calls": 7,
       "position_reads": 18
@@ -227,7 +227,7 @@
       },
       "float_thresholds": {
         "layer_5_runtime/axis_solve.py": 3,
-        "layer_5_runtime/conformal.py": 9,
+        "layer_5_runtime/conformal.py": 5,
         "layer_5_runtime/frame_free.py": 1,
         "layer_5_runtime/islands.py": 2,
         "layer_5_runtime/pins.py": 2,
@@ -253,7 +253,6 @@
         "layer_5_runtime/strip_development.py": 3,
         "layer_5_runtime/structural_rows.py": 3,
         "layer_5_runtime/transition_frame.py": 2,
-        "layer_5_runtime/uv_marks.py": 9,
         "layer_5_runtime/uv_quality.py": 10,
         "layer_5_runtime/uv_transfer.py": 2
       },

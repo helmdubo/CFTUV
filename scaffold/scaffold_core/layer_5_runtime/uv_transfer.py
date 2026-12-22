@@ -59,12 +59,6 @@ _FaceUVs = dict[str, tuple[tuple[float, float], ...]]
 _Layout = Callable[[_FaceUVs], tuple[_FaceUVs, dict[str, Any]]]
 
 
-def write_mark_uvs(uv_layer, edits):
-    """Write only the active edit transaction's affected UV corners."""
-    for loop, uv in edits:
-        loop[uv_layer].uv = uv
-
-
 def write_pinned_uvs(blender_context: Any, result: SolveResult) -> dict[str, Any]:
     """Write skeleton UVs + pin flags onto the active mesh (no operators)."""
 
@@ -289,7 +283,7 @@ def retain_quilt_uvs(mesh, result, islands, previous):
     quality = measure_quilt_uvs(mesh, result, islands)
     if quality.keys() != islands or any(not q.valid or q.source_degenerate for q in quality.values()):
         raise ValueError("QUILT_UNSAFE_PREVIOUS_UV")
-    return quality, affected
+    return quality
 
 
 def check_wall_uvs(mesh, proposal, island_ids, info):
@@ -470,13 +464,10 @@ def _apply_layout(bm, result, layout, *, constrained, strip_rows, summary, wall_
             key = f"f{tri[0].face.index}"
             if key in faces:
                 triangles[key].append(tuple(indices[loop] for loop in tri))
-        assignments = []
         placed, report, summary["conformal"] = refine_quilts(
             result, vertices, [tuple(v.co) for v in bm.verts], triangles, uv, layout, strip_rows=strip_rows,
-            assignments=assignments, released_runs=summary.setdefault("released_runs", {}), cyclic=_cyclic_triangles,
+            released_runs=summary.setdefault("released_runs", {}), cyclic=_cyclic_triangles,
         )
-        if assignments:
-            summary["strip_marks"] = tuple((_polygon_index(f), i, axis) for f, i, axis in assignments)
         response = placed, report
     else:
         response = layout(uv)

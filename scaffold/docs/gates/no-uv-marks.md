@@ -50,12 +50,16 @@ Straight, Break, Anchor), если владелец 2026-12-22 решил, чт�
       Итог: панели, оператора и `scaffold_uv_marks.py` нет; пары снимает последний шаг
       принятого нажатия (`_drop_old_marks`), активный атрибут остаётся. 11 поломок — 11 красных.
       Ещё файл: `tests/test_scaffold_display_boundary.py` звал снятый параметр `marks`.
-- [ ] **S2 Ядро.** Файлы: `uv_marks.py`, `uv_transfer.py`, `quilt_fill.py`,
+- [x] **S2 Ядро.** Файлы: `uv_marks.py`, `uv_transfer.py`, `quilt_fill.py`,
       `conformal.py`, `test_uv_marks.py`, `test_conformal.py`, `test_quilt_fill.py`,
       `test_declared_form.py` (строка 280 зовёт `allow_existing_flips`: проверку оставить),
       `test_field_reads.py`, `lattice_budget.json`. Сделать: удалить названное.
       Приёмка: `git grep -nE "uv_marks|strip_marks|_project_lines|allow_existing_flips|write_mark_uvs|scaffold_mark|_orphaned|seed_grid|ensure_fresh_name" -- '*.py' '*.json'`
-      пуст; бюджеты вниз; полный набор зелёный. Итог:
+      пуст; бюджеты вниз; полный набор зелёный.
+      Итог: grep пуст; ядро 2924 зелёных. Бюджеты: пороги решателя 31 → 27, сравнения 69 → 60,
+      `KEPT` 126 → 117. Решатель на 450 случайных сетках побитово как база. 8 поломок — 8 красных.
+      Сверх списка: `uv_quality.score_chart` потерял `track_pairs`, `retain_quilt_uvs` — второй ответ:
+      их читали только метки.
 - [ ] **S3 Поле.** Сборка `tools/build_blender_addon.py`, фоновый Blender, три
       сцены, U и S против main. Приёмка: 62 прогона U и S: 58 побитово,
       4 без вердикта, как на main (скрытые объекты); Move Wall UV Cut, 1678 запросов: 20

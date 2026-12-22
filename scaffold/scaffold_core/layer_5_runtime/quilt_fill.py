@@ -410,7 +410,7 @@ def _restore_precision(points, tris, stored, target, before):
     return None
 
 
-def _profile(snapshot, xyz, triangles, uv, sites, faces, marks):
+def _profile(snapshot, xyz, triangles, uv, sites, faces):
     """Use the two existing rails as the limits of a regular quad lattice."""
     from scaffold_core.layer_5_runtime.uv_quality import strip_grid
 
@@ -439,8 +439,6 @@ def _profile(snapshot, xyz, triangles, uv, sites, faces, marks):
     stored = tuple(map(_stored, solved.uv))
     if not _improved(before, _score(xyz, triangles, stored)):
         return None, "QUALITY"
-    for line in (*rows, *guides):
-        marks.update(tuple(sorted(pair)) for pair in zip(line, line[1:]))
     return stored, f"SLIDING_GRID {len(rows)} rows, {len(guides)} guides"
 
 
@@ -690,7 +688,7 @@ def _released_runs(snapshot, sites, seed, fixed, *, placed=None):
             yield run.run_id
 
 
-def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False, assignments=None,
+def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False,
                   released_runs=None, cyclic=None):
     """Faces and triangle corners use source face IDs and polygon-local indices."""
     owners = {f: result.assembly.island_by_patch_id[result.patch_by_source_face[f]] for f in faces}
@@ -726,7 +724,6 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
         if edge.slit:
             slits[result.assembly.island_by_patch_id[edge.patch_id]].append(edge)
     conflicts = {s.island_id for s in getattr(result, "skeletons", ()) if s.line_frame_conflicts}
-    marked = []
     for snapshot in result.constraints:
         island = snapshot.island_id
         if island in unsafe:
@@ -763,13 +760,7 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
             rings = {f: tuple(index[f, i] for i in range(len(faces[f]))) for f in fs}
             polygons = tuple(rings.values())
             if profile:
-                guides = set()
-                candidate, reason = _profile(snapshot, points, tris, initial, sites, polygons, guides)
-                for f, ring in rings.items():
-                    for i, a in enumerate(ring):
-                        j = (i + 1) % len(ring)
-                        if tuple(sorted((a, ring[j]))) in guides:
-                            marked.append((f, i, j))
+                candidate, reason = _profile(snapshot, points, tris, initial, sites, polygons)
             else:
                 base = _score(points, tris, initial)
                 stations = getattr(snapshot, "station_axis", None)
@@ -999,8 +990,6 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
             raise ValueError(f"CONTOUR_FOLD {island} {diagnostics.get(island, 'BASE_FILL')}")
         if any(not _score(chart.points, cells, final).valid for cells in chart.comparisons):
             raise ValueError(f"CONTOUR_QUAD_QUALITY {island} {diagnostics.get(island, 'BASE_FILL')}")
-    # A layout may rotate the entire chart. Only emit actual U/V constraints
-    # in its final frame. Never infer a guide from coincident UVs alone.
     if (proposals or active.intersection(repairs)) and hasattr(layout, "measure"):
         info = layout.measure(output, info["charts"])
     for island in reoriented:
@@ -1011,11 +1000,4 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
         diagnostics[island] = f"LOCAL_SLIT_BANKS {diagnostics.get(island, 'BASE_FILL')}"
     if released_runs is not None:
         released_runs.update((k, v) for k, v in releases.items() if k in active and v)
-    if assignments is not None:
-        for f, i, j in marked:
-            if owners[f] not in active:
-                continue
-            a, b = output[f][i], output[f][j]
-            if a[0] == b[0] or a[1] == b[1]:
-                assignments.append((f, i, "U" if a[0] == b[0] else "V"))
     return output, info, diagnostics
