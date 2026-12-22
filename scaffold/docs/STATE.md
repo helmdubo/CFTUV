@@ -18,6 +18,7 @@ file when a gate closes. A test holds it to 60 lines.
 - PR #68, E:/testscene.blend rounded_wall.001, button U: walls one piece, upright edges 0.0017° (main 9.33°), sloped end apart, Joints "panel cut off: second frame of the ring"; stretch 1.0109 on one face.
 - PR #80, Structure Overlay, layer Lattice: Seed, Ring, Odd cycle and the stars of defects are gone; a colour is the group of a line inside its support (`Along longest`, `Square to it`).
 - PR #82, Structure Overlay: no bevel is guessed from the shape (rounded_wall_noise_top.001, Horizontal_Seams, walls.002, .006). Button S straightens a bent strip whose end two triangles share; on a bad shape the whole press may fail, as with any other neighbour (a cone: QUILT_INVALID_UV).
+- PR #83, UV editor: the panel Refine Active UV is gone; an accepted press of U or S drops the hidden attributes of old marks, the maps stay.
 - PR #73, E:/testscene.blend Horizontal_Seams, button S: 12 pieces (main 6), 0 overlaps (main 15), 4 strips straight; wall 0.2957°, stretch 1.290 (main 1.194).
 
 ## Open, the user's word
@@ -42,8 +43,7 @@ file when a gate closes. A test holds it to 60 lines.
 ## Traps
 
 - Run `python -m pytest` from `scaffold/`: `scaffold_core/tests` alone leaves out the tests under `dev/tools`.
-- Pictures and scenes to keep go to `dev/tools/blender_smoke/reports/`
-  (git-ignored). The temp folder of a session has been wiped before.
+- Pictures and scenes to keep go to `dev/tools/blender_smoke/reports/` (git-ignored). The temp folder of a session has been wiped before.
 - The CFTUV reference of `collumn` lays two patches as rectangles against a decision of the user: its low parity is meant (`dev/tools/cftuv_parity/README.md`).
 
 ## Where the past is
