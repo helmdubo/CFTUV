@@ -39,7 +39,7 @@ class QuiltPlan:
     checked: frozenset[str]
     notes: tuple[str, ...]
     accepted: tuple[SeamProposal, ...]
-    structure: ChainStructure | None = None
+    structure: ChainStructure
     station_plans: tuple[StationPlan, ...] = ()
 
     @property
@@ -65,40 +65,38 @@ class QuiltPlan:
 class QuiltInput:
     context: PipelineContext
     binding: BevelBinding | None
-    structure: ChainStructure | None
-    automatic: bool
+    structure: ChainStructure
     notes: tuple[str, ...]
     proposals: tuple[SeamProposal, ...]
 
 
-def prepare_quilts(context: PipelineContext, binding: BevelBinding | None = None, *, automatic=True) -> QuiltInput:
+def prepare_quilts(context: PipelineContext, binding: BevelBinding | None = None) -> QuiltInput:
     """Resolve inferred roles only here. Never retry an assembly or placement."""
     notes = ()
-    structure = inspect_chain_structure(context, binding) if automatic or binding else None
+    structure = inspect_chain_structure(context, binding)
     if binding and not binding.strips:
         notes, binding = ("BEVEL_JOIN_NO_STRIPS",), None
     proposals = bevel_proposals(context, binding, structure=structure) if binding else ()
-    if automatic:
-        proposals += tuple(slope_proposals(context)) + tuple(wall_proposals(context, structure=structure))
+    proposals += tuple(slope_proposals(context)) + tuple(wall_proposals(context, structure=structure))
     context, accepted = resolve_seams(context, proposals)
-    return QuiltInput(context, binding, structure, automatic, notes, accepted)
+    return QuiltInput(context, binding, structure, notes, accepted)
 
 
 def assemble_quilts(prepared: QuiltInput) -> QuiltPlan:
     context, binding = prepared.context, prepared.binding
-    structure, automatic = prepared.structure, prepared.automatic
+    structure = prepared.structure
     top = context.topology_snapshot
     slopes = tuple(p.evidence for p in prepared.proposals if p.scope.kind == "SLOPE_BAND")
     belts = tuple(p.evidence for p in prepared.proposals if p.scope.kind == "WALL_BELT")
     # Only now are the joined supports known. A second rim of the same
     # physical belt may require isolating an inclined end as a whole.
-    opened = tuple(cycle_proposals(context, structure)) if structure else ()
+    opened = tuple(cycle_proposals(context, structure))
     cycles = tuple(p for p in opened if p.scope.kind == "CYCLE_CUT")
     panels = {k for p in opened if p.scope.kind == "PANEL_RING" for k in p.evidence.openings}
     notes, refinements = list(prepared.notes), []
     notes.extend(f"CYCLE_CUT_DEFAULT_SOURCE_ORDER {p.evidence.cut}"
                  for p in cycles if p.evidence.default_by_source)
-    if binding and automatic:
+    if binding:
         for proposal in cycles:
             opening = proposal.evidence.cut
             if proposal.evidence.alignment == 1.:
@@ -112,7 +110,7 @@ def assemble_quilts(prepared: QuiltInput) -> QuiltPlan:
     context, refined = resolve_seams(context, refinements)
     cuts = tuple(replace(p.evidence, plan=context) for p in refined)
     openings = {p.evidence.cut for p in cycles} - {cut.previous_cut for cut in cuts} | panels
-    assembly = build_islands(context, transitions=structure.transitions if structure else (), openings=openings)
+    assembly = build_islands(context, transitions=structure.transitions, openings=openings)
     tied = [d.chain_id for d in assembly.decisions if d.priority_tie]
     if tied:
         notes.append(f"SEAM_PRIORITY_TIE {len(tied)} SOURCE_ORDER")
@@ -132,12 +130,10 @@ def assemble_quilts(prepared: QuiltInput) -> QuiltPlan:
                and belt.inner_members.intersection((d.first_patch_id, d.second_patch_id))
                for p in (d.first_patch_id, d.second_patch_id) if p not in belt.members | belt.inner_members}
     checked = joined.union(parts, axes, centres, reveals)
-    profiles = plan_profile_rails(context, topology) if automatic else ProfileRailPlan((), ())
-    stations = ()
-    if automatic:
-        stations, messages = plan_stations(context, topology, checked.union(walls))
-        notes.extend(messages)
-        profiles, stations = resolve_profile_levels(profiles, stations, notes)
+    profiles = plan_profile_rails(context, topology)
+    stations, messages = plan_stations(context, topology, checked.union(walls))
+    notes.extend(messages)
+    profiles, stations = resolve_profile_levels(profiles, stations, notes)
     accepted = prepared.proposals + opened + refined + tuple(
         SeamProposal(proposal_scope(top, "PROFILE_RAIL", (p.patch_id,)), (), p) for p in profiles.proposals
     )

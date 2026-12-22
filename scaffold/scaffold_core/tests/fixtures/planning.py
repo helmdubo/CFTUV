@@ -18,8 +18,8 @@ from scaffold_core.pipeline.slope_bands import slope_proposals
 from scaffold_core.pipeline.wall_belts import wall_proposals
 
 
-def plan_quilts(context, binding=None, *, automatic=True):
-    return quilt_plan.assemble_quilts(quilt_plan.prepare_quilts(context, binding, automatic=automatic))
+def plan_quilts(context, binding=None):
+    return quilt_plan.assemble_quilts(quilt_plan.prepare_quilts(context, binding))
 
 
 def plan_bevel_joins(context, binding):

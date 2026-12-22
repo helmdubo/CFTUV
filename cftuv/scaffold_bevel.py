@@ -353,12 +353,12 @@ def _candidate_scope(mesh, topology, confirmed, warnings):
     return keep, nodes, bool(marked or authored_nodes), len(marked)
 
 
-def query(obj, automatic, warnings, *, trace=None):
+def query(obj, warnings, *, trace=None):
     """Only an inferred network may be retried without virtual cuts."""
     try:
         roles = bevel_native.whole_mesh_roles(obj)
     except RuntimeError as exc:
-        if not automatic or str(exc) != "BEVEL_NATIVE_UNAVAILABLE":
+        if str(exc) != "BEVEL_NATIVE_UNAVAILABLE":
             raise
         print(f"[CFTUV][Scaffold] {exc} using mesh seams")
         warnings.append("Bevel detection unavailable")
@@ -372,8 +372,6 @@ def query(obj, automatic, warnings, *, trace=None):
     for f, role in roles.overrides.items():
         if role == 1 and f not in split.strip or role == 2 and f not in split.node:
             raise ValueError(f"BEVEL_BIND_AUTHORED_ROLE face={f}")
-    if not automatic:
-        return roles, False
     if not (split.strip or split.node):
         if request := _seam_request(roles):
             return request, True

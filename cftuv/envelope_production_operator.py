@@ -126,35 +126,6 @@ class HOTSPOTUV_DecalMeshSettings(bpy.types.PropertyGroup):
         default="LEGACY",
         update=_uv_mapping_changed,
     )
-    uv_structural_rows: BoolProperty(
-        name="Align Structural Rows",
-        description="Extend straight rows across connected faces when building the island skeleton",
-        default=True,
-    )
-    uv_constrained_fill: BoolProperty(
-        name="Constrained Conformal",
-        description="Allow vertices to slide along skeleton lines. Keep the original fill when a chart fails validation",
-        default=True,
-    )
-    uv_strip_rows: BoolProperty(
-        name="Align Strip Rows",
-        description="Straighten side borders, the middle column and transverse rows on regular quad strips. "
-                    "Only apply the result when UV quality checks pass",
-        default=True,
-    )
-    uv_respect_bevels: BoolProperty(
-        name="Respect Bevels",
-        description="Use CFTUV bevel strip and junction boundaries for UV mapping only, "
-                    "without changing seams or Face Strength",
-        default=False,
-    )
-    uv_join_bevels: BoolProperty(
-        name="Join Bevels",
-        description="Attach strips to compatible surfaces and each junction to one strip. "
-                    "Straighten Strips and Constrained Conformal can align a strip with its attached bevels. "
-                    "If a chart folds, retry with a single support line, then fall back to Respect Bevels",
-        default=False,
-    )
     uv_height_mode: EnumProperty(
         name="Height in V",
         description="Place Scaffold islands using one height datum and the current texel density",

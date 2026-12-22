@@ -67,17 +67,17 @@ def _snapshot():
 
 
 def _check_height(obj, mode, scale):
+    """The height setting belongs to Move Wall UV Cut. The buttons give one height whatever it says."""
     bpy.context.scene.hotspotuv_decal_mesh.uv_height_mode = mode
     before = _snapshot()
-    assert bpy.ops.hotspotuv.unwrap_scaffold() == {"FINISHED"}
+    assert bpy.ops.hotspotuv.unwrap_scaffold(straighten_strips=False) == {"FINISHED"}
     after = _snapshot()
     assert after["active"] == after["maps"][-1][0]
     assert after["active"].startswith("Scaffold") and not after["maps"][-1][1]
     assert dict(after, maps=after["maps"][:-1], active=before["active"]) == before
     uv = [item.uv.copy() for item in obj.data.uv_layers.active.data]
-    if mode != "OFF":
-        for i, z in enumerate((0, 0, 3, 3, 3, 3, 6, 6)):
-            assert abs(uv[i].y - scale * z) < 1e-5, (mode, i, uv[i], scale * z)
+    for i, z in enumerate((0, 0, 3, 3, 3, 3, 6, 6)):
+        assert abs(uv[i].y - scale * z) < 1e-5, (mode, i, uv[i], scale * z)
     for start in (0, 4):
         for i, length in enumerate((2, 3, 2, 3)):
             delta = uv[start + (i + 1) % 4] - uv[start + i]
@@ -87,7 +87,7 @@ def _check_height(obj, mode, scale):
 def _refused(code):
     before = _snapshot()
     try:
-        status = bpy.ops.hotspotuv.unwrap_scaffold()
+        status = bpy.ops.hotspotuv.unwrap_scaffold(straighten_strips=False)
     except RuntimeError as exc:
         assert code in str(exc), exc
     else:
@@ -122,7 +122,7 @@ def _run():
     settings.uv_scale = 1.0
     assert bpy.context.scene.hotspotuv_decal_mesh.uv_height_mode == "OFF"
     obj = _storeys()
-    _check_height(obj, "OFF", 1.0)
+    _check_height(obj, "OFF", 0.25)
     assert obj.data.uv_layers.active.name == "Scaffold"
     bpy.ops.ed.undo_push(message="Before height map")
     before = _snapshot()
