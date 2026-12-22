@@ -15,12 +15,13 @@ from scaffold_core.layer_4_features.model import FeatureOptions
 from scaffold_core.layer_5_runtime import islands, pins, skeleton
 from scaffold_core.pipeline import quilt_plan
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
+from scaffold_core.tests.fixtures.panel_rings import rounded_wall
 from scaffold_core.tests.fixtures.planning import plan_quilts
-from scaffold_core.tests.test_bevel_joins import _corner, _curved_input
+from scaffold_core.tests.test_bevel_joins import _corner, _cross, _curved_input
 from scaffold_core.tests.test_profile_rails import _ring
 from scaffold_core.tests.test_relief_stations import wall
 from scaffold_core.tests.test_slope_bands import _pitch
-from scaffold_core.tests.test_wall_belts import _single_defect
+from scaffold_core.tests.test_wall_belts import _single_defect, _walls
 from scaffold_core.user_filters.model import FilterOptions
 
 
@@ -112,11 +113,12 @@ def test_pitched_tree_is_checked_before_any_solve(calls, monkeypatch, substitute
     proposal, = quilt_plan.slope_proposals(context)
     band = proposal.evidence
 
-    def transverse_tree(trial, relations, *, transitions, openings):
+    def transverse_tree(trial, relations, rigidity, *, transitions, openings):
         filters = trial.filter_snapshot
         cuts = tuple(d for d in filters.directives if band.centre_patch_id in (d.first_patch_id, d.second_patch_id))
         altered = replace(filters, directives=cuts + proposal.releases[:1])
-        tree = islands.build_islands(replace(trial, filter_snapshot=altered), relations, transitions=transitions, openings=openings)
+        tree = islands.build_islands(replace(trial, filter_snapshot=altered), relations, rigidity,
+                                     transitions=transitions, openings=openings)
         assert any(set(q.patch_ids) == set(band.patch_ids) for q in tree.islands)
         return tree
 
@@ -133,9 +135,9 @@ def test_changed_topology_is_rejected_without_a_second_attempt(field, calls, mon
     original = getattr(plan.topology, field)
     assert original
 
-    def drift(context, topology, relations, *, structural_rows):
+    def drift(context, topology, relations, rigidity, *, structural_rows):
         assert topology is plan.topology
-        solved = pins.solve_quilt_topology(context, topology, relations, structural_rows=structural_rows)
+        solved = pins.solve_quilt_topology(context, topology, relations, rigidity, structural_rows=structural_rows)
         # Even a structurally equal second assembly breaks plan ownership.
         changed = replace(original) if field == "assembly" else type(original)()
         return replace(solved, **{field: changed})
@@ -161,3 +163,26 @@ def test_a_wall_cannot_lose_its_skeleton_or_its_axis_proof(monkeypatch):
         monkeypatch.setattr(quilt_plan, "solve_quilt_topology", lambda *a, **kw: replace(result, skeletons=frames))
         with pytest.raises(ValueError, match="WALL_BELT_CONTRADICTION"):
             quilt_plan.solve_quilts(plan, structural_rows=False)
+
+
+def _rounded_wall():
+    features = run_pass_2_features(run_pass_1_relations(run_pass_0(rounded_wall("s", 0.)[0])),
+                                   FeatureOptions(straighten_strips=False))
+    return run_pass_3_filters(features, FilterOptions((0., 0., 1.))), None
+
+
+@pytest.mark.parametrize("source, reached", (
+    (_cross, lambda plan: plan.binding.joined_junctions),
+    (lambda: (_walls(), None), lambda plan: [d for d in plan.context.filter_snapshot.diagnostics
+                                            if d.code == "WALL_BELT_ANGLE_DEFECT"]),
+    (_rounded_wall, lambda plan: [p for p in plan.accepted if p.scope.kind == "PANEL_RING"]),
+), ids=("bevel junction", "wall belt", "ring of panels"))
+def test_a_press_reads_the_rigidity_of_the_seams_once(source, reached, monkeypatch):
+    """Every planner that needs it is on the way; the reading is that of the press and the solve is handed it."""
+    context, binding = source()
+    reads = []
+    monkeypatch.setattr(islands, "_planar_patch_ids", lambda g, _real=islands._planar_patch_ids: reads.append(g) or _real(g))
+    plan = quilt_plan.assemble_quilts(quilt_plan.prepare_quilts(context, binding))
+    assert reached(plan)
+    quilt_plan.solve_quilts(plan, structural_rows=True)
+    assert len(reads) == 1

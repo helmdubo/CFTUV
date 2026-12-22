@@ -103,7 +103,7 @@ def _reveals(top, seams, winding, members, inner):
             for p in inner.intersection(neighbours) for k in neighbours[p]}
 
 
-def wall_proposals(context: PipelineContext, *, structure=None):
+def wall_proposals(context: PipelineContext, *, structure=None, rigidity=None):
     """Pair convex and concave rings independently at their opening contacts."""
     fs, top = context.filter_snapshot, context.topology_snapshot
     if not fs or not fs.patch_classes:
@@ -164,7 +164,7 @@ def wall_proposals(context: PipelineContext, *, structure=None):
         # flexible wall still requires the post-fill wall-belt verification.
         failed = tuple(sorted(joins & noisy))
         if failed:
-            if len(members & framed_patch_ids(seam_rigidity(context), structure)) < 2:
+            if len(members & framed_patch_ids(seam_rigidity(context) if rigidity is None else rigidity, structure)) < 2:
                 failed = ()
         refusal = Diagnostic(
             "WALL_BELT_ANGLE_DEFECT", DiagnosticSeverity.INFO,

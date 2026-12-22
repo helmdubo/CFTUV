@@ -240,7 +240,7 @@ def _keeper_order(context, panels, seams):
     return order, *first, tuple(dict.fromkeys(notes))
 
 
-def _panel_rings(context, structure):
+def _panel_rings(context, structure, rigidity=None):
     """Each ring of panels (DD-55) in source order, with its patches.
 
     Links: the seams without a directive between a patch without a frame and a frameless or rigid patch. A group, the
@@ -248,7 +248,8 @@ def _panel_rings(context, structure):
     the links: a simple cycle passes through both. The panels on such a cycle are the candidates for the keeper. Two
     panels of the group joined by a path of rigid seams no filter splits, through any rigid patches, make it no ring.
     """
-    top, rigidity = context.topology_snapshot, seam_rigidity(context)
+    top = context.topology_snapshot
+    rigidity = seam_rigidity(context) if rigidity is None else rigidity
     rigid, framed = rigidity.planar_patch_ids - rigidity.warped_patch_ids, framed_patch_ids(rigidity, structure)
     allowed = rigid | (top.patches.keys() - framed)
     directives = context.filter_snapshot.directives if context.filter_snapshot else ()
@@ -401,7 +402,7 @@ def _wall_rings(context, structure):
     return rings
 
 
-def cycle_proposals(context, structure):
+def cycle_proposals(context, structure, rigidity=None):
     """Open each ring of panels, then choose where each other wall ring opens, once, even when both its rims
     return. It asks for no directive."""
     top = context.topology_snapshot
@@ -411,7 +412,7 @@ def cycle_proposals(context, structure):
                for t in structure.transitions if t.origin == "BEVEL"}
     bridges.update({t.strip.patch.id: {r.use.chain_id for r in t.rail_a + t.rail_b}
                     for t in structure.bevel_transitions if t.supported})
-    rings = tuple(_panel_rings(context, structure))
+    rings = tuple(_panel_rings(context, structure, rigidity))
     for ring, patches in rings:
         yield SeamProposal(proposal_scope(top, "PANEL_RING", patches, ring.openings), (), ring)
     for keys, rails in _wall_rings(context, structure).items():

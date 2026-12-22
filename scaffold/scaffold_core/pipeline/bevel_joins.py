@@ -168,7 +168,7 @@ def inferred_join_refusals(source, topology, components):
     return tuple(bind_errors + join_errors)
 
 
-def bevel_proposals(context: PipelineContext, binding: BevelBinding, *, structure=None) -> tuple[SeamProposal, ...]:
+def bevel_proposals(context: PipelineContext, binding: BevelBinding, *, structure=None, rigidity=None) -> tuple[SeamProposal, ...]:
     """Require complete attachments before submitting the bound strips for planning."""
     filters, topology = context.filter_snapshot, context.topology_snapshot
     if filters is None or topology is None or context.relation_snapshot is None or not filters.patch_classes:
@@ -196,7 +196,8 @@ def bevel_proposals(context: PipelineContext, binding: BevelBinding, *, structur
         transitions = bevel_transitions(context, binding)
     decisions, choices, reasons = {}, defaultdict(list), {}
     supports = defaultdict(lambda: defaultdict(list))
-    rigidity = seam_rigidity(context) if junctions else None
+    if rigidity is None and junctions:
+        rigidity = seam_rigidity(context)
     logical_sides = {s.patch_chain_ids for c in context.feature_snapshot.candidates
                      for s in c.sides if len(s.sections) > 1} if context.feature_snapshot else set()
     for transition in transitions:

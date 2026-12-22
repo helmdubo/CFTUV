@@ -134,7 +134,7 @@ def test_bevel_intent_and_inspection_share_one_pre_cut_graph():
           patch.object(quilt_plan, "build_islands", wraps=quilt_plan.build_islands) as build):
         prepared = quilt_plan.prepare_quilts(context, binding)
         build.assert_not_called()
-        join.assert_called_once_with(context, binding, structure=prepared.structure)
+        join.assert_called_once_with(context, binding, structure=prepared.structure, rigidity=prepared.rigidity)
         plan = quilt_plan.assemble_quilts(prepared)
         assert plan.structure is prepared.structure and plan.belt
         result, _ = solve_quilts(plan, structural_rows=True)
