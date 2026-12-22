@@ -112,11 +112,11 @@ def test_pitched_tree_is_checked_before_any_solve(calls, monkeypatch, substitute
     proposal, = quilt_plan.slope_proposals(context)
     band = proposal.evidence
 
-    def transverse_tree(trial, *, transitions, openings):
+    def transverse_tree(trial, relations, *, transitions, openings):
         filters = trial.filter_snapshot
         cuts = tuple(d for d in filters.directives if band.centre_patch_id in (d.first_patch_id, d.second_patch_id))
         altered = replace(filters, directives=cuts + proposal.releases[:1])
-        tree = islands.build_islands(replace(trial, filter_snapshot=altered), transitions=transitions, openings=openings)
+        tree = islands.build_islands(replace(trial, filter_snapshot=altered), relations, transitions=transitions, openings=openings)
         assert any(set(q.patch_ids) == set(band.patch_ids) for q in tree.islands)
         return tree
 
@@ -133,9 +133,9 @@ def test_changed_topology_is_rejected_without_a_second_attempt(field, calls, mon
     original = getattr(plan.topology, field)
     assert original
 
-    def drift(context, topology, *, structural_rows):
+    def drift(context, topology, relations, *, structural_rows):
         assert topology is plan.topology
-        solved = pins.solve_quilt_topology(context, topology, structural_rows=structural_rows)
+        solved = pins.solve_quilt_topology(context, topology, relations, structural_rows=structural_rows)
         # Even a structurally equal second assembly breaks plan ownership.
         changed = replace(original) if field == "assembly" else type(original)()
         return replace(solved, **{field: changed})

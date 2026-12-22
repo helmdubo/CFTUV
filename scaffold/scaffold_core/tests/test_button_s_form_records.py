@@ -107,7 +107,8 @@ def test_the_relations_at_the_nodes_are_those_over_the_declared_corners(monkeypa
     assert ends > 10 and left > 10
 
 
-@pytest.mark.parametrize("press", (run_skeleton_solve,), ids=("local",))
+@pytest.mark.parametrize("press", (
+    run_skeleton_solve, lambda ctx: solve_quilts(plan_quilts(ctx), structural_rows=True)[0]), ids=("local", "buttons"))
 def test_the_records_of_the_forms_are_read_once_and_once_more_after_a_refusal(press, monkeypatch):
     """One reading serves the islands and the skeletons; an island that refuses a form reads those of the forms left."""
     from scaffold_core.layer_3_relations import line_lattice

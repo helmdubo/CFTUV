@@ -8,6 +8,8 @@ Rules:
 
 from dataclasses import dataclass, replace
 
+from scaffold_core.layer_3_relations.model import RelationSnapshot
+from scaffold_core.layer_4_features.form import form_relations
 from scaffold_core.layer_5_runtime.islands import QuiltTopology, build_islands, compile_quilt_topology
 from scaffold_core.layer_5_runtime.pins import solve_quilt_topology
 from scaffold_core.pipeline.bevel_binding import BevelBinding
@@ -40,6 +42,7 @@ class QuiltPlan:
     notes: tuple[str, ...]
     accepted: tuple[SeamProposal, ...]
     structure: ChainStructure
+    relations: RelationSnapshot
     station_plans: tuple[StationPlan, ...] = ()
 
     @property
@@ -110,7 +113,8 @@ def assemble_quilts(prepared: QuiltInput) -> QuiltPlan:
     context, refined = resolve_seams(context, refinements)
     cuts = tuple(replace(p.evidence, plan=context) for p in refined)
     openings = {p.evidence.cut for p in cycles} - {cut.previous_cut for cut in cuts} | panels
-    assembly = build_islands(context, transitions=structure.transitions, openings=openings)
+    relations = form_relations(context)
+    assembly = build_islands(context, relations, transitions=structure.transitions, openings=openings)
     tied = [d.chain_id for d in assembly.decisions if d.priority_tie]
     if tied:
         notes.append(f"SEAM_PRIORITY_TIE {len(tied)} SOURCE_ORDER")
@@ -138,7 +142,7 @@ def assemble_quilts(prepared: QuiltInput) -> QuiltPlan:
         SeamProposal(proposal_scope(top, "PROFILE_RAIL", (p.patch_id,)), (), p) for p in profiles.proposals
     )
     return QuiltPlan(context, topology, binding, cuts, parts, slopes, tuple(axes.items()),
-                     walls, profiles, checked, tuple(notes), accepted, structure, stations)
+                     walls, profiles, checked, tuple(notes), accepted, structure, relations, stations)
 
 
 def solve_quilts(plan: QuiltPlan, *, structural_rows: bool):
@@ -146,7 +150,7 @@ def solve_quilts(plan: QuiltPlan, *, structural_rows: bool):
     owners = {patch: island.id for island in topology.assembly.islands for patch in island.patch_ids}
     if owners != topology.assembly.island_by_patch_id:
         raise ValueError("QUILT_TOPOLOGY_CHANGED")
-    result = solve_quilt_topology(plan.context, plan.topology, structural_rows=structural_rows)
+    result = solve_quilt_topology(plan.context, plan.topology, plan.relations, structural_rows=structural_rows)
     check_slope_frames(plan.slopes, result)
     if plan.walls:
         if (result.has_invalid_skeleton(plan.walls)
