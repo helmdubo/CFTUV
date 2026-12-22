@@ -193,8 +193,11 @@ def _history_state():
     layer = layers.uv.active
     return dict(
         uv=[tuple(loop[layer].uv) for face in bm.faces for loop in face.loops] if layer else None,
+        homes={name: [tuple(loop[home]) for face in bm.faces for loop in face.loops]
+               for name, home in layers.float_vector.items()},
         flags=sorted(layers.bool.keys()), ids=sorted(bm.verts.layers.int.keys()),
-        source=dict(source.data.items()), children={o.name: reopen._state(o) for o in source.children},
+        source={key: value.to_dict() if hasattr(value, "to_dict") else value for key, value in source.data.items()},
+        children={o.name: reopen._state(o) for o in source.children},
         meshes=sorted(m.name for m in bpy.data.meshes),
     )
 
@@ -204,7 +207,7 @@ def _history():
 
     source = _fixture(fresh=True)
     baseline = _history_state()
-    assert baseline["uv"] is None and not baseline["ids"]
+    assert baseline["uv"] is None and not baseline["ids"] and not baseline["homes"]
     # Fail after the first mesh ID, UV map, child and journal are all written.
     writer = cut._write_records
 
@@ -230,12 +233,96 @@ def _history():
         _check_cut(source, xy)
         bpy.ops.ed.undo_push(message="After wall edit")
         after = _history_state()
-        assert before["uv"] != after["uv"] and before["source"] != after["source"]
+        assert before["uv"] != after["uv"] and before["source"] != after["source"] and not after["homes"]
         assert bpy.ops.ed.undo() == {"FINISHED"}
         _same(_history_state(), before)
         assert bpy.ops.ed.redo() == {"FINISHED"}
         _same(_history_state(), after)
     print("WALL_HISTORY_OK", flush=True)
+
+
+def _in_the_working_map():
+    """The cut writes its wall without the scale of the setting, so the wall loses its home in that map, and only it.
+
+    The next unwrap sets it by height again, and does not take the other scale for the hand of the user."""
+    from contextlib import contextmanager
+    from cftuv import envelope_wall_cut as cut
+    from cftuv.scaffold_uv_operator import home_name
+
+    settings = bpy.context.scene.hotspotuv_settings
+    settings.target_texel_density, settings.texture_size, settings.uv_scale = 512, 2048, 1.
+    bpy.context.scene.hotspotuv_decal_mesh.uv_mapping_mode = "SCAFFOLD"
+    bpy.context.scene.hotspotuv_decal_mesh.uv_height_mode = "OFF"
+
+    def unwrap(source):
+        assert bpy.ops.object.mode_set(mode="OBJECT") == {"FINISHED"}
+        assert bpy.ops.hotspotuv.unwrap_scaffold(straighten_strips=False) == {"FINISHED"}
+        return [tuple(p.vector) for p in source.data.uv_layers.active.uv]
+
+    source = _fixture(fresh=True)
+    first = unwrap(source)
+    mesh = source.data
+    wall = [i for p in mesh.polygons if abs(p.normal.z) < .5 and p.center.x > 3 for i in p.loop_indices]
+    cap, = (p for p in mesh.polygons if p.normal.z > .5 and p.center.x > 3)
+    for i in cap.loop_indices:
+        mesh.uv_layers.active.uv[i].vector.x += 9.
+    key, laid = home_name("Scaffold"), [tuple(p.vector) for p in mesh.uv_layers.active.uv]
+    assert len(wall) == 16 and laid != first and mesh.uv_layers.active.name == "Scaffold"
+    reopen._enter_edge_selection(source, [])
+    _select(source, (4, 1))
+    before = _history_state()
+    assert before["uv"] == laid and all(row[2] == .25 for row in before["homes"][key])
+
+    # A failure after the home is gone, at the last step and on the way out of the UV write, brings all of it back.
+    seen, scaffold = [], cut._scaffold
+
+    def fail(*args):
+        seen.append(_history_state())
+        raise RuntimeError("WALL_HOME_FAILURE")
+
+    def leaving(**options):
+        api = scaffold(**options)
+        stage = api.stage
+
+        @contextmanager
+        def late(*args, **kwargs):
+            with stage(*args, **kwargs) as info:
+                yield info
+                fail()
+
+        api.stage = late
+        return api
+
+    for name, side_effect in (("_include_mesh_record_in_undo", fail), ("_scaffold", leaving)):
+        with patch.object(cut, name, side_effect=side_effect):
+            try:
+                bpy.ops.hotspotuv.move_wall_cut(confirmed=True)
+            except RuntimeError as exc:
+                assert "WALL_HOME_FAILURE" in str(exc), exc
+            else:
+                raise AssertionError("expected failure")
+        spoiled = seen.pop()
+        assert all(spoiled[k] != before[k] for k in ("uv", "homes", "source")), name
+        _same(_history_state(), before)
+
+    bpy.ops.ed.undo_push(message="Before the cut")
+    assert bpy.ops.hotspotuv.move_wall_cut(confirmed=True) == {"FINISHED"}
+    bpy.ops.ed.undo_push(message="After the cut")
+    after = _history_state()
+    changed = {i for i, (a, b) in enumerate(zip(after["uv"], laid)) if a != b}
+    assert changed and changed <= set(wall)
+    assert after["homes"][key] == [(0., 0., 0.) if i in wall else row for i, row in enumerate(before["homes"][key])]
+    assert bpy.ops.ed.undo() == {"FINISHED"}
+    _same(_history_state(), before)
+    assert bpy.ops.ed.redo() == {"FINISHED"}
+    _same(_history_state(), after)
+
+    source = bpy.context.active_object
+    again = unwrap(source)
+    assert [again[i] for i in wall] == [first[i] for i in wall] and again != after["uv"]
+    assert [p for i, p in enumerate(again) if i not in wall] == [p for i, p in enumerate(laid) if i not in wall]
+    assert len(source.data.uv_layers) == 1
+    print("WALL_HOME_OK", flush=True)
 
 
 def _dialog(source):
@@ -376,6 +463,7 @@ if __name__ == "__main__":
     try:
         with tempfile.TemporaryDirectory(prefix="wall-cut-") as directory:
             _history()
+            _in_the_working_map()
             _run(Path(directory) / "rooms.blend")
             _height_and_outer_edge()
     finally:

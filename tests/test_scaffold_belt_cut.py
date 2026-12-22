@@ -1,6 +1,7 @@
-"""The host selects one quilt plan and either publishes one map, every bad quilt named, or removes it."""
+"""The host selects one quilt plan and either publishes it, every bad quilt named, or leaves all as it was."""
 
 from contextlib import contextmanager, nullcontext
+from hashlib import blake2s
 import json
 import sys
 from types import SimpleNamespace as NS
@@ -15,12 +16,38 @@ LONE = ".cftuv_ref_" + "0" * 24
 MAPS = [".cftuv_ref_" + "cd34" * 6, ".cftuv_last_" + "cd34" * 6]  # two UV maps under the names of a pair
 
 
-class _Attributes(list):
-    """Blender keeps the active attribute as an index: removing an entry in front of it moves it."""
+def _home(name):
+    return ".cftuv_home_" + blake2s(name.encode(), digest_size=12).hexdigest()
 
-    def __init__(self, names, active):
+
+class _Corner(list):
+    """The data of an attribute of a mesh with one face corner. The owner holds it as a plain tuple."""
+
+    def __init__(self, owner):
+        super().__init__([NS(vector=owner.uv)])
+        self.owner = owner
+
+    def foreach_get(self, key, flat):
+        assert key == "vector" and len(flat) == len(self.owner.uv)
+        flat[:] = type(flat)(flat.typecode, self.owner.uv)
+
+    def foreach_set(self, key, flat):
+        assert key == "vector" and len(flat) == len(self.owner.uv)
+        self.owner.uv = tuple(flat)
+
+
+class _Attributes(list):
+    """Blender keeps the active attribute as an index: an entry that comes or goes in front of it moves it.
+
+    The UV maps are attributes too, held by the layers."""
+
+    def __init__(self, names, active, layers):
         super().__init__(NS(name=n, data_type="FLOAT2" if n in MAPS else "FLOAT_VECTOR", domain="CORNER") for n in names)
-        self.active_index = self.find(active)
+        self.active_index, self.layers = self.find(active), layers
+
+    def new(self, name, data_type, domain):
+        assert name not in self
+        self.insert(0, NS(name=name, data_type=data_type, domain=domain, uv=(0.,) * 3))
 
     def find(self, name):
         return next((i for i, a in enumerate(self) if a.name == name), -1)
@@ -29,10 +56,15 @@ class _Attributes(list):
         return [a.name for a in self]
 
     def __contains__(self, name):
-        return self.find(name) >= 0
+        return self.find(name) >= 0 or name in self.layers
 
     def __getitem__(self, key):
-        return super().__getitem__(self.find(key) if isinstance(key, str) else key)
+        if isinstance(key, str) and self.find(key) < 0:
+            return NS(name=key, data=_Corner(self.layers[key]))
+        item = super().__getitem__(self.find(key) if isinstance(key, str) else key)
+        if hasattr(item, "uv"):
+            item.data = _Corner(item)
+        return item
 
     @property
     def active(self):
@@ -50,6 +82,9 @@ class _Layers(list):
 
     def __contains__(self, name):
         return any(layer.name == name for layer in self)
+
+    def keys(self):
+        return [layer.name for layer in self]
 
     def __getitem__(self, key):
         if isinstance(key, str):
@@ -97,13 +132,17 @@ def host(monkeypatch):
         uv_layers, users, library = layers, 1, None
 
     mesh = Mesh()
-    mesh.attributes = attrs = _Attributes(["sharp_face", REF, LAST, LONE, "color", *MAPS, "uv_b"], "color")
+    mesh.attributes = attrs = _Attributes(["sharp_face", REF, LAST, LONE, "color", *MAPS, "uv_b"], "color", layers)
+    mesh.polygons = [NS(index=0, loop_start=0, loop_total=1, area=.5)]
     obj = NS(mode="OBJECT", library=None, matrix_world=matrix, data=mesh)
     ctx = NS(active_object=obj)
     monkeypatch.setattr(uv.bridge, "height_settings", lambda _: ("OFF", 1.))
     measure = uv.bridge._scaffold().quality
 
-    def arrange(case, *, inferred=True):
+    def arrange(case, *, inferred=True, working=False):
+        if working:
+            attrs.new(_home("Artist"), "FLOAT_VECTOR", "CORNER")
+            attrs[_home("Artist")].uv, attrs.active_index = (3., 3., 1.), attrs.find("color")
         bevel = case in ("join", "belt")
         binding = NS(strips=("strip",)) if bevel else None
         if case == "missing_native":
@@ -156,6 +195,7 @@ def host(monkeypatch):
                  read_self_seams=Mock(return_value=[]), retain=Mock(side_effect=ValueError("QUILT_UNSAFE_PREVIOUS_UV")),
                  assemble_quilts=Mock(return_value=plan), solve_quilts=Mock(return_value=(result, ("PLAN_NOTE",))),
                  layout=Mock(return_value=layout), stage=Mock(side_effect=stage), measure=Mock(return_value=(quality, {})),
+                 place=Mock(return_value=({"f0": ((5., 6.),)}, {"f0": ((9., 10., 2.),)}, ())),
                  check_walls=Mock(return_value=(("WALL_VERIFIED",), report(walls), set(), {})))
         monkeypatch.setattr(uv.bridge, "_scaffold", lambda **_: api)
         return NS(api=api, raw=raw, joined=joined, read=read, plan=plan, result=result, binding=binding,
@@ -175,9 +215,11 @@ def test_one_plan_one_solve_one_write(host, case, straighten, observe):
     capture = {} if observe else None
     h.build(straighten, capture)
     from cftuv.scaffold_uv_operator import _MAP_MODES, inspection_mode
-    assert list(h.mesh[_MAP_MODES].values()) == ["S" if straighten else "U"]
+    assert h.mesh[_MAP_MODES] == {_home("Scaffold"): "S" if straighten else "U"}
     assert inspection_mode(h.mesh) is straighten
     api, plan = h.api, h.plan
+    api.place.assert_not_called()  # a map of the artist: the answer goes into a new one, with its home beside it
+    assert h.attrs[_home("Scaffold")].uv == (7., 8., 1.)
     api.prepare_quilts.assert_called_once_with(h.raw, h.binding)
     api.assemble_quilts.assert_called_once_with(h.joined)
     api.solve_quilts.assert_called_once_with(plan, structural_rows=True)
@@ -200,7 +242,8 @@ def test_one_plan_one_solve_one_write(host, case, straighten, observe):
     assert h.layers.events == ["new", "write"]
     assert h.layers.active.uv == (7., 8.) and h.layers.snapshot()[1][:2] == h.before[1]
     # The accepted press takes the old pair off the mesh; a lone attribute, a UV map and the active one stay.
-    assert h.attrs.keys() == ["sharp_face", LONE, "color", *MAPS, "uv_b"] and h.attrs.active.name == "color"
+    assert h.attrs.keys() == [_home("Scaffold"), "sharp_face", LONE, "color", *MAPS, "uv_b"]
+    assert h.attrs.active.name == "color"
     if not observe:
         return
     assert capture["plan"] is plan.context and capture["binding"] is h.binding
@@ -550,14 +593,86 @@ def test_a_broken_quilt_without_one_sound_triangle_has_no_stretch_to_add_up(host
 
 
 def test_the_key_of_a_map_is_pinned_and_the_recorded_mode_reads_under_it():
-    from cftuv.scaffold_uv_operator import _MAP_MODES, _names, inspection_mode
-    assert _names("Scaffold", 0) == (".cftuv_ref_a6ce26cf285076a52e28b627", ".cftuv_last_a6ce26cf285076a52e28b627")
-    assert _names("Scaffold", 1)[0] != _names("Scaffold", 0)[0]
+    from cftuv.scaffold_uv_operator import _MAP_MODES, home_name, inspection_mode
+    key = ".cftuv_home_cf24866ad69bd6c893fbc60a"
+    assert home_name("Scaffold") == key != home_name("Scaffold.001")
     for mode in ("S", "U"):
-        class Mesh(dict):
-            uv_layers = NS(active=NS(name="Scaffold"), active_index=0)
-        mesh = Mesh({_MAP_MODES: {".cftuv_ref_a6ce26cf285076a52e28b627": mode}})
-        assert inspection_mode(mesh) is (mode == "S")
+        for slot in (0, 1):  # a map keeps its mode when a map in front of it goes
+            class Mesh(dict):
+                uv_layers = NS(active=NS(name="Scaffold"), active_index=slot)
+            mesh = Mesh({_MAP_MODES: {key: mode}})
+            assert inspection_mode(mesh) is (mode == "S")
+
+
+@pytest.mark.parametrize("straighten", [True, False])
+def test_a_press_on_the_working_map_writes_into_it(host, straighten):
+    from cftuv.scaffold_uv_operator import _MAP_MODES, inspection_mode
+    h = host("profile", working=True)
+    h.mesh[_MAP_MODES] = {_home("Artist"): "S" if not straighten else "U", _home("Render"): "S", _home("Gone"): "S"}
+    h.api.measure.return_value[0]["plain"].flipped = 1
+    h.api.retain.side_effect = lambda *_: NS(**{**vars(h.quality["profile"]), "flipped": 0})
+    h.charts.update(plain={"aligned": True}, profile={"aligned": False})
+    capture = {}
+    message, _ = h.build(straighten, capture)
+    assert _verdicts(capture) == dict(plain="RETAINED", profile="ACCEPTED")
+    args, options = h.api.place.call_args
+    assert args == (h.raw.source_snapshot, h.result, dict(plain=False, profile=False), {"f0": [(7., 8.)]},
+                    {"f0": [(3., 4.)]}, {"f0": [(3., 3., 1.)]}, {"f0": .5}, 1.) and options == dict(retained=["plain"])
+    assert h.layers.events == ["new", "write", "remove"]  # the answer is checked beside the map, never in it
+    render, artist = h.layers
+    assert (render.name, render.active_render, render.uv) == ("Render", True, (1., 2.))
+    assert (artist.name, artist.active_render, artist.uv) == ("Artist", False, (5., 6.)) and h.layers.active is artist
+    assert h.attrs[_home("Artist")].uv == (9., 10., 2.) and h.attrs.active.name == "color"
+    assert h.mesh[_MAP_MODES] == {_home("Artist"): "S" if straighten else "U", _home("Render"): "S"}
+    assert inspection_mode(h.mesh) is straighten and message.startswith("Artist | ")
+
+
+@pytest.mark.parametrize("notes, level, line", [
+    ((), "INFO", ""),
+    ((("PLACE_NEW", "plain", None),), "INFO", ""),
+    ((("PLACE_SCALED", "plain", 2.), ("PLACE_SCALED", "b", 2.), ("PLACE_SCALED", "c", .5)), "INFO",
+     " | scale ×2 on 2 placed islands | scale ×0.5 on 1 placed islands"),
+    ((("PLACE_RESHAPED", "plain", ("f7", "f12")),), "WARNING",
+     " | UV edits lost on faces f7, f12: an island keeps its place, not its shape. Ctrl+Z restores them"),
+    ((("PLACE_RESHAPED", "plain", ("f7", "f12", "f3")), ("PLACE_RESHAPED", "b", ("f0", "f1", "f2", "f4"))), "WARNING",
+     " | UV edits lost on faces f7, f12, f3, f0, f1 +2 more: an island keeps its place, not its shape. Ctrl+Z restores them"),
+    ((("PLACE_ROUNDED", "plain", "HEIGHT_CUT_COLLISION"),), "WARNING",
+     " | Too far from 0,0 for fine detail: plain. Move them closer and unwrap again. Ctrl+Z restores the old UVs"),
+])
+def test_the_report_of_the_place(host, capsys, notes, level, line):
+    h = host("plain", working=True)
+    h.api.place.return_value = (*h.api.place.return_value[:2], notes)
+    assert h.build(False, None) == ("Artist | 1 island" + line, level)
+    printed = capsys.readouterr().out
+    for code, key, detail in notes:  # in full, whatever the line of the report cuts off
+        assert f"[CFTUV][Scaffold] {code} {key} {detail or ''}" in printed
+
+
+def test_the_edited_faces_stand_right_behind_the_broken_quilts(host):
+    h = host("profile", working=True)
+    _spoil(h, "plain", "flipped")
+    h.result.form_outcomes = (NS(patch_id="p2", status="REFUSED", reason="RAIL_COLLAPSES"),)
+    h.api.place.return_value = (*h.api.place.return_value[:2], (("PLACE_RESHAPED", "profile", ("f0",)),))
+    message, level = h.build(False, None)
+    assert [line.split()[0] for line in message.split(" | ")[2:]] == ["BROKEN", "UV", "1"] and level == "WARNING"
+
+
+@pytest.mark.parametrize("step", ["measure", "place", "rows_status", "publish"])
+def test_a_refusal_on_the_working_map_writes_nothing_into_it(host, monkeypatch, step):
+    from cftuv import scaffold_uv_operator as uv
+    h = host("plain", working=True)
+    h.mesh[uv._MAP_MODES] = {_home("Artist"): "S"}
+    owner = dict(rows_status=uv.bridge, publish=scaffold_bevel.UVTrace).get(step, h.api)
+    monkeypatch.setattr(owner, step, Mock(side_effect=ValueError("LATE")))
+    writes = Mock()
+    monkeypatch.setattr(_Corner, "foreach_set", writes)
+    home = h.attrs[_home("Artist")].uv
+    with pytest.raises(ValueError, match="LATE"):
+        h.build(False, {})
+    writes.assert_not_called()  # all is counted before the first write: there is nothing to put back
+    assert h.layers.events == ["new", "write", "remove"] and h.layers.snapshot() == h.before
+    assert h.attrs[_home("Artist")].uv == home and h.mesh[uv._MAP_MODES] == {_home("Artist"): "S"}
+    assert h.attrs.active.name == "color"
 
 
 def test_a_strip_that_kept_its_shape_is_named_in_the_status(host):

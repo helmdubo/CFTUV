@@ -1,9 +1,10 @@
-"""Build a separate whole-object Scaffold UV map without changing scene settings."""
+"""Unwrap a whole object into its working Scaffold UV map, or into a new one, without changing scene settings."""
 
 import hashlib
 import re
+from array import array
 from dataclasses import asdict, replace
-from math import fsum
+from math import fsum, isfinite
 
 import bpy
 from mathutils import Vector
@@ -15,14 +16,28 @@ from .envelope_decal_rebind import local_editable
 _MAP_MODES = "_cftuv_scaffold_modes_v1"
 
 
-def _names(name, slot):
-    # The slot is in the digest: a copy that takes an old name in a new slot gets another key.
-    digest = hashlib.blake2s(f"{slot}/{name}".encode("utf8"), digest_size=12).hexdigest()
-    return ".cftuv_ref_" + digest, ".cftuv_last_" + digest
+def home_name(name):
+    """The hidden attribute with the answer the map of this name was written from. Its mode has the same key."""
+    return ".cftuv_home_" + hashlib.blake2s(name.encode("utf8"), digest_size=12).hexdigest()
 
 
-def _layer_key(layer, slot):
-    return _names(layer.name, slot)[0]
+def _homes(mesh):
+    return {a.name for a in mesh.attributes if (a.data_type, a.domain) == ("FLOAT_VECTOR", "CORNER")
+            and re.fullmatch(r"\.cftuv_home_[0-9a-f]{24}", a.name)}
+
+
+def _read(mesh, name):
+    data = mesh.attributes[name].data
+    flat = array("f", bytes(4 * len(data) * len(data[0].vector)))
+    data.foreach_get("vector", flat)
+    return flat
+
+
+def _working(mesh):
+    """The active map if it has a home: the button writes into it. A NaN or an infinity in either is no place."""
+    name = mesh.uv_layers.active.name if mesh.uv_layers.active is not None else ""
+    if home_name(name) in _homes(mesh) and all(isfinite(sum(_read(mesh, key))) for key in (name, home_name(name))):
+        return name
 
 
 def _drop_old_marks(mesh):
@@ -44,15 +59,7 @@ def inspection_mode(mesh):
     layers = mesh.uv_layers
     if layers.active is None:
         return False
-    return mesh.get(_MAP_MODES, {}).get(_layer_key(layers.active, layers.active_index)) == "S"
-
-
-def _record_mode(mesh, straighten):
-    layers = mesh.uv_layers
-    live = {_layer_key(layer, i) for i, layer in enumerate(layers)}
-    modes = {k: v for k, v in mesh.get(_MAP_MODES, {}).items() if k in live}
-    modes[_layer_key(layers.active, layers.active_index)] = "S" if straighten else "U"
-    mesh[_MAP_MODES] = modes
+    return mesh.get(_MAP_MODES, {}).get(home_name(layers.active.name)) == "S"
 
 
 def _checked(pipeline):
@@ -115,13 +122,13 @@ def with_bevel_roles(context, action, *, trace=None):
         return scaffold_bevel.retry_local(roles, inferred, action, warnings, exc, trace)
 
 
-def _unwrap_status(name, info, bevel_status, rows_info, warnings):
+def _unwrap_status(name, info, bevel_status, rows_info, warnings, scaled):
     summary = f"{name} | {info['quilts']} islands" + bevel_status + bridge.layout_status(info.get("layout"))
     summary += bridge.rows_status(rows_info)
     count = sum(code.startswith(("SLIDING", "LOCAL")) for code in info["conformal"].values())
     summary += f" | Constrained fill on {count} islands"
     print(f"[CFTUV][Scaffold] {summary}")
-    status = f"{name} | {info['quilts']} island" + ("s" if info["quilts"] != 1 else "")
+    status = f"{name} | {info['quilts']} island" + ("s" if info["quilts"] != 1 else "") + scaled
     if warnings:
         status += " | " + " | ".join(warnings)
     return status, summary
@@ -278,6 +285,49 @@ def _verify(api, mesh, plan, result, info, notes, trace):
             ("Overlapping face pairs across patches", between)) if count]
 
 
+def _placed(api, mesh, plan, result, info, name, working, scale):
+    """What the home and the map will hold, by attribute, and what the report says of the place. Writes nothing."""
+    def rows(key, width):
+        points = list(zip(*[iter(_read(mesh, key))] * width))
+        return {f"f{p.index}": points[p.loop_start:p.loop_start + p.loop_total] for p in mesh.polygons}
+
+    placed, hidden = rows(name, 2), home_name(working or name)
+    home, notes = {f: [(*p, scale) for p in row] for f, row in placed.items()}, ()
+    if working is not None:
+        placed, home, notes = api.place(
+            plan.context.source_snapshot, result, {key: row["aligned"] for key, row in info["layout"]["charts"].items()},
+            placed, rows(working, 2), rows(hidden, 3), {f"f{p.index}": p.area for p in mesh.polygons}, scale,
+            retained=[key for key, row in info["quality"].items() if row["verdict"] == "RETAINED"])
+    elif hidden in mesh.attributes and hidden not in _homes(mesh):
+        raise ValueError(f"SCAFFOLD_UV_HOME_NAME_TAKEN {hidden}")
+    return {key: array("f", [x for p in mesh.polygons for point in table[f"f{p.index}"] for x in point])
+            for key, table in ((hidden, home), (working or name, placed))}, _place_lines(notes)
+
+
+def _place_lines(notes):
+    """The warnings of the place, and the change of the setting for the status. The console has every note in full."""
+    for code, key, detail in notes:
+        print("[CFTUV][Scaffold]", code, key, detail or "")
+    lines = []
+    if faces := [f for code, _, detail in notes if code == "PLACE_RESHAPED" for f in detail]:
+        more = f" +{len(faces) - 5} more" if len(faces) > 5 else ""
+        lines.append(f"UV edits lost on faces {', '.join(faces[:5])}{more}: an island keeps its place, not its shape. Ctrl+Z restores them")
+    if far := sorted({key for code, key, _ in notes if code == "PLACE_ROUNDED"}):
+        lines.append(f"Too far from 0,0 for fine detail: {', '.join(far)}. Move them closer and unwrap again. Ctrl+Z restores the old UVs")
+    scales = [f"{detail:.3g}" for code, _, detail in notes if code == "PLACE_SCALED"]
+    return lines, "".join(f" | scale ×{s} on {scales.count(s)} placed islands" for s in dict.fromkeys(scales))
+
+
+def _show(mesh, active, render, attribute):
+    """Adding and removing a layer moves the active map, the map of the render and the active attribute."""
+    if active:
+        mesh.uv_layers.active = mesh.uv_layers[active]
+    if render:
+        mesh.uv_layers[render].active_render = True
+    if attribute in mesh.attributes:
+        mesh.attributes.active_index = mesh.attributes.find(attribute)
+
+
 def _prepare(context, straighten_strips, *, trace=None, inspection_api=None):
     """Resolve virtual seams and all local join refusals before inspection or quilt planning."""
     obj = context.active_object
@@ -330,15 +380,17 @@ def _unwrap(context, straighten_strips, trace):
     fill_options = {"constrained": True, "strip_rows": straighten_strips}
     if plan.walls:
         fill_options["wall_islands"] = plan.walls
-    maps = mesh.uv_layers
-    old = maps.active_index
+    maps, attrs = mesh.uv_layers, mesh.attributes
     prior = maps.active.name if maps.active is not None else None
     render = next((layer.name for layer in maps if layer.active_render), None)
-    target = maps.new(name="Scaffold", do_init=False)
-    if target is None:
-        raise ValueError("SCAFFOLD_UV_NO_FREE_MAP")
-    name = target.name
+    attribute = attrs.active.name if attrs.active else ""
+    working, known, saved = _working(mesh), set(maps.keys()), {}
+    modes = dict(mesh[_MAP_MODES]) if _MAP_MODES in mesh else None
     try:
+        target = maps.new(name="Scaffold", do_init=False)
+        if target is None:
+            raise ValueError("SCAFFOLD_UV_NO_FREE_MAP")
+        name = target.name
         maps.active = target
         with api.stage(context, result, preserve_flags=True, layout=layout, **fill_options) as info:
             pass
@@ -353,27 +405,45 @@ def _unwrap(context, straighten_strips, trace):
         if curved:
             warnings.append(f"{len(curved)} strips not straightened: {', '.join(curved[:3])}")
         issues = _verify(api, mesh, plan, result, info, notes, trace)
+        written, (lines, scaled) = _placed(api, mesh, plan, result, info, name, working, scale)
         broken = _broken_lines(info["quality"])
-        warnings[:0] = broken
+        warnings[:0] = broken + lines
         warnings.extend(issues)
-        status, summary = _unwrap_status(name, info, bevel_status, rows_info, warnings)
-        if render:
-            maps[render].active_render = True
+        hidden, target = written
+        status, summary = _unwrap_status(target, info, bevel_status + scaled, rows_info, warnings, scaled)
         if trace is not None:
             reason = "Verified with quality warnings" if broken or issues else "Verified all quilts"
             trace.accept(plan.context, binding, result, reason, belt=plan.belt, quilt_plan=plan)
             trace.publish(info, rows_info, warnings, summary)
-        _record_mode(mesh, straighten_strips)
-        _drop_old_marks(mesh)
-    except Exception:
-        if obj.mode == "OBJECT" and name in maps:
+        live = {home_name(layer.name) for layer in maps if layer.name != name} | {hidden}
+        saved.update((key, _read(mesh, key) if key in attrs else None) for key in written)
+        # All is counted. Only from here on the map of the user changes.
+        if hidden not in attrs:
+            attrs.new(hidden, "FLOAT_VECTOR", "CORNER")
+        for key, flat in written.items():
+            attrs[key].data.foreach_set("vector", flat)
+        mesh[_MAP_MODES] = {k: v for k, v in (modes or {}).items() if k in live} | {hidden: "S" if straighten_strips else "U"}
+        if working is not None:
             maps.remove(maps[name])
-            if maps:
-                maps.active_index = old
-                if render:
-                    maps[render].active_render = True
+        _drop_old_marks(mesh)
+        for key in _homes(mesh) - live:
+            attrs.remove(attrs[key])
+        _show(mesh, target, render, attribute)
+        return status, "WARNING" if warnings else "INFO"
+    except BaseException:
+        if obj.mode == "OBJECT":
+            for key, flat in saved.items():  # By name: a reference is stale once another layer comes or goes.
+                if flat is not None:
+                    attrs[key].data.foreach_set("vector", flat)
+                elif key in attrs:
+                    attrs.remove(attrs[key])
+            mesh.pop(_MAP_MODES, None)
+            if modes is not None:
+                mesh[_MAP_MODES] = modes
+            for key in set(maps.keys()) - known:
+                maps.remove(maps[key])
+            _show(mesh, prior, render, attribute)
         raise
-    return status, "WARNING" if warnings else "INFO"
 
 
 class HOTSPOTUV_OT_UnwrapScaffold(bpy.types.Operator):

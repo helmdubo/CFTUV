@@ -23,6 +23,39 @@ def state(ctx, obj):
              for layer in mesh.uv_layers])
 
 
+def _of_a_working_map():
+    """Both inspections press the button on a copy: on the source the press would change the map, the home and the mode."""
+    from cftuv import scaffold_graph as app, scaffold_overlay as overlay, scaffold_uv_operator as uv
+
+    ctx = bpy.context
+    bpy.ops.object.select_all(action="DESELECT")
+    bpy.ops.mesh.primitive_cube_add()
+    mesh = ctx.active_object.data
+    for edge in mesh.edges:
+        edge.use_seam = True
+    assert bpy.ops.hotspotuv.unwrap_scaffold(straighten_strips=True) == {"FINISHED"}
+    names = ("Scaffold", uv.home_name("Scaffold"))
+    for item in mesh.uv_layers.active.uv:
+        item.vector = item.vector[1] + 5., 7. - item.vector[0]
+    for vertex in mesh.vertices:
+        vertex.co.x *= 1. + (vertex.co.x > 0.)
+    ctx.view_layer.update()
+
+    def ours():
+        return [uv._read(mesh, name).tobytes() for name in names], mesh[uv._MAP_MODES].to_dict(), mesh.uv_layers.active.name
+
+    before, whole = ours(), state(ctx, ctx.active_object)
+    assert app.snapshot(ctx)["mode"] == "Unwrap + Straighten Strips" and ours() == before
+    assert app.snapshot(ctx, False)["mode"] == "Unwrap" and ours() == before
+    assert bpy.ops.hotspotuv.structure_overlay() == {"FINISHED"}
+    for layer in ("Joints", "Quilts"):
+        assert bpy.ops.hotspotuv.structure_overlay(layer=layer) == {"FINISHED"} and overlay._active and ours() == before
+    assert bpy.ops.hotspotuv.structure_overlay() == {"FINISHED"} and state(ctx, ctx.active_object) == whole
+    assert bpy.ops.hotspotuv.unwrap_scaffold(straighten_strips=False) == {"FINISHED"}
+    after = ours()
+    assert after[0][0] != before[0][0] and after[0][1] != before[0][1] and after[1] != before[1] and after[2] == before[2]
+
+
 def run():
     from cftuv import scaffold_graph as app, scaffold_overlay
     ctx = bpy.context
@@ -86,6 +119,7 @@ def run():
         assert ctx.active_object != obj
         assert ctx.active_object.matrix_world == obj.matrix_world
     assert state(ctx, obj) == expected
+    _of_a_working_map()
     print("SCAFFOLD_GRAPH_BLENDER_OK")
 
 
