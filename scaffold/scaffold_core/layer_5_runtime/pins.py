@@ -121,7 +121,7 @@ def run_skeleton_solve(context: Any, *, structural_rows: bool = False, developab
     """G5a entry point: islands -> selection-wide skeleton -> pinned UVs."""
 
     relations = form_relations(context)
-    assembly = build_islands(context)
+    assembly = build_islands(context, relations)
     if developable_cut is not None and not structural_rows:
         proof = develop_strip(context, assembly, developable_cut)
         if proof is not None:
@@ -135,10 +135,7 @@ def run_skeleton_solve(context: Any, *, structural_rows: bool = False, developab
 
 
 def solve_quilt_topology(context: Any, topology: QuiltTopology, relations=None, *, structural_rows: bool = False) -> SolveResult:
-    """Lay out exactly the selected quilts, retaining their assembly and cut sets.
-
-    relations: form_relations(context), read here unless given.
-    """
+    """Lay out exactly the selected quilts, retaining their assembly and cut sets. relations: as in build_islands."""
     return _solve_assembly(context, topology, form_relations(context) if relations is None else relations, structural_rows)
 
 

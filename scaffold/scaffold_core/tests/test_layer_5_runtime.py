@@ -996,8 +996,8 @@ def test_a_line_the_island_leaves_closed_stays_unsigned(monkeypatch) -> None:
     context = run_pass_1_relations(run_pass_0(make_cylinder_tube_without_caps_with_two_seams_source()))
     real_build = pins_module.build_islands
 
-    def both_seams(ctx):
-        assembly = real_build(ctx)
+    def both_seams(ctx, relations):
+        assembly = real_build(ctx, relations)
         patches = tuple(p for island in assembly.islands for p in island.patch_ids)
         seams = tuple(dict.fromkeys(a.chain_id for a in ctx.relation_snapshot.patch_adjacencies.values()))
         return IslandAssembly((Island("island:0", patches, seams),), assembly.decisions)
@@ -1591,8 +1591,8 @@ def test_a_stitched_chain_whose_sides_overlap_only_in_part_is_not_joined(monkeyp
     folded = "chain:e_p0_0_p1_0:e_p1_0_p2_0:e_p2_0_p3_0"
     real_build = pins_module.build_islands
 
-    def stitched_by_force(context):
-        assembly = real_build(context)
+    def stitched_by_force(context, relations):
+        assembly = real_build(context, relations)
         patches = tuple(sorted(p for island in assembly.islands for p in island.patch_ids))
         return IslandAssembly((Island("island:0", patches, (folded,)),), assembly.decisions)
 

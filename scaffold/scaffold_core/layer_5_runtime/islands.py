@@ -234,14 +234,15 @@ def unfold_rotation(rigidity: SeamRigidity, geometry, chain_id: str, parent_id: 
     return compose(parent_rotation, rotation_about(axis, angle))
 
 
-def build_islands(context: Any, *, transitions=(), openings=()) -> IslandAssembly:
+def build_islands(context: Any, relations=None, *, transitions=(), openings=()) -> IslandAssembly:
     """Choose a transport tree, then prove its compatible closures without UVs.
 
+    relations: form_relations(context), read here unless given.
     openings: the seams where the plan would open a ring. They are sewn last, so a ring cut elsewhere keeps them.
     """
 
     topology = context.topology_snapshot
-    relations = context.relation_snapshot
+    measured = context.relation_snapshot
     source = context.source_snapshot
     angle_by_source_vertex = _angle_by_source_vertex(context)
     cut_chains_by_vertex = _chain_ids_by_source_vertex(source, topology)
@@ -258,7 +259,7 @@ def build_islands(context: Any, *, transitions=(), openings=()) -> IslandAssembl
     decisions: list[StitchDecision] = []
     rigidity = seam_rigidity(context)
     placements, invalid_transitions, refusals = _initial_placements(context, rigidity, transitions)
-    directive_by_adjacency = _directives_by_adjacency(context, relations.patch_adjacencies.values())
+    directive_by_adjacency = _directives_by_adjacency(context, measured.patch_adjacencies.values())
     adjacencies, ties = _ordered_contacts(context, rigidity, directive_by_adjacency)
     adjacencies.sort(key=lambda a: a.chain_id in openings)
     history = defaultdict(list)
@@ -266,8 +267,8 @@ def build_islands(context: Any, *, transitions=(), openings=()) -> IslandAssembl
         history[(change.before or change.after).seam].append(change)
     gate_by_adjacency = {}
     ordinary = set()
-    leaving = _leaving_ends(context)
-    lines = {uid: spans[0] for uid, spans in relations.patch_chain_spans.items()
+    leaving = _leaving_ends(context, form_relations(context) if relations is None else relations)
+    lines = {uid: spans[0] for uid, spans in measured.patch_chain_spans.items()
              if len(spans) == 1 and spans[0].kind is PatchChainShapeKind.SURFACE_LINE
              and not spans[0].one_sided}
     for adjacency in adjacencies:
@@ -391,7 +392,7 @@ def build_islands(context: Any, *, transitions=(), openings=()) -> IslandAssembl
     return IslandAssembly(islands, tuple(decisions), tuple(sorted(refusals.items())))
 
 
-def _leaving_ends(context) -> set[str]:
+def _leaving_ends(context, relations) -> set[str]:
     """The end seams a declared form leaves (layer_4_features/form.py). Its rails carry their lines on and stay.
 
     An end is held where a relation of DD-56 that carries a parity and is not a corner, read over the declared
@@ -403,7 +404,7 @@ def _leaving_ends(context) -> set[str]:
     forms = context.feature_snapshot.forms if context.feature_snapshot else ()
     if not forms:
         return set()
-    relations, topology = form_relations(context), context.topology_snapshot
+    topology = context.topology_snapshot
     formed = {form.patch_id for form in forms}
     grouped = {run for p in relations.line_lattice.patches if p.patch_id in formed
                for line in p.lines if line.group is not None for run in line.run_ids}

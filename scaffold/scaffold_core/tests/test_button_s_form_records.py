@@ -11,6 +11,7 @@ Rules:
 """
 
 from collections import defaultdict
+from dataclasses import replace
 from math import cos, pi, radians, sin
 from pathlib import Path
 
@@ -24,6 +25,8 @@ from scaffold_core.layer_4_features.model import FeatureOptions
 from scaffold_core.layer_5_runtime import islands
 from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
+from scaffold_core.pipeline.quilt_plan import solve_quilts
+from scaffold_core.tests.fixtures.planning import plan_quilts
 from scaffold_core.tests.fixtures.strip_patches import _mesh
 from scaffold_core.tests.fixtures.strip_patches import (
     make_ring_sector_between_quads_source, make_ring_sector_between_quads_with_band_source,
@@ -99,9 +102,35 @@ def test_the_relations_at_the_nodes_are_those_over_the_declared_corners(monkeypa
                 assert r.angle in declared
                 ends += r.angle not in measured | {pi}  # inside a rail it is pi
         calls.clear()
-        left += len(islands._leaving_ends(ctx))
-        assert len(calls) == 1  # that of form_relations
+        left += len(islands._leaving_ends(ctx, view))
+        assert not calls
     assert ends > 10 and left > 10
+
+
+@pytest.mark.parametrize("press", (run_skeleton_solve,), ids=("local",))
+def test_the_records_of_the_forms_are_read_once_and_once_more_after_a_refusal(press, monkeypatch):
+    """One reading serves the islands and the skeletons; an island that refuses a form reads those of the forms left."""
+    from scaffold_core.layer_3_relations import line_lattice
+    from scaffold_core.layer_4_features import form
+    calls, plain, again, bare = [], 0, 0, 0
+    for module, name in ((form, "_read_forms"), (line_lattice, "_node_relations")):
+        monkeypatch.setattr(module, name, lambda *a, _name=name, _real=getattr(module, name): calls.append(_name) or _real(*a))
+    for source in (*map(load_source_snapshot, CAPTURES), _stack((0, 0, 0, 0))):
+        ctx = run_pass_3_filters(_features(source), FilterOptions(world_up=(0., 0., 1.)))
+        calls.clear()
+        refusing = [s for s in press(ctx).skeletons if s.refused_forms]
+        rounds = [s for s in refusing if s.laid_forms]  # without a form left the measured relations are read
+        assert all(len(s.refused_forms) == 1 for s in rounds)
+        assert calls == ["_read_forms", "_node_relations"] * (1 + len(rounds) if ctx.feature_snapshot.forms else 0)
+        plain, again, bare = plain + (calls != [] and not refusing), again + len(rounds), bare + len(refusing) - len(rounds)
+    assert (plain, again, bare) == (5, 2, 1)
+
+
+def test_a_mesh_whose_forms_are_all_refused_is_laid_as_without_them():
+    """After a refusal an island reads the records of the forms left: those of a refused one would pin other vertices."""
+    ctx, result = _solve(_stack((0, 0, 0, 0)))
+    plain = replace(ctx, feature_snapshot=replace(ctx.feature_snapshot, forms=()))
+    assert result.vertices and result.vertices == solve_quilts(plan_quilts(plain), structural_rows=True)[0].vertices
 
 
 @pytest.mark.parametrize("skew, answer", (
@@ -128,7 +157,7 @@ def test_a_cylinder_is_laid_as_on_main_and_leaves_four_ends_by_name():
     ctx = _d_cyl()
     result = run_skeleton_solve(ctx)
     assert [o.status for o in result.form_outcomes] == ["APPLIED"] * 4
-    assert sorted(islands._leaving_ends(ctx)) == ["chain:e249:e252", "chain:e258:e254", "chain:e271:e268", "chain:e274:e276"]
+    assert sorted(islands._leaving_ends(ctx, form_relations(ctx))) == ["chain:e249:e252", "chain:e258:e254", "chain:e271:e268", "chain:e274:e276"]
     assert (len(result.assembly.islands), len(result.uv_cut_chain_ids)) == (7, 19)
 
 

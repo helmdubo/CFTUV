@@ -54,7 +54,7 @@ def test_the_local_entry_compiles_once_and_keeps_the_double_walk_of_a_slit():
     with (patch.object(pins, "build_islands", wraps=islands.build_islands) as build,
           patch.object(islands, "uv_cut_chain_ids", wraps=islands.uv_cut_chain_ids) as cuts):
         result = pins.run_skeleton_solve(context)
-    build.assert_called_once_with(context)
+    build.assert_called_once_with(context, context.relation_snapshot)
     cuts.assert_called_once_with(context.topology_snapshot, result.assembly)
     assert not result.stitched_chain_ids
     assert result.uv_cut_chain_ids == ("chain:e1:e1",)
