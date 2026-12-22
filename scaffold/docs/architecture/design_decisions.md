@@ -147,6 +147,10 @@ construction and LoopCorner construction.
 Implications:
 - VertexId equality is topology-occurrence equality, not source-vertex equality.
 - SourceVertexId equality is provenance equality.
+- Layer 1 owns the occurrence of every face corner: one for the faces of a
+  patch that inner edges join about the vertex. Layer 2 gathers its face
+  fans by it and cuts nothing of its own; a topology without such an
+  occurrence is refused by name (VERTEX_OCCURRENCE_MISSING).
 - Public queries that need source-space grouping must explicitly group by SourceVertexId or structural provenance.
 - A node of the lattice holds the run ends of every occurrence of its source vertex (DD-44).
 
