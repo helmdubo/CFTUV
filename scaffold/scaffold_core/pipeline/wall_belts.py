@@ -4,7 +4,8 @@ Layer: pipeline
 Rules:
 - Walk the walls over the exterior contacts with a line that goes on over both ends.
 - Measure interior stations of paired wall cycles before constructing any quilt.
-- Verify the chosen opening and both wall paths on the assembled tree.
+- A user's cut of a hinge or a contact opens that seam too. The rest of the belt stays as it is without it.
+- Verify the chosen opening, the user's cuts and both wall paths on the assembled tree.
 """
 
 from collections import defaultdict
@@ -111,7 +112,8 @@ def wall_proposals(context: PipelineContext, *, structure=None, rigidity=None):
     vertical = {p.patch_id for p in fs.patch_classes if p.patch_class is PatchClass.VERTICAL and not p.is_bevel}
     seams = {a.chain_id: a for a in context.relation_snapshot.patch_adjacencies.values()}
     existing = {d.chain_id for d in fs.directives}
-    bridges = [a for k, a in seams.items() if k not in existing and {a.first_patch_id, a.second_patch_id} <= vertical
+    taken = {d.chain_id for d in fs.directives if not d.by_user}  # a user's cut takes no belt away
+    bridges = [a for k, a in seams.items() if k not in taken and {a.first_patch_id, a.second_patch_id} <= vertical
                and all(len(top.patches[p].loop_ids) > 1 for p in (a.first_patch_id, a.second_patch_id))]
     if not bridges:
         return
@@ -130,7 +132,7 @@ def wall_proposals(context: PipelineContext, *, structure=None, rigidity=None):
     if structure is None:
         structure = inspect_chain_structure(context)
     for ps, ks in _cycles(context, unique, winding, structure):
-        if not ks <= defects.keys() or ks & existing:
+        if not ks <= defects.keys() or ks & taken:
             continue
         kinds = {seams[k].dihedral_kind for k in ks}
         if kinds == {DihedralKind.CONVEX} and ks & noisy:
@@ -175,26 +177,38 @@ def wall_proposals(context: PipelineContext, *, structure=None, rigidity=None):
         yield SeamProposal(scope, directives, belt, refusal=refusal)
 
 
+def _arcs(assembly, members, rails, cuts):
+    """The quilts of a ring cut at these hinges, or none where a wall is in no quilt, or the quilts are not sewn at
+    exactly the other hinges, each in the quilt of both its walls. Patches outside the ring may join two arcs."""
+    quilts = [q for q in assembly.islands if members.intersection(q.patch_ids)]
+    sewn = {k: q.patch_ids for q in quilts for k in q.stitched_chain_ids if k in rails}
+    if not members <= assembly.island_by_patch_id.keys() or sewn.keys() != rails - cuts or any(
+            not {d.first_patch_id, d.second_patch_id}.issubset(sewn[d.chain_id])
+            for d in assembly.decisions if d.chain_id in sewn):
+        return []
+    return quilts
+
+
 def wall_belt_islands(belts, assembly) -> frozenset[str]:
     if not belts:
         return frozenset()
     accepted = {d.chain_id for d in assembly.decisions if d.accepted}
     refused = {d.chain_id for d in assembly.decisions if not d.accepted}
+    asked = {d.chain_id for d in assembly.decisions if d.directive and d.directive.by_user}
     ids = set()
     for belt in belts:
-        matches = [q for q in assembly.islands if set(q.patch_ids) == belt.members]
-        joins = belt.rails - {belt.cut}
-        if (len(matches) != 1 or set(matches[0].stitched_chain_ids) != joins
-                or any(assembly.island_by_patch_id.get(p) != matches[0].id for p in belt.members)):
+        cuts = belt.rails & asked | {belt.cut}
+        joins = belt.rails - cuts
+        quilts = _arcs(assembly, belt.members, belt.rails, cuts)
+        if len(quilts) != len(cuts) or any(not belt.members.issuperset(q.patch_ids)
+                                           or not joins.issuperset(q.stitched_chain_ids) for q in quilts):
             raise ValueError("WALL_BELT_MEMBERSHIP")
         if (accepted & belt.rails != joins or accepted & belt.contacts
-                or not belt.contacts <= refused or belt.cut not in refused):
+                or not belt.contacts <= refused or not cuts <= refused):
             raise ValueError("WALL_BELT_STITCH_DELTA")
-        partners = [q for q in assembly.islands if belt.inner_members <= set(q.patch_ids)]
-        sewn = accepted & belt.inner_rails
-        if (len(partners) != 1 or len(belt.inner_rails - sewn) != 1
-                or set(partners[0].stitched_chain_ids) & belt.inner_rails != sewn
-                or any(assembly.island_by_patch_id.get(p) != partners[0].id for p in belt.inner_members)):
+        wanted, opened = belt.inner_rails & asked, belt.inner_rails - accepted
+        if ((opened != wanted if wanted else len(opened) != 1)
+                or not _arcs(assembly, belt.inner_members, belt.inner_rails, opened)):
             raise ValueError("WALL_BELT_PARTNER")
-        ids.add(matches[0].id)
+        ids.update(q.id for q in quilts)
     return frozenset(ids)

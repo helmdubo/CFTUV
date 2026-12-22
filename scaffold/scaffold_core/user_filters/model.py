@@ -23,6 +23,7 @@ RULE_WALL_FRAME = "wall axes disagree across the hinge"
 RULE_VERTICAL_APART_FROM_HORIZONTAL = "vertical apart from horizontal"
 RULE_BEVEL_WITH_ITS_SURFACES = "a bevel lies with its surfaces"
 RULE_PREFER_HORIZONTAL = "transition prefers its horizontal support"
+RULE_USER_CUT = "cut by the user"
 
 
 class PatchClass(str, Enum):
@@ -100,6 +101,11 @@ class SeamDirective:
     @property
     def seam(self):
         return self.chain_id, frozenset((self.first_patch_id, self.second_patch_id))
+
+    @property
+    def by_user(self):
+        """The user's own word: a SPLIT with exactly the rule of the user's cut."""
+        return self.kind is SeamDirectiveKind.SPLIT and self.rule == RULE_USER_CUT
 
 
 @dataclass(frozen=True)
