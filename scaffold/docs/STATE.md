@@ -17,7 +17,7 @@ file when a gate closes. A test holds it to 60 lines.
 
 - PR #68, E:/testscene.blend rounded_wall.001, button U: walls one piece, upright edges 0.0017° (main 9.33°), sloped end apart, Joints "panel cut off: second frame of the ring"; stretch 1.0109 on one face.
 - PR #80, Structure Overlay, layer Lattice: Seed, Ring, Odd cycle and the stars of defects are gone; a colour is the group of a line inside its support (`Along longest`, `Square to it`).
-- PR #82, Structure Overlay: no bevel is guessed from the shape (rounded_wall_noise_top.001, Horizontal_Seams, walls.002, .006). Button S straightens a bent strip whose end two triangles share; on a bad shape the strip is named BROKEN.
+- PR #82, Structure Overlay: no bevel is guessed from the shape (rounded_wall_noise_top.001, Horizontal_Seams, walls.002, .006). Button S straightens a bent strip whose end two triangles share; on a bad shape its quilt is named BROKEN; an object without one good quilt is refused.
 - PR #84, buttons U and S: a bad quilt is written and named in the report, `BROKEN island:1/f12 …`; the others are as usual. building, building.005: a thin triangle f300 stretches 24.7 (was 1.33).
 - PR #83, UV editor: the panel Refine Active UV is gone; an accepted press of U or S drops the hidden attributes of old marks, the maps stay.
 - PR #73, E:/testscene.blend Horizontal_Seams, button S: 12 pieces (main 6), 0 overlaps (main 15), 4 strips straight; wall 0.2957°, stretch 1.290 (main 1.194).

@@ -30,9 +30,9 @@
 - лишний расчёт `seam_rigidity`: дважды в `wall_cut.py` у пояса с боковыми швами, на каждую часть после отказа фаски (`cftuv/scaffold_bevel.py`), зря в оверлее (`prepare_quilts`);
 - нет теста: номер линии через шарнир, опорная линия формы, метка погрешности длины; ветвистая группа в `_panel_rings`;
   пустая проверка в `test_a_form_between_two_measured_lengths_is_refused_by_name`; переходы от фаски по метке (`frame_transitions`); MEDIUM вместе с немечеными гранями; `ordered=` и `_improved` в `quilt_fill._profile`;
-  в `retain_quilt_uvs` пояса в `coupled` и `source_degenerate`; квилт вне плана в `unmeasured`; `RELIEF_STATION_MOVED`;
+  в `_verify` пояса в `coupled` и квилт вне плана в `unmeasured`; в `retain_quilt_uvs` `source_degenerate`; `RELIEF_STATION_MOVED`;
 - слой 1: ребро грани с чужой вершиной даёт безымянный `KeyError` (из Blender такой вход не приходит);
-- квилт только с `reference_rows` связан с семьёй по высоте, но может взять прежнюю карту (`retain_quilt_uvs`);
+- квилт только с `reference_rows` связан с семьёй по высоте, но может взять прежнюю карту (`_verify`, `coupled`);
 - `tools/blender_scaffold_facade.py` и `blender_scaffold_variants.py`: KeyError на квилте из плоских граней.
 
 ## Следующий эпик
