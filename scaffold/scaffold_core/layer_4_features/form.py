@@ -6,9 +6,9 @@ Rules:
   from a recognised feature (a bevel strip by its role or mark, a strip), only under the straighten option.
 - The measured relations of Layer 3 never change: the plan reads them. form_relations reads the forms as a view of
   the same records: inside a patch with a form the lattice says what the declaration says, built from nothing but
-  the declaration and the measured corners, no lattice is built; everywhere else it is that of pass 1. Following
-  from or into a formed patch is stepped by the rule of DD-56 over the declared corners (node_steps). Only the
-  solver reads it.
+  the declaration and the measured corners, no lattice is built; everywhere else it is that of pass 1. The relations
+  at the nodes and following from or into a formed patch are those of DD-56 over the declared corners (node_steps).
+  Only the solver reads it.
 - No length, position, axis, sign or coordinate: the solver shares what the rails measure (skeleton.py).
 """
 
@@ -67,8 +67,8 @@ def form_relations(context, forms: tuple[DeclaredForm, ...] | None = None) -> Re
     if not forms:
         return relations
     view = _read_forms(context.geometry_facts, relations, forms)
-    _, steps = node_steps(view, context.geometry_facts, context.topology_snapshot, context.source_snapshot)
-    return replace(view, line_lattice=_formed_lattice(view, relations.line_lattice, forms, steps))
+    nodes, steps = node_steps(view, context.geometry_facts, context.topology_snapshot, context.source_snapshot)
+    return replace(view, line_lattice=_formed_lattice(view, relations.line_lattice, forms, nodes, steps))
 
 
 def _read_forms(geometry, relations, forms):
@@ -97,14 +97,14 @@ def _read_forms(geometry, relations, forms):
     return replace(relations, patch_chain_directional_evidence=tuple(runs), run_corner_relations=corners)
 
 
-def _formed_lattice(view, lattice, forms, steps):
+def _formed_lattice(view, lattice, forms, nodes, steps):
     """The lattice of pass 1 with the records of the formed patches replaced by the declaration (DD-26).
 
     Nothing is measured and no lattice is built. The one rule of a formed patch: the runs of a rail follow one
     another and are one line, the two rails one parallel class (group 0); a run off the rails is in group 1 where
-    a RIGHT corner of the form or a bridged corner joins it to a rail run, and in no group otherwise. Following
-    from a formed patch or into one is stepped by the rule of DD-56 over the corners of the declaration (steps);
-    following between two patches without a form is that of pass 1.
+    a RIGHT corner of the form or a bridged corner joins it to a rail run, and in no group otherwise. The relations
+    at the nodes, and following from a formed patch or into one, are those of DD-56 over the corners of the
+    declaration (nodes, steps); following between two patches without a form is that of pass 1.
     """
     uses, by_patch, patch_of = defaultdict(list), defaultdict(list), {}
     for e in view.patch_chain_directional_evidence:
@@ -122,7 +122,8 @@ def _formed_lattice(view, lattice, forms, steps):
     old = {p.patch_id: p for p in lattice.patches}
     formed = {patch: _formed_patch(view, old[patch], sides, by_patch[patch], following, patch_of)
               for patch, sides in rails.items() if patch in old}
-    return replace(lattice, patches=tuple(formed.get(p.patch_id, p) for p in lattice.patches), following=following)
+    return replace(lattice, patches=tuple(formed.get(p.patch_id, p) for p in lattice.patches), node_relations=nodes,
+                   following=following)
 
 
 def _formed_patch(view, old, sides, ids, following, patch_of) -> PatchLattice:

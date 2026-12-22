@@ -39,7 +39,7 @@ from scaffold_core.layer_3_relations.relief import relief_crossings, returning_r
 from scaffold_core.layer_2_geometry.measures import (
     EPSILON, RESIDUAL_TOLERANCE_PER_SPAN, cross, direction_roundoff, dot, float32_radius, length, normalize, scale, subtract,
 )
-from scaffold_core.layer_3_relations.line_lattice import carries_a_direction, chain_order, is_straight_hinge, node_steps
+from scaffold_core.layer_3_relations.line_lattice import carries_a_direction, chain_order, is_straight_hinge
 from scaffold_core.layer_3_relations.model import DihedralKind, PatchChainShapeKind, RunCornerKind
 from scaffold_core.layer_3_relations.roundoff import (
     angle_match, is_same_direction, relative_match, roundoff_match, straight_chord_error, vector_angle,
@@ -413,9 +413,9 @@ def _leaving_ends(context) -> set[str]:
     for e in relations.patch_chain_directional_evidence:
         patch_of[e.id] = e.patch_id
         runs[e.patch_chain_id].append(e)
-    by_node, _ = node_steps(relations, context.geometry_facts, topology, context.source_snapshot)
     across = {(patch_of[x], r.hinge_chain_id, patch_of[y])
-              for found in by_node.values() for r in found if carries_a_direction(r) and r.hinge_chain_id is not None
+              for found in relations.line_lattice.node_relations.values() for r in found
+              if carries_a_direction(r) and r.hinge_chain_id is not None
               for x, y in ((r.first_run_id, r.second_run_id), (r.second_run_id, r.first_run_id))
               if x in grouped and (y in supported or y in grouped)}
     square = {pair for pair, corner in turns(relations.run_corner_relations).items() if corner.kind is RunCornerKind.RIGHT}

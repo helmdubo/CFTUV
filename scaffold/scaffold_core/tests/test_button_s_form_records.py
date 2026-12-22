@@ -10,12 +10,14 @@ Rules:
 - No production logic.
 """
 
+from collections import defaultdict
 from math import cos, pi, radians, sin
 from pathlib import Path
 
 import pytest
 
 from dev.tools.scaffold_graph_debug.snapshot_io import load_source_snapshot
+from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind
 from scaffold_core.layer_3_relations.model import RunCornerKind
 from scaffold_core.layer_4_features.form import form_relations
 from scaffold_core.layer_4_features.model import FeatureOptions
@@ -76,6 +78,30 @@ def test_the_records_inside_a_formed_patch_are_the_declaration():
                     assert direction[e.id][2] == (1 if e.id in right else None)
                     tied_ends, free_ends = tied_ends + (e.id in right), free_ends + (e.id not in right)
     assert (snapshots, forms) == (17, 13) and pairs > 100 and tied_ends > 10 and free_ends > 10
+
+
+def test_the_relations_at_the_nodes_are_those_over_the_declared_corners(monkeypatch):
+    """The lattice of the forms holds them: the corner at the end of a rail is the declared one, no longer that of
+    pass 1. Layer 5 reads them there and computes none itself."""
+    from scaffold_core.layer_3_relations import line_lattice
+    real, calls, ends, left = line_lattice._node_relations, [], 0, 0
+    monkeypatch.setattr(line_lattice, "_node_relations", lambda index: calls.append(1) or real(index))
+    for ctx in (c for c in map(_features, map(load_source_snapshot, CAPTURES)) if c.feature_snapshot.forms):
+        view, angles = form_relations(ctx), []
+        for corners in (view.run_corner_relations, ctx.relation_snapshot.run_corner_relations):
+            angles.append(defaultdict(set))
+            for c in corners:
+                pair = frozenset((c.first_directional_evidence_id, c.second_directional_evidence_id))
+                angles[-1][pair].add(c.interior_angle_sum)
+        for r in (r for found in view.line_lattice.node_relations.values() for r in found):
+            if r.kind is LatticeRelationKind.CORNER:
+                declared, measured = (a[frozenset((r.first_run_id, r.second_run_id))] for a in angles)
+                assert r.angle in declared
+                ends += r.angle not in measured | {pi}  # inside a rail it is pi
+        calls.clear()
+        left += len(islands._leaving_ends(ctx))
+        assert len(calls) == 1  # that of form_relations
+    assert ends > 10 and left > 10
 
 
 @pytest.mark.parametrize("skew, answer", (
