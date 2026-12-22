@@ -19,7 +19,6 @@
 добавляет; вывод побитово как main или каждое число поля ≤ main. Список и замеры:
 `E:/CFTUV-builds/2026-12-21/consolidation/reconciled.md`, перепись `census/table.md`.
 
-3. Витрина решётки: регионы, кольца, дефекты; оверлей Lattice теряет эти слои. ≈ −290.
 4. Один расчёт, тот же ответ: записи формы, копии слоя 2, корень множества,
    `seam_rigidity` один раз на нажатие. ≈ −115.
 5. Правило B (фаски по структуре) и его текст в G0. ≈ −140.
@@ -41,7 +40,7 @@
 
 ## Гейты
 
-- ACTIVE · lattice-display · ветка claude/gate-lattice-display · gates/lattice-display.md · слой Lattice без Seed, Ring и Odd cycle; U и S побитово как main
+- ACTIVE · one-answer · ветка claude/gate-one-answer · gates/one-answer.md · ничего нового; U и S побитово как main
 - NEXT · no-uv-marks · ветка claude/gate-no-uv-marks · gates/no-uv-marks.md · панели Refine Active UV нет
 - NEXT · quilt-apart · ветка claude/gate-quilt-apart · gates/quilt-apart.md · один негодный квилт не отменяет весь объект
 - NEXT · filter-switches · ветка claude/gate-filter-switches · gates/filter-switches.md · тумблеры Walls Apart и Cut Inner Corners
