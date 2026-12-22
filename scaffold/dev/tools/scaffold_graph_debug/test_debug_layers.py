@@ -405,9 +405,8 @@ def test_bevel_layers_fill_each_bevel_record_once_by_kind(name) -> None:
     assert f"unresolved {counts['unresolved']}" in payload["report"]
 
 
-def test_bevel_legend_says_structural_records_are_not_confirmed() -> None:
+def test_bevel_legend_names_the_suppressed_record() -> None:
     legend = " ".join(LEGENDS["Bevels"])
-    assert "found by mesh structure, not confirmed by a mark" in legend
     assert "suppressed record" in legend
 
 

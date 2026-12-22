@@ -2,10 +2,9 @@
 
 Layer 3 quad ladders (the reading Layer 4 chose for a bevel strip, else the
 first one), the Layer 0 source face mark and the Layer 4 bevel records: a
-record by the Face Strength mark is drawn as the truth, a record by
-structure on its own lighter layers as a candidate. Called by overlay_v2's
-build_debug_payload and format_report; uses its drawing helpers and defines
-no Scaffold relation.
+record accepted on the layer of its kind, a suppressed one in red. Called by
+overlay_v2's build_debug_payload and format_report; uses its drawing helpers and
+defines no Scaffold relation.
 """
 
 from __future__ import annotations
@@ -36,30 +35,24 @@ FACE_STRENGTH_COLORS = {
     "MEDIUM": (0.3, 0.7, 1.0, 1.0),
     "STRONG": (0.55, 0.55, 0.55, 1.0),
 }
-# A bevel record by mark is the truth; by structure it is a candidate the
-# mesh topology suggests, drawn on its own layers in lighter colours.
 BEVEL_LAYERS = {
     "BEVEL_STRIP": "Scaffold_Bevel_Strip",
     "BEVEL_JUNCTION": "Scaffold_Bevel_Junction",
-    "BEVEL_STRIP_STRUCTURE": "Scaffold_Bevel_Strip_Structure",
-    "BEVEL_JUNCTION_STRUCTURE": "Scaffold_Bevel_Junction_Structure",
     "SUPPRESSED": "Scaffold_Bevel_Not_Isolated",
 }
 BEVEL_COLORS = {
     "BEVEL_STRIP": (1.0, 0.6, 0.1, 1.0),
     "BEVEL_JUNCTION": (0.6, 0.25, 0.95, 1.0),
-    "BEVEL_STRIP_STRUCTURE": (1.0, 0.85, 0.6, 1.0),
-    "BEVEL_JUNCTION_STRUCTURE": (0.82, 0.72, 1.0, 1.0),
     "SUPPRESSED": (1.0, 0.1, 0.1, 1.0),
 }
 
 
 def bevel_group(record) -> str:
-    """The layer group of a bevel record: kind (and _STRUCTURE by structure) when accepted, else SUPPRESSED."""
+    """The layer group of a bevel record: kind when accepted, else SUPPRESSED."""
 
     if record.status.value != "ACCEPTED":
         return "SUPPRESSED"
-    return record.kind.value + ("_STRUCTURE" if record.source.value == "STRUCTURE" else "")
+    return record.kind.value
 
 
 def ladder_items(look, relations, chosen: dict[str, int]):
