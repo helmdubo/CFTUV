@@ -44,8 +44,8 @@ Class of a patch (PatchClassRecord): HORIZONTAL when acos(|n . up|) is at
   bevel by mark is HORIZONTAL; without rail neighbours (no ladder reading)
   the same rule runs over every adjacent patch that is not a bevel by
   mark; with none, its own normal decides. A bevel junction by mark takes
-  the majority class of its strips; a tie is HORIZONTAL. Structural bevel
-  candidates are ordinary patches here.
+  the majority class of its strips; a tie is HORIZONTAL. A bevel by role keeps
+  the class of its own normal here.
 SeamDirective, one per seam between two different patches:
   SPLIT when the two classes differ;
   JOIN when they agree and at least one patch is a bevel by mark;

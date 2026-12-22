@@ -114,7 +114,7 @@ id, frame kind, patch count, number of lines and pins; stitch decisions counted
 by reason; patch types; ladder patches (of them closed, with two readings);
 faces by source face mark when the mesh has Blender's Face Strength
 attribute; when there are bevel records, bevel strips by source (mark or
-structure) with the unresolved ones and their corner kinds (convex /
+role) with the unresolved ones and their corner kinds (convex /
 concave / mixed / undefined), bevel junctions by source and bevel-marked
 patches that are not isolated, by reason; what became of every declared form
 (straightened patches, and each one refused or replaced with its reason); the number of chain strokes
@@ -176,14 +176,12 @@ column count, the first one, and so the one drawn, is decided by ids
 | Source face mark | `Scaffold_Source_Face_Strength` | fill by the raw Blender Face Strength of each face (Layer 0): red = weak, blue = medium, grey = strong; unmarked faces and meshes without the attribute draw nothing |
 
 Group Bevels, collapsed by default (Layer 4 `BevelInstance`, by the Face
-Strength mark where a patch has one, else by the strict structural rule):
+Strength mark or a bound role):
 
 | Toggle | GP layer | Draws |
 | --- | --- | --- |
-| Bevel strip | `Scaffold_Bevel_Strip` | fill of each accepted bevel strip set by the mark, orange (also those whose ladder direction is unresolved) |
-| Bevel junction | `Scaffold_Bevel_Junction` | fill of each accepted bevel junction set by the mark, purple |
-| Bevel strip (by structure) | `Scaffold_Bevel_Strip_Structure` | fill of each bevel strip found by mesh structure, light orange: a candidate, not confirmed by a mark |
-| Bevel junction (by structure) | `Scaffold_Bevel_Junction_Structure` | fill of each bevel junction found by mesh structure, light purple: a candidate, not confirmed by a mark |
+| Bevel strip | `Scaffold_Bevel_Strip` | fill of each accepted bevel strip set by the mark or a role, orange (also those whose ladder direction is unresolved) |
+| Bevel junction | `Scaffold_Bevel_Junction` | fill of each accepted bevel junction set by the mark or a role, purple |
 | Bevel, not isolated | `Scaffold_Bevel_Not_Isolated` | fill of each SUPPRESSED bevel record, red: a patch with bevel-marked faces mixed with strong or unmarked faces, or with strip and junction faces in one patch; seams are missing there |
 
 Defaults: Patches, Boundary, Holes, Chains, Lines, Nodes and Seams are on;

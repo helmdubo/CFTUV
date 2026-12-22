@@ -45,10 +45,9 @@ class FeatureSuppressionReason(str, Enum):
 
 
 class BevelEvidenceSource(str, Enum):
-    """Keep externally bound roles distinct from local marks and structural candidates."""
+    """Keep externally bound roles distinct from local marks."""
 
     SOURCE_MARK = "SOURCE_MARK"
-    STRUCTURE = "STRUCTURE"
     BOUND_AUTHORED = "BOUND_AUTHORED"
     BOUND_INFERRED = "BOUND_INFERRED"
     SEAM_NETWORK = "SEAM_NETWORK"
@@ -199,9 +198,8 @@ class Transition:
 class BevelJunctionContact:
     """One bevel strip a junction joins, at an end of the strip's chosen reading.
 
-    A junction never lies across a rail of a strip's chosen reading (by
-    mark a rail has no bevel-marked face across; by structure a rail edge
-    breaks a junction), so a contact is always on an end.
+    By mark a rail of the reading has no bevel-marked face across, so a
+    contact is always on an end.
     """
 
     strip_patch_id: PatchId

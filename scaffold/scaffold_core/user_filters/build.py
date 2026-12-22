@@ -299,7 +299,7 @@ def build_filter_snapshot(topology, geometry, relations, features, options: Filt
 
 
 def _bevels_by_mark(features):
-    """Accepted bevel strips and junctions set by the Face Strength mark; structural records are ordinary patches."""
+    """Accepted bevel strips and junctions set by the Face Strength mark; a bevel by role keeps the class of its normal."""
 
     strips: dict = {}
     junctions: dict = {}

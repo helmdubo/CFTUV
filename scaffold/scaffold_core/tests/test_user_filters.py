@@ -163,9 +163,9 @@ def test_a_bevel_strip_goes_with_its_horizontal_neighbour() -> None:
     assert by_patch["s_top"].is_bevel
 
 
-def test_a_structural_bevel_record_is_an_ordinary_patch() -> None:
+def test_a_bevel_by_role_keeps_the_class_of_its_normal() -> None:
     normals = {"top": UP, "wall": (0.0, -1.0, 0.0), "s": (0.0, -0.1, 0.995)}
-    bevels = (_strip("s", ["top"], ["wall"], source=BevelEvidenceSource.STRUCTURE),)
+    bevels = (_strip("s", ["top"], ["wall"], source=BevelEvidenceSource.BOUND_AUTHORED),)
     snapshot = build_filter_snapshot(
         *_fake(normals, seams=[("c1", "s", "wall"), ("c2", "s", "top")], bevels=bevels), FilterOptions(world_up=UP)
     )

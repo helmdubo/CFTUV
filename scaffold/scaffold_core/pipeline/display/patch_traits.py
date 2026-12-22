@@ -22,7 +22,6 @@ from scaffold_core.layer_3_relations.run_corners import turns
 from scaffold_core.layer_4_features.build import (
     STRIP_OPPOSITE_PAIRS, strip_candidates, strip_is_rail_pair, strip_long_sides_curved,
 )
-from scaffold_core.layer_4_features.model import FeatureInstanceStatus
 from scaffold_core.layer_3_relations.chain_plane import measure_chain_plane
 from scaffold_core.pipeline.display.chain_relations import ChainRelations, chain_relations
 from scaffold_core.pipeline.context import PipelineContext
@@ -323,7 +322,6 @@ def patch_traits(
                            for lid in p.loop_ids)}
         candidates = strip_candidates(replace(top, patches=complete), geometry, g3, source=context.source_snapshot)
     strips = {c.patch_id: c for c in candidates}
-    bevels = {b.patch_id: b for b in features.bevels} if features else {}
     bound = {}
     if binding:
         bound.update((s.patch.id, ("BEVEL_STRIP", i)) for i, s in enumerate(binding.strips))
@@ -369,12 +367,6 @@ def patch_traits(
         if pid in bound:
             tag, i = bound[pid]
             evidence[tag] = dict(source="BINDING", index=i)
-        elif pid in bevels:
-            b = bevels[pid]
-            if b.status is FeatureInstanceStatus.ACCEPTED:
-                evidence[b.kind.value] = dict(source=b.source.value, instance=b.id)
-            elif b.suppression_reason:
-                ambiguities.append(b.suppression_reason.name)
         if not evidence and not ambiguities:
             ambiguities.append("NO_SUPPORTED_TRAIT")
         result[pid] = dict(tags=tuple(evidence), evidence=evidence, ambiguities=tuple(dict.fromkeys(ambiguities)))

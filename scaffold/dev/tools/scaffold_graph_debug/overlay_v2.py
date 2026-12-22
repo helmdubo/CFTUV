@@ -80,13 +80,6 @@ LAYER_SPECS = (
     LayerSpec("show_face_strength", "Scaffold_Source_Face_Strength", "Source face mark", GROUP_LADDERS, False),
     LayerSpec("show_bevel_strip", "Scaffold_Bevel_Strip", "Bevel strip", GROUP_BEVELS, False),
     LayerSpec("show_bevel_junction", "Scaffold_Bevel_Junction", "Bevel junction", GROUP_BEVELS, False),
-    LayerSpec(
-        "show_bevel_strip_structure", "Scaffold_Bevel_Strip_Structure", "Bevel strip (by structure)", GROUP_BEVELS, False
-    ),
-    LayerSpec(
-        "show_bevel_junction_structure", "Scaffold_Bevel_Junction_Structure", "Bevel junction (by structure)",
-        GROUP_BEVELS, False,
-    ),
     LayerSpec("show_bevel_not_isolated", "Scaffold_Bevel_Not_Isolated", "Bevel, not isolated", GROUP_BEVELS, False),
 )
 
@@ -134,9 +127,7 @@ LEGENDS = {
     GROUP_BEVELS: (
         "Layer 4 bevel records",
         "Bevel strip: orange; Bevel junction: purple",
-        "  (set by the Face Strength mark)",
-        "(by structure): light orange / light purple,",
-        "  found by mesh structure, not confirmed by a mark",
+        "  (set by the Face Strength mark or a bound role)",
         "Bevel, not isolated: red = suppressed record of a",
         "  bevel-marked patch (seams missing or mixed marks)",
     ),

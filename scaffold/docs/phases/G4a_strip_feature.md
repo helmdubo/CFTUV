@@ -37,8 +37,8 @@ options, every output is identical to a run without Layer 4.
 
 ```text
 Candidate (evidence, always produced, DD-15, DD-20):
-  a patch with exactly one boundary loop made of exactly four PatchChain
-  uses. Per use: its 3D length, whether the use is one SURFACE_LINE piece
+  a patch with exactly one boundary loop of four sides (a side of several
+  uses: G0 DD-50). Per side of one use: its 3D length, whether the use is one SURFACE_LINE piece
   (DD-48), and the Layer 2 chord area vector of its Chain as the use
   walks the loop (plan Slice AJ; flipped for a reversed use, none when the
   Chain has none).
@@ -140,7 +140,7 @@ option on (the default) their ladders lay them, unchanged.
   and straightened with the option on (a synthetic L band: 23.6 degrees
   after the fill against 0.0 unstraightened); the four one-face building
   patches the option accepts are unchanged; cutting such sides at their
-  corners is not done. Only patches with one loop of exactly four uses
+  corners is not done. Only patches with one loop of four sides
   are candidates: the noisy top u_rounded_wall_noise_top f0 (five uses,
   because of a 6 cm chamfer; 30 triangles inside) and f111 are not. The
   rails of a strip with free ends differ in length by the lean of its ends;
@@ -164,7 +164,6 @@ declares the form above. Exception (plan Slice AI): a strip whose two rails
 are each one use that is exactly one SURFACE_LINE on the strip's own side
 already unfolds with straight rails (a planar mitred strip, a piece of a
 cylinder) and declares none. The test is the rail shape, not planarity.
-A record by structure alone is a candidate and never declares a form.
 Without the option no bevel strip is straightened (slice CUT-F; before it a
 strip by mark was laid from its ladder with any option).
 
@@ -175,29 +174,17 @@ with a reason (the seams do not isolate the bevel). The strip's direction is
 the ladder reading (G0 DD-53) whose rails have no bevel face across and
 whose ends have a bevel face, the border or the patch itself across.
 
-Rule B, by structure (only patches with no marked face), gives candidates,
-not truth: a ladder patch with one end-strict reading is decided; a
-non-ladder patch bounded only by ends of decided readings, undecided
-ladders and the border is a junction; junctions decide the undecided
-ladders next to them, in rounds to a fixpoint; a strip lies between two
-patches that are not strips and has an end on a junction; a junction
-joins at least one strip (G0 DD-54 has the definitions).
+A patch without a mark or a bound role gets no record: the mesh alone makes
+no bevel.
 
 A strip keeps its reading, rail and end uses, the neighbour patches on each
-rail, faces per column, column count, ring flag and a corner kind (CONVEX /
+rail, faces per column, ring flag and a corner kind (CONVEX /
 CONCAVE / MIXED / UNDEFINED, from PatchAdjacency). A junction keeps the
-strips it joins in loop order, its other neighbours and a border flag.
+strips it joins in loop order.
 ```
 
-Known limits of rule B: a miter without junction faces (every window corner
-of Blender's default Bevel), a strip that runs to the mesh border, a
-junction that also touches a main surface, a closed ring, a triangulated
-bevel, a bevel between non-quad main surfaces. The mark finds all of these.
-Known false positive of rule B: a quad band capped by non-quad patches
-(the top of a free-standing slab with n-gon end caps). Known limit of rule
-A: a strip that ends on an unbevelled face gets no direction. A plain quad
-ladder is not a kind. The debugger draws rule B records on their own
-layers ("by structure").
+Known limit of rule A: a strip that ends on an unbevelled face gets no
+direction. A plain quad ladder is not a kind.
 
 Known limits of a straightened bevel: parallel rails, so a strip of varying
 width is not isometric; interior vertices of a multi-segment strip are left

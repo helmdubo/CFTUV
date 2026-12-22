@@ -20,10 +20,12 @@ from scaffold_core.layer_0_source.marks import SourceFaceStrength
 from scaffold_core.layer_3_relations.model import RunCornerKind
 from scaffold_core.layer_3_relations.run_corners import turns
 from scaffold_core.layer_4_features.form import declared_forms, form_relations
-from scaffold_core.layer_4_features.model import BevelEvidenceSource, FeatureOptions
+from scaffold_core.layer_4_features.model import BevelEvidenceSource, FeatureKind, FeatureOptions
 from scaffold_core.layer_5_runtime import skeleton
+from scaffold_core.layer_5_runtime.conformal import solve_conformal
 from scaffold_core.layer_5_runtime.islands import build_islands, seam_rigidity
 from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
+from scaffold_core.layer_5_runtime.uv_quality import measure_uv_quality
 from scaffold_core.pipeline.bevel_binding import bind_bevels
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.quilt_plan import solve_quilts
@@ -154,6 +156,19 @@ def test_only_the_option_straightens_and_a_marked_bevel_takes_the_same_form():
 # =========================================================================== bevels by their roles
 
 
+def _edges(*vertices):
+    """The source edges along a path of vertices."""
+    return tuple(f"e_{min(a, b)}_{max(a, b)}" for a, b in zip(vertices, vertices[1:]))
+
+
+def _solve_by_role(source, straighten, **roles):
+    base = _context(source)
+    binding = bind_bevels(base, **roles, junctions=(), contacts=())
+    ctx = run_pass_2_features(replace(base, bound_bevel_roles=binding.feature_roles), FeatureOptions(straighten_strips=straighten))
+    plan = plan_quilts(run_pass_3_filters(ctx, FilterOptions(world_up=(0., 0., 1.))), binding)
+    return plan.context, solve_quilts(plan, structural_rows=True)[0]
+
+
 def _arc():
     """A synthetic sector with a slanted bevel leaf along each of its sides and a wall across each bevel."""
     src = make_flat_strip_with_flaps_source(
@@ -162,10 +177,6 @@ def _arc():
     faces = {f.id: f.vertex_ids for f in src.faces.values()}
     seams = [src.edges[m.target_id].vertex_ids for m in src.marks]
     groups, rails = [], []
-
-    def chain(*vertices):
-        return tuple(f"e_{min(a, b)}_{max(a, b)}" for a, b in zip(vertices, vertices[1:]))
-
     for side, count in (("a", 4), ("b", 1), ("c", 4), ("d", 1)):
         outer = [f"{side}{i}" for i in range(count + 1)]
         for key in outer:
@@ -177,7 +188,7 @@ def _arc():
         group = [f"flap_{side}{i}" for i in range(count)]
         inner = [faces[f][1] for f in group] + [faces[group[-1]][0]]
         groups.append(frozenset(group))
-        rails.append(("OPEN", chain(*inner), chain(*outer), chain(inner[0], outer[0]), chain(inner[-1], outer[-1])))
+        rails.append(("OPEN", _edges(*inner), _edges(*outer), _edges(inner[0], outer[0]), _edges(inner[-1], outer[-1])))
     return _mesh("arc", points, faces, seams), dict(strips=tuple(groups), rails=tuple(rails))
 
 
@@ -185,12 +196,8 @@ def _arc():
 def test_bent_bevels_bound_by_role_are_straightened_with_their_owner(straighten):
     """The second mesh with bent bevels by role beside the user's rounded wall; it is synthetic."""
     source, roles = _arc()
-    base = _context(source)
-    binding = bind_bevels(base, **roles, junctions=(), contacts=())
-    ctx = run_pass_2_features(replace(base, bound_bevel_roles=binding.feature_roles), FeatureOptions(straighten_strips=straighten))
-    plan = plan_quilts(run_pass_3_filters(ctx, FilterOptions(world_up=(0., 0., 1.))), binding)
-    result = solve_quilts(plan, structural_rows=True)[0]
-    forms = _assert_laid(plan.context, result)
+    ctx, result = _solve_by_role(source, straighten, **roles)
+    forms = _assert_laid(ctx, result)
     owner = {face: patch for patch, p in ctx.topology_snapshot.patches.items() for face in p.source_face_ids}
     assert {f.patch_id for f in forms} == ({owner[f] for f in ("f0_0", "flap_a0", "flap_c0")} if straighten else set())
 
@@ -205,13 +212,99 @@ def test_a_closed_bevel_and_one_without_a_reading_have_no_form():
     assert [b.reading_index for b in lone.bevels] == [None] and lone.forms == ()
 
 
-def test_a_bevel_by_structure_alone_is_a_candidate_and_has_no_form():
-    """Asked of the function: every bent bevel by structure of the corpus is also a strip by its own shape."""
+@pytest.mark.parametrize("evidence", BevelEvidenceSource)
+def test_a_bent_bevel_has_its_form_from_its_record_alone(evidence):
+    """Asked of the function, without strips by shape: every bent bevel of the corpus is also one."""
     ctx = _features(load_source_snapshot(CASES / "u_rounded_wall_noise_top.capture.json"))
-    bevels = ctx.feature_snapshot.bevels
-    guessed = tuple(replace(b, source=BevelEvidenceSource.STRUCTURE) for b in bevels)
-    found = [declared_forms(ctx.topology_snapshot, ctx.source_snapshot, {}, some, frozenset()) for some in (bevels, guessed)]
-    assert found[0] and found[1] == ()
+    bevels = tuple(replace(b, source=evidence) for b in ctx.feature_snapshot.bevels)
+    forms = declared_forms(ctx.topology_snapshot, ctx.source_snapshot, {}, bevels, frozenset())
+    assert len(forms) == 9 and {f.patch_id for f in forms} == {b.patch_id for b in bevels if b.kind is FeatureKind.BEVEL_STRIP}
+
+
+# =========================================================================== an end two patches share
+
+
+def _shared_end(corners=3, other=False):
+    """An arched strip of 4 x 2 faces with a wall behind either rail. One end is free, a triangle and a patch of so
+    many corners share the other one. other: the triangle also ends a quad with a wall behind either of its rails."""
+    points = {f"c{i}_{j}": (i, j / 2 + i * (4 - i) / 8, 0.) for i in range(5) for j in range(3)}
+    points.update(j=(4.3, .25, -.4), k0=(4.3, .6, -.4), k1=(4.5, .75, -.7), k2=(4.3, .9, -.4))
+    faces = {f"f{i}_{j}": (f"c{i}_{j}", f"c{i+1}_{j}", f"c{i+1}_{j+1}", f"c{i}_{j+1}") for i in range(4) for j in range(2)}
+    faces.update(J=("c4_1", "c4_0", "j"), K=("c4_2", "c4_1", "k0", "k1", "k2")[:corners])
+    seams = [("c4_0", "c4_1"), ("c4_1", "c4_2")]
+    rails = [(-1., pair) for i in range(4) for pair in ((f"c{i+1}_0", f"c{i}_0"), (f"c{i}_2", f"c{i+1}_2"))]
+    if other:
+        points.update(x=(4.1, -1., -.1), y=(4.4, -.75, -.5))
+        faces["s"] = ("j", "c4_0", "x", "y")
+        seams.append(("c4_0", "j"))
+        rails += [(1., ("x", "c4_0")), (1., ("j", "y"))]
+    for rise, (a, b) in rails:
+        points.update((f"{v}{rise}", (*points[v][:2], points[v][2] + rise)) for v in (a, b))
+        faces["wall_" + a] = (a, b, f"{b}{rise}", f"{a}{rise}")
+        seams.append((a, b))
+    return _mesh("shared_end", points, faces, seams)
+
+
+@pytest.mark.parametrize("corners", (3, 5))
+def test_a_strip_whose_end_two_patches_share_is_laid_straight(corners):
+    """Nothing says that the two patches are junctions of a bevel, whatever the mesh looks like (G0 DD-54)."""
+    ctx, result = _solve(_shared_end(corners))
+    form, = _assert_laid(ctx, result)
+    assert form.patch_id == "patch:seed:f0_0" and ctx.feature_snapshot.bevels == ()
+
+
+@pytest.mark.parametrize("corners", (3, 5))
+def test_two_junctions_by_mark_at_the_end_of_a_strip_refuse_it(corners):
+    plain = _shared_end(corners)
+    marked = replace(plain, faces={
+        k: replace(f, face_strength=SourceFaceStrength.WEAK) if k in ("J", "K") else f for k, f in plain.faces.items()})
+    ctx, _ = _solve(marked)
+    assert [b.kind for b in ctx.feature_snapshot.bevels] == [FeatureKind.BEVEL_JUNCTION] * 2
+    assert ctx.feature_snapshot.candidates == ctx.feature_snapshot.forms == ()
+    # Without the option the strip that is found and the one that is refused have the same UV.
+    (_, free), (_, refused) = _solve(plain, straighten=False), _solve(marked, straighten=False)
+    assert free.vertices and free.vertices == refused.vertices
+
+
+@pytest.mark.parametrize("nodes", ((), ("J",), ("J", "K")))
+def test_a_junction_by_role_at_the_end_of_a_strip_refuses_it(nodes):
+    base = _context(_shared_end())
+    binding = bind_bevels(base, strips=(), junctions=tuple(frozenset((n,)) for n in nodes), contacts=(), rails=(),
+                          authored_faces=frozenset(nodes))
+    features = run_pass_2_features(replace(base, bound_bevel_roles=binding.feature_roles),
+                                   FeatureOptions(straighten_strips=True)).feature_snapshot
+    assert [b.source for b in features.bevels] == [BevelEvidenceSource.BOUND_AUTHORED] * len(nodes)
+    assert len(features.candidates) == len(features.forms) == (0 if nodes else 1)
+
+
+def _quality(source, result):
+    """The sheet with the free vertices laid by the conformal solve around the pins. Every seam inside an island of
+    this mesh is sewn, so a source vertex has one place in it."""
+    rows, pins = [], {(v.island_id, v.source_vertex_id): v.uv for v in result.vertices if v.pinned}
+    for island in result.assembly.islands:
+        faces = [f.vertex_ids for f in source.faces.values() if result.patch_by_source_face[f.id] in island.patch_ids]
+        sites = sorted({v for face in faces for v in face})
+        fixed = {i: pins[island.id, v] for i, v in enumerate(sites) if (island.id, v) in pins}
+        triangles = [tuple(map(sites.index, (face[0], *pair))) for face in faces for pair in zip(face[1:], face[2:])]
+        xyz, start = [source.vertices[v].position for v in sites], next(iter(fixed.values()))
+        laid = solve_conformal(xyz, triangles, [fixed.get(i, start) for i in range(len(sites))], anchors=fixed,
+                               density=1., proximity=0., shape_weight=0., allow_existing_flips=True)
+        assert laid.reason is None
+        rows += [(island.id, i, tuple(xyz[k] for k in tri), tuple(laid.uv[k] for k in tri)) for i, tri in enumerate(triangles)]
+    return measure_uv_quality(rows)
+
+
+@pytest.mark.parametrize("straighten", (False, True))
+def test_a_bevel_by_role_is_sewn_when_a_patch_at_its_end_also_ends_another_strip(straighten):
+    source = _shared_end(other=True)
+    strip = frozenset(f for f in source.faces if f.startswith("f"))
+    sides = [_edges(*(f"c{i}_{j}" for i in range(5))) for j in (0, 2)] + [_edges(*(f"c{i}_{j}" for j in range(3))) for i in (0, 4)]
+    ctx, result = _solve_by_role(source, straighten, strips=(strip,), rails=(("OPEN", *sides),), authored_faces=strip)
+    assert len(_assert_laid(ctx, result)) == straighten
+    (bevel,), uses = ctx.feature_snapshot.bevels, ctx.topology_snapshot.patch_chains
+    assert {uses[k].chain_id for k in bevel.rail_a_patch_chain_ids + bevel.rail_b_patch_chain_ids} <= result.stitched_chain_ids
+    quality = _quality(source, result)
+    assert sum(q.triangle_count for q in quality.values()) == 40 and all(q.valid for q in quality.values())
 
 
 # =========================================================================== what the solver shares
