@@ -399,7 +399,7 @@ def _leaving_ends(context, relations) -> set[str]:
 
     An end is held where a relation of DD-56 that carries a parity and is not a corner, read over the declared
     corners, crosses the end Chain from a grouped line of the form to a run behind it that has a direction: a
-    supported line of pass 1 or a grouped line of another form. No region is read; an end not held is left. Both
+    supported line of pass 1 or a grouped line of another form. An end not held is left. Both
     ends are also left when both are square to the rails and measure two widths: one straight strip cannot hold both
     neighbours, and the strip keeps neither.
     """
