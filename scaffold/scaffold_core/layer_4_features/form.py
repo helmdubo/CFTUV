@@ -104,7 +104,7 @@ def _formed_lattice(view, lattice, forms, steps):
     another and are one line, the two rails one parallel class (group 0); a run off the rails is in group 1 where
     a RIGHT corner of the form or a bridged corner joins it to a rail run, and in no group otherwise. Following
     from a formed patch or into one is stepped by the rule of DD-56 over the corners of the declaration (steps);
-    following between two patches without a form is that of pass 1, and so are the regions.
+    following between two patches without a form is that of pass 1.
     """
     uses, by_patch, patch_of = defaultdict(list), defaultdict(list), {}
     for e in view.patch_chain_directional_evidence:
@@ -130,8 +130,8 @@ def _formed_patch(view, old, sides, ids, following, patch_of) -> PatchLattice:
     walked = tuple(walks(ids, {a: b for a, (b, hinge) in following.items() if hinge is None}))
     line_of = {run: f"line:{walk[0]}" for walk, _ in walked for run in walk}
     on_rail = {run for side in sides for run in side}
-    relations, group, via = [LatticeRelation(LatticeRelationKind.PARALLEL, sides[0][0], sides[1][0], None, None, True)], \
-        {line_of[side[0]]: 0 for side in sides}, {line_of[sides[1][0]]: LatticeRelationKind.PARALLEL}
+    relations, group = [LatticeRelation(LatticeRelationKind.PARALLEL, sides[0][0], sides[1][0], None, None, True)], \
+        {line_of[side[0]]: 0 for side in sides}
     right = [(c.first_directional_evidence_id, c.second_directional_evidence_id, LatticeRelationKind.CORNER,
               c.interior_angle_sum) for c in view.run_corner_relations if c.kind is RunCornerKind.RIGHT]
     right += [(c.arriving_directional_evidence_id, c.leaving_directional_evidence_id,
@@ -140,12 +140,8 @@ def _formed_patch(view, old, sides, ids, following, patch_of) -> PatchLattice:
         if old.patch_id == patch_of[a] == patch_of[b] and (a in on_rail) != (b in on_rail):
             end = line_of[b if a in on_rail else a]
             group.setdefault(end, 1)
-            via.setdefault(end, kind)
             relations.append(LatticeRelation(kind, a, b, angle, RunCornerKind.RIGHT, True))
-    closed = {f"line:{walk[0]}" for walk, returns in walked if returns}
-    lengths = {e.id: e.length for e in view.patch_chain_directional_evidence}
-    lines = tuple(LatticeLine(f"line:{walk[0]}", walk, sum(lengths[run] for run in walk), group.get(f"line:{walk[0]}"),
-                              None if f"line:{walk[0]}" not in group else 0, via.get(f"line:{walk[0]}"),
-                              f"line:{walk[0]}" in closed) for walk, _ in walked)
+    lines = tuple(LatticeLine(f"line:{walk[0]}", walk, group.get(f"line:{walk[0]}"),
+                              None if f"line:{walk[0]}" not in group else 0) for walk, _ in walked)
     support = LatticeSupport(line_of[sides[0][0]], tuple(l.id for l in lines if l.id in group))
-    return PatchLattice(old.patch_id, lines, (support,), tuple(l.id for l in lines if l.group is None), tuple(relations))
+    return PatchLattice(old.patch_id, lines, (support,), tuple(relations))

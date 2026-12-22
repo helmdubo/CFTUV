@@ -213,9 +213,9 @@ def test_the_lattice_keeps_a_parallel_class_whose_longest_side_its_corners_contr
     place = {line: (i,) for i, line in enumerate(strength)}
     corners = tuple(Record(kind=RunCornerKind.RIGHT, first_directional_evidence_id=a, second_directional_evidence_id=b,
                            interior_angle_sum=pi / 2, uncertain=False) for a, b in ("rs", "rp", "sp", "ra"))
-    view = line_lattice._PatchLines((), corners, (), {k: k for k in strength}, {k: (k,) for k in strength}, frozenset(),
-                                    place, place, tuple(strength), strength, strength,
-                                    {k: (-v, place[k]) for k, v in strength.items()}, frozenset(), {},
+    view = line_lattice._PatchLines((), corners, (), {k: k for k in strength}, {k: (k,) for k in strength},
+                                    place, place, tuple(strength), strength,
+                                    {k: (-v, place[k]) for k, v in strength.items()}, frozenset(),
                                     {k: k for k in strength}, dict.fromkeys(strength, False))
     record = line_lattice._patch_record("P", view, ((("p", "p"), ("a", "a"), ("b", "b")),), None, {})
     assert {line.id: line.group for line in record.lines} == dict(r=0, s=1, p=None, a=1, b=1)

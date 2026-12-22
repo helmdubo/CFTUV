@@ -47,6 +47,7 @@ UNREAD = {
     # RunBridgedCornerRelation: patch traits. PatchChainShapeRelation: the debug add-on draws the piece and its tilt.
     # PatchChainSpan: the key of a spine step.
     # PatchChainDirectionalEvidence: the run a piece comes from, read by tests.
+    # PatchLattice.supports: the overlay counts them; RunEndpointJunction.source_vertex_id: inspect_nodes.
     "DISPLAY": {
         "ChainPlane": "deviation extent normal reason",
         "LoopSides": "angle_errors angles length_errors lengths loop opposites reason rectangular",
@@ -57,25 +58,18 @@ UNREAD = {
                                    "tilt_min",
         "PatchChainSpan": "endpoints terminal_edges",
         "PatchGeometryFacts": "centroid",
+        "PatchLattice": "supports",
         "RunBridgedCornerRelation": "id patch_id",
+        "RunEndpointJunction": "source_vertex_id",
         "SurfaceLink": "goes_on plane relation",
     },
-    # The lattice names them (G0 DD-56); the core of CUT-7 keeps no field without a reader.
-    "CUT-7": {
-        "LatticeLine": "via",
-        "PatchLattice": "ungrouped_line_ids",
-    },
-    # The lattice the plan does not read yet.
+    # The lattice the plan does not read yet; the odd cycle and the seed of a support are read by tests alone.
     "CUT-8": {
         "LatticeClosure": "angle residual",
-        "LatticeOddCycle": "line_ids",
+        "LatticeOddCycle": "line_ids relations",
         "LatticeRelation": "angle dihedral_kind node_id",
-        "LatticeRing": "line_ids relations",
-        "LatticeSupport": "line_ids odd_cycle",
-        "MeshLattice": "defects group_by_line regions rings",
-        "NodeDefect": "defect error node_id source_vertex_id",
+        "LatticeSupport": "line_ids odd_cycle seed_line_id",
         "PatchLattice": "relations",
-        "SkeletonRegion": "odd_cycle seed_line_id supports",
     },
     # Features. The height rules of user_filters read the neighbours of a bevel strip by mark, the manual unwrap;
     # the button reads no mark. The rest is for the overlay, the inspection and the UV graph.
@@ -96,10 +90,10 @@ UNREAD = {
     # Marks: no decision may read one (rule C, test_rule_c_mark). These stay.
     "RULE C": {
         "LatticeClosure": "uncertain",
-        "LatticeRing": "uncertain",
+        "LatticeRelation": "uncertain",
+        "LatticeSupport": "uncertain",
         "LoopSides": "uncertain",
         "PatchChainShapeRelation": "uncertain",
-        "SkeletonRegion": "uncertain",
     },
     # No slice names them yet: mostly a record repeating the key it is stored under.
     "OPEN": {
@@ -115,7 +109,7 @@ UNREAD = {
         "SurfaceModel": "id",
     },
 }
-UNREAD_COUNT = 93  # dead-unread S2: five fields of layers 3-4 gone, PatchGeometryFacts.patch_id, VertexGeometryFacts.vertex_id, PatchChainGeometryFacts.patch_chain_id gone, FeatureCandidate.id left to the display; 146 of CUT-5; button-s (v6 end rule): MeshLattice.regions, SkeletonRegion.supports; CUT-F removed the ladder layout and the feature constraint, CUT-6 the dump with their fields; CUT-8h: Shell.id
+UNREAD_COUNT = 82  # lattice-display S2: the skeleton, rings and defects gone with 17 fields, six more lose their last reader on the button path; dead-unread S2: five fields of layers 3-4 gone, PatchGeometryFacts.patch_id, VertexGeometryFacts.vertex_id, PatchChainGeometryFacts.patch_chain_id gone, FeatureCandidate.id left to the display; 146 of CUT-5; button-s (v6 end rule); CUT-F removed the ladder layout and the feature constraint, CUT-6 the dump with their fields; CUT-8h: Shell.id
 
 TOP = ("pipeline", "layer_5_runtime", "user_filters")
 
