@@ -73,7 +73,6 @@ from scaffold_core.layer_5_runtime.islands import (
     identity as _identity,
     is_rigid_seam,
     rotate as _rotate,
-    seam_rigidity,
     unfold_rotation,
 )
 from scaffold_core.layer_5_runtime.strip_development import DEVELOPED_FRAME
@@ -150,10 +149,10 @@ class _SelectionLookups:
 
 
 def build_island_skeletons(
-    context: Any, assembly: IslandAssembly, relations, *, row_solver=None, development=None,
+    context: Any, assembly: IslandAssembly, relations, rigidity, *, row_solver=None, development=None,
 ) -> tuple[IslandSkeleton, ...]:
     geometry = context.geometry_facts
-    lookups = _selection_lookups(context, relations)
+    lookups = _selection_lookups(context, relations, rigidity)
     skeletons = []
     for island in assembly.islands:
         forms = tuple(form for form in context.feature_snapshot.forms
@@ -174,7 +173,7 @@ def build_island_skeletons(
     return tuple(skeletons)
 
 
-def _selection_lookups(context: Any, relations) -> _SelectionLookups:
+def _selection_lookups(context: Any, relations, rigidity) -> _SelectionLookups:
     topology = context.topology_snapshot
     geometry = context.geometry_facts
     source = context.source_snapshot
@@ -204,7 +203,7 @@ def _selection_lookups(context: Any, relations) -> _SelectionLookups:
         faces_of_edge={edge_id: frozenset(faces) for edge_id, faces in faces_of_edge.items()},
         fan_faces={key: frozenset(faces) for key, faces in fan_faces.items()},
         fan_vertices={key: frozenset(vertices) for key, vertices in fan_vertices.items()},
-        rigidity=seam_rigidity(context),
+        rigidity=rigidity,
         loops=tuple(loop.patch_chain_ids for loop in topology.loops.values()),
         measured_corners=turns(context.relation_snapshot.run_corner_relations),
     )

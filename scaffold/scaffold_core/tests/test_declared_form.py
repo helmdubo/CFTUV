@@ -22,7 +22,7 @@ from scaffold_core.layer_3_relations.run_corners import turns
 from scaffold_core.layer_4_features.form import declared_forms, form_relations
 from scaffold_core.layer_4_features.model import BevelEvidenceSource, FeatureOptions
 from scaffold_core.layer_5_runtime import skeleton
-from scaffold_core.layer_5_runtime.islands import build_islands
+from scaffold_core.layer_5_runtime.islands import build_islands, seam_rigidity
 from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.pipeline.bevel_binding import bind_bevels
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
@@ -55,7 +55,8 @@ def test_rows_are_asked_only_of_a_sheet_without_a_declared_form(make):
     for straighten in (False, True):
         ctx, asked = _features(make(), straighten), set()
         islands = skeleton.build_island_skeletons(
-            ctx, build_islands(ctx), form_relations(ctx), row_solver=lambda s, *_: asked.add(s.island_id) or s)
+            ctx, build_islands(ctx), form_relations(ctx), seam_rigidity(ctx),
+            row_solver=lambda s, *_: asked.add(s.island_id) or s)
         assert any(s.laid_forms for s in islands) is straighten
         assert asked == {s.island_id for s in islands if not s.laid_forms}
 
