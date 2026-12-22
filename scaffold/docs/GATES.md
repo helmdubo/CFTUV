@@ -19,8 +19,6 @@
 добавляет; вывод побитово как main или каждое число поля ≤ main. Список и замеры:
 `E:/CFTUV-builds/2026-12-21/consolidation/reconciled.md`, перепись `census/table.md`.
 
-4. Один расчёт, тот же ответ: записи формы, копии слоя 2, корень множества,
-   `seam_rigidity` один раз на нажатие. ≈ −115.
 5. Правило B (фаски по структуре) и его текст в G0. ≈ −140.
 6. Раскрытие щелей (`pins._open_slits`). ≈ −76.
 7. Рельеф (станции, уровни, панели, заливка) и `apply_stations`, ≈ −1 700; рельсы,
@@ -31,6 +29,7 @@
 `SCAFFOLD_BEVEL_UNAVAILABLE` (`envelope_wall_cut.py`): у продукта одно значение.
 `PatchLattice.supports`, `LatticeOddCycle`, `_odd_cycle`: читает только показ и тесты.
 Без теста (N8, PR #80): номер линии через шарнир, опорная линия формы, метка погрешности длины.
+Нет теста: ветвистая группа в `_panel_rings` (`seam_plan.py`); пустая проверка в `test_a_form_between_two_measured_lengths_is_refused_by_name`.
 G0 не называет исход CLOSURE; «the seam sewn last stays cut» (DD-55) неверно для плоского кольца.
 
 ## Следующий эпик
@@ -43,7 +42,7 @@ G0 не называет исход CLOSURE; «the seam sewn last stays cut» (D
 
 ## Гейты
 
-- ACTIVE · one-answer · ветка claude/gate-one-answer · gates/one-answer.md · ничего нового; U и S побитово как main
+- ACTIVE · bevel-rule-b · ветка claude/gate-bevel-rule-b · gates/bevel-rule-b.md · в Structure Overlay нет «фаски по структуре»; U и S побитово как main
 - NEXT · no-uv-marks · ветка claude/gate-no-uv-marks · gates/no-uv-marks.md · панели Refine Active UV нет
 - NEXT · quilt-apart · ветка claude/gate-quilt-apart · gates/quilt-apart.md · один негодный квилт не отменяет весь объект
 - NEXT · filter-switches · ветка claude/gate-filter-switches · gates/filter-switches.md · тумблеры Walls Apart и Cut Inner Corners
