@@ -37,8 +37,8 @@ options, every output is identical to a run without Layer 4.
 
 ```text
 Candidate (evidence, always produced, DD-15, DD-20):
-  a patch with exactly one boundary loop made of exactly four PatchChain
-  uses. Per use: its 3D length, whether the use is one SURFACE_LINE piece
+  a patch with exactly one boundary loop of four sides (a side of several
+  uses: G0 DD-50). Per side of one use: its 3D length, whether the use is one SURFACE_LINE piece
   (DD-48), and the Layer 2 chord area vector of its Chain as the use
   walks the loop (plan Slice AJ; flipped for a reversed use, none when the
   Chain has none).
@@ -140,7 +140,7 @@ option on (the default) their ladders lay them, unchanged.
   and straightened with the option on (a synthetic L band: 23.6 degrees
   after the fill against 0.0 unstraightened); the four one-face building
   patches the option accepts are unchanged; cutting such sides at their
-  corners is not done. Only patches with one loop of exactly four uses
+  corners is not done. Only patches with one loop of four sides
   are candidates: the noisy top u_rounded_wall_noise_top f0 (five uses,
   because of a 6 cm chamfer; 30 triangles inside) and f111 are not. The
   rails of a strip with free ends differ in length by the lean of its ends;
@@ -178,9 +178,9 @@ A patch without a mark or a bound role gets no record: the mesh alone makes
 no bevel.
 
 A strip keeps its reading, rail and end uses, the neighbour patches on each
-rail, faces per column, column count, ring flag and a corner kind (CONVEX /
+rail, faces per column, ring flag and a corner kind (CONVEX /
 CONCAVE / MIXED / UNDEFINED, from PatchAdjacency). A junction keeps the
-strips it joins in loop order, its other neighbours and a border flag.
+strips it joins in loop order.
 ```
 
 Known limit of rule A: a strip that ends on an unbevelled face gets no

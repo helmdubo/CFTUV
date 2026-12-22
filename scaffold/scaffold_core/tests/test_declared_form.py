@@ -266,6 +266,17 @@ def test_two_junctions_by_mark_at_the_end_of_a_strip_refuse_it(corners):
     assert free.vertices and free.vertices == refused.vertices
 
 
+@pytest.mark.parametrize("nodes", ((), ("J",), ("J", "K")))
+def test_a_junction_by_role_at_the_end_of_a_strip_refuses_it(nodes):
+    base = _context(_shared_end())
+    binding = bind_bevels(base, strips=(), junctions=tuple(frozenset((n,)) for n in nodes), contacts=(), rails=(),
+                          authored_faces=frozenset(nodes))
+    features = run_pass_2_features(replace(base, bound_bevel_roles=binding.feature_roles),
+                                   FeatureOptions(straighten_strips=True)).feature_snapshot
+    assert [b.source for b in features.bevels] == [BevelEvidenceSource.BOUND_AUTHORED] * len(nodes)
+    assert len(features.candidates) == len(features.forms) == (0 if nodes else 1)
+
+
 def _quality(source, result):
     """The sheet with the free vertices laid by the conformal solve around the pins. Every seam inside an island of
     this mesh is sewn, so a source vertex has one place in it."""
