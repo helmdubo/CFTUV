@@ -1,6 +1,9 @@
-"""Run in an empty background Blender. Inject a bad chart at the final readback."""
+"""Run in an empty background Blender. One bad quilt is written and named, or takes its chart of the previous map."""
 
+from array import array
 from pathlib import Path
+import random
+import re
 import sys
 from unittest.mock import patch
 
@@ -11,10 +14,11 @@ sys.path[:0] = [str(ROOT), str(ROOT / "kernel" / "src"), str(ROOT / "scaffold")]
 import cftuv
 from cftuv import scaffold_uv_operator as op
 
+WALL = 12  # faces of the good wall: the first ones of every mesh, 4 loops each
 
-def run():
-    assert bpy.app.background
-    cftuv.register()
+
+def injected():
+    """The write of a sound sheet is mirrored at the final readback."""
     mesh = bpy.data.meshes.new("two independent sheets")
     square = ((0, 0), (1, 0), (1, 1), (0, 1))
     mesh.from_pydata([(x+a, 0., b) for x in (0., 4.) for a, b in square], [], [(0, 1, 2, 3), (4, 5, 6, 7)])
@@ -24,7 +28,7 @@ def run():
     obj.select_set(True)
     bpy.context.view_layer.objects.active = obj
     verify = op._verify
-    retained = []
+    records = []
 
     def fault(api, target, plan, result, info, *args):
         layer = target.uv_layers.active.uv
@@ -32,36 +36,233 @@ def run():
             x, y = layer[i].vector
             layer[i].vector = (-x, y)
         issues = verify(api, target, plan, result, info, *args)
-        retained.extend(r for r in info["quality"].values() if r["verdict"] == "RETAINED")
+        records.append(info["quality"])
         return issues
 
     def attempt():
         with patch.object(op, "_verify", fault):
-            try:
-                return bpy.ops.hotspotuv.unwrap_scaffold(straighten_strips=False) == {"FINISHED"}
-            except RuntimeError as exc:
-                assert "QUILT_" in str(exc)
-                return False
+            assert bpy.ops.hotspotuv.unwrap_scaffold(straighten_strips=False) == {"FINISHED"}
+        return [r["verdict"] for r in records[-1].values()]
 
     def read(layer):
         return [tuple(item.vector) for item in layer.uv]
 
-    assert not attempt() and not len(mesh.uv_layers)
+    assert attempt() == ["BROKEN", "ACCEPTED"] and len(mesh.uv_layers) == 1
+    fill = read(mesh.uv_layers.active)
+    mesh.uv_layers.remove(mesh.uv_layers.active)
     mesh.uv_layers.new(name="Source", do_init=False)
-    assert not attempt() and len(mesh.uv_layers) == 1
+    assert attempt() == ["BROKEN", "ACCEPTED"] and len(mesh.uv_layers) == 2
+    assert read(mesh.uv_layers.active) == fill
+    mesh.uv_layers.remove(mesh.uv_layers.active)
     points = [(a+i, b) for i in (10., 20.) for a, b in square]
-    for item, point in zip(mesh.uv_layers.active.uv, points):
+    for item, point in zip(mesh.uv_layers["Source"].uv, points):
         item.vector = point
+    mesh.uv_layers.active_index = 0
     assert bpy.ops.ed.undo_push(message="before") == {"FINISHED"}
-    assert attempt() and len(mesh.uv_layers) == 2
+    assert attempt() == ["RETAINED", "ACCEPTED"] and len(mesh.uv_layers) == 2
     after = read(mesh.uv_layers.active)
-    assert len(retained) == 1 and retained[0]["rejected"]["flipped"] == 2
+    assert next(iter(records[-1].values()))["rejected"]["flipped"] == 2
     assert after[:4] == points[:4] and after[4:] != points[4:]
     assert read(mesh.uv_layers["Source"]) == points
     assert bpy.ops.ed.undo_push(message="after") == {"FINISHED"}
     assert bpy.ops.ed.undo() == {"FINISHED"}
     maps = bpy.data.objects["paired"].data.uv_layers
     assert len(maps) == 1 and read(maps.active) == points
+
+
+def _wall():
+    points = [(.5 * i, 0., float(j)) for j in range(4) for i in range(5)]
+    return points, [(k, k + 1, k + 6, k + 5) for j in range(3) for k in range(5 * j, 5 * j + 4)], []
+
+
+def _box():
+    """No lid and no seams: five faces that no sheet holds without a fold. Not lower than the wall."""
+    points = [(5. + a, float(b), .5 + c) for c in (0, 1) for b in (0, 1) for a in (0, 1)]
+    return points, [(0, 2, 3, 1), (0, 1, 5, 4), (2, 6, 7, 3), (0, 4, 6, 2), (1, 3, 7, 5)], []
+
+
+def _flat():
+    """A loose face whose three vertices lie on one line."""
+    return [(5., 0., 1.), (6., 0., 1.), (7., 0., 1.)], [(0, 1, 2)], []
+
+
+def _slit_corner():
+    """Two walls at a corner with a seam, the wide one slit from its top, every vertex off by up to 10 um.
+
+    A shell below the wall moves the common zero of the heights: this one stands higher, noise included.
+    """
+    noise = random.Random(0)
+    grid = [(5. + .5 * i, 0., .5 + .5 * j) for j in range(5) for i in range(5)] + [(7., 1., .5 + .5 * j) for j in range(5)]
+    points = [tuple(x + noise.uniform(-1e-5, 1e-5) for x in p) for p in grid]
+    faces = [(k, k + 1, k + 6, k + 5) for j in range(4) for k in range(5 * j, 5 * j + 4)]
+    faces += [(5 * j + 4, 25 + j, 26 + j, 5 * j + 9) for j in range(4)]
+    seams = [(5 * j + 2, 5 * j + 7) for j in (1, 2, 3)] + [(5 * j + 4, 5 * j + 9) for j in range(4)]
+    return points, faces, seams
+
+
+def _mesh(*shells, place=(0., 0., 0.)):
+    points, faces, seams = [], [], set()
+    for xyz, rings, cut in shells:
+        n = len(points)
+        points += [tuple(a + b for a, b in zip(p, place)) for p in xyz]
+        faces += [tuple(i + n for i in ring) for ring in rings]
+        seams |= {frozenset((a + n, b + n)) for a, b in cut}
+    mesh = bpy.data.meshes.new("shells")
+    mesh.from_pydata(points, [], faces)
+    for edge in mesh.edges:
+        edge.use_seam = frozenset(edge.vertices) in seams
+    obj = bpy.data.objects.new("shells", mesh)
+    bpy.context.collection.objects.link(obj)
+    bpy.ops.object.select_all(action="DESELECT")
+    obj.select_set(True)
+    bpy.context.view_layer.objects.active = obj
+    return mesh
+
+
+def _bits(layer, faces=None):
+    values = array("f", [0.]) * (2 * len(layer.uv))
+    layer.uv.foreach_get("vector", values)
+    return (values if faces is None else values[8 * faces.start:8 * faces.stop]).tobytes()
+
+
+def _state(mesh, names=None):
+    """All that belongs to the artist. The maps in names only: a finished press adds its own one."""
+    names = [layer.name for layer in mesh.uv_layers] if names is None else names
+    return dict(seams=[e.use_seam for e in mesh.edges],
+                selected=[[x.select for x in items] for items in (mesh.vertices, mesh.edges, mesh.polygons)],
+                maps={name: _bits(mesh.uv_layers[name]) for name in names},
+                render=[layer.name for layer in mesh.uv_layers if layer.active_render])
+
+
+def _old_maps(mesh, chart=None):
+    """The active map holds the chart, or no chart at all. A second one goes to the render."""
+    noise = random.Random(1)
+    for name in ("Old", "Render"):
+        layer = mesh.uv_layers.new(name=name, do_init=False).uv
+        for face in mesh.polygons:
+            for i in face.loop_indices:
+                xyz = mesh.vertices[mesh.loops[i].vertex_index].co
+                layer[i].vector = chart(face.index, *xyz) if chart else (noise.random(), noise.random())
+    mesh.uv_layers.active_index = 0
+    mesh.uv_layers["Render"].active_render = True
+    for items in (mesh.vertices, mesh.edges, mesh.polygons):
+        items.foreach_set("select", [False] * len(items))
+    mesh.polygons[1].select = True
+
+
+def _press(mesh):
+    """Button U: the status line and the records by the quilt of the wall and of the other shell."""
+    seen, verify, build = {}, op._verify, op._build
+
+    def watch(api, target, plan, result, info, *args):
+        seen["written"] = _bits(target.uv_layers.active)
+        issues = verify(api, target, plan, result, info, *args)
+        owner = result.assembly.island_by_patch_id
+        seen["owners"] = [owner[result.patch_by_source_face[f"f{i}"]] for i in range(len(target.polygons))]
+        seen["records"] = info["quality"]
+        return issues
+
+    def report(*args):
+        seen["report"] = build(*args)
+        return seen["report"]
+
+    with patch.object(op, "_verify", watch), patch.object(op, "_build", report):
+        assert bpy.ops.hotspotuv.unwrap_scaffold(straighten_strips=False) == {"FINISHED"}
+    return seen
+
+
+def _broken(mesh, seen, reason):
+    """The first line of the report names the quilt beside the wall, one of its faces, the reason and the counts."""
+    text, level = seen["report"]
+    line = re.fullmatch(r"BROKEN (\S+)/f(\d+) (.+): (\d+) flipped, (\d+) collapsed, (\d+) overlapping face pairs"
+                        r"(?:, (\d+) flat source triangles)?",
+                        text.split(" | ")[2])
+    assert level == "WARNING" and line and text.count("BROKEN") == 1, text
+    assert line[1] == seen["owners"][WALL] and set(seen["owners"][:WALL]) != {line[1]}
+    assert WALL <= int(line[2]) < len(mesh.polygons) and re.fullmatch(reason, line[3]), text
+    assert [r["verdict"] for r in seen["records"].values()].count("BROKEN") == 1
+    assert seen["records"][line[1]]["verdict"] == "BROKEN" and seen["records"][seen["owners"][0]]["verdict"] == "ACCEPTED"
+    return [int(n or 0) for n in line.groups()[3:]]
+
+
+def beside_a_good_wall():
+    wall, other = range(WALL), {}
+    for shell, reason in ((_box, "QUILT_INVALID_UV"), (_flat, "QUILT_INVALID_UV"), (_slit_corner, r"SLIT_CROSSED e\d+ v\d+")):
+        for place in ((0., 0., 0.), (40., -25., 7.)):
+            alone = _mesh(_wall(), place=place)
+            assert "BROKEN" not in _press(alone)["report"][0]
+            fresh = _mesh(_wall(), shell(), place=place)
+            flipped, *_, flat = _broken(fresh, _press(fresh), reason)
+            assert (flipped > 0) == (shell is _box) and flat == (shell is _flat)
+            assert _bits(fresh.uv_layers.active, wall) == _bits(alone.uv_layers.active)
+            other[shell, place] = _bits(fresh.uv_layers.active)
+
+            mesh = _mesh(_wall(), shell(), place=place)
+            _old_maps(mesh)
+            before = _state(mesh)
+            seen = _press(mesh)
+            _broken(mesh, seen, reason)
+            if shell is _box:  # its five square metres count beside the six of the wall
+                assert "UV stretch on 1 islands, 45.5% of area" in seen["report"][0]
+            # The old chart was tried and refused: the fill is what the write left, to the bit.
+            assert _bits(mesh.uv_layers.active) == seen["written"]
+            assert mesh.uv_layers.active.name == "Scaffold" and len(mesh.uv_layers) == 3
+            assert _state(mesh, before["maps"]) == before
+            assert _bits(mesh.uv_layers.active) == other[shell, place]
+    return other[_box, (0., 0., 0.)]
+
+
+def previous_chart(fill):
+    """The box seen from above, its sides spread out: a sheet without a fold."""
+    def spread(face, x, y, z):
+        k = 2. * z
+        return ((x - 5.5) * k, (.5 - y) * k) if face >= WALL else (x, z)
+
+    def torn(face, x, y, z):  # every face is sound, one stands apart
+        u, v = spread(face, x, y, z)
+        return u + 9. * (face == WALL + 2), v
+
+    box = range(WALL, WALL + 5)
+    for chart, fits in ((spread, True), (torn, False), (lambda face, x, y, z: (x, z), False)):
+        mesh = _mesh(_wall(), _box())
+        _old_maps(mesh, chart)
+        before = _state(mesh)
+        seen = _press(mesh)
+        assert _state(mesh, before["maps"]) == before and len(mesh.uv_layers) == 3
+        new = mesh.uv_layers.active
+        assert _bits(new, range(WALL)) == fill[:len(_bits(new, range(WALL)))]
+        if fits:
+            assert "BROKEN" not in seen["report"][0] and "RETAINED_PREVIOUS_UV Old" in seen["report"][0]
+            assert seen["records"][seen["owners"][WALL]]["verdict"] == "RETAINED"
+            assert _bits(new, box) == _bits(mesh.uv_layers["Old"], box) != fill[-len(_bits(new, box)):]
+        else:
+            _broken(mesh, seen, "QUILT_INVALID_UV")
+            assert _bits(new) == fill
+
+
+def lone_box():
+    """Not one good quilt: the object is refused and keeps what it had."""
+    for maps in (False, True):
+        mesh = _mesh(_box())
+        if maps:
+            _old_maps(mesh)
+        before, active = _state(mesh), mesh.uv_layers.active_index
+        try:
+            bpy.ops.hotspotuv.unwrap_scaffold(straighten_strips=False)
+        except RuntimeError as exc:
+            assert "QUILT_INVALID_UV" in str(exc)
+        else:
+            raise AssertionError("one bad quilt is no map")
+        assert _state(mesh) == before and mesh.uv_layers.active_index == active and len(mesh.uv_layers) == 2 * maps
+
+
+def run():
+    assert bpy.app.background
+    cftuv.register()
+    injected()
+    previous_chart(beside_a_good_wall())
+    lone_box()
+    print("PARTIAL_OK")
 
 
 if __name__ == "__main__":

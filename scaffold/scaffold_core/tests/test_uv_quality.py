@@ -12,7 +12,8 @@ import pytest
 
 from scaffold_core.layer_5_runtime import quilt_fill, uv_quality, uv_transfer
 from scaffold_core.layer_5_runtime.uv_quality import bank_step, measure_uv_quality, overlap_area
-from scaffold_core.layer_5_runtime.uv_transfer import check_wall_uvs, measure_quilt_uvs
+from scaffold_core.layer_5_runtime.self_seams import SelfSeamEdge
+from scaffold_core.layer_5_runtime.uv_transfer import check_wall_uvs, measure_quilt_uvs, retain_quilt_uvs
 
 XYZ = ((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
 UV = ((0., 0.), (1., 0.), (0., 1.))
@@ -333,8 +334,8 @@ def test_wall_readback_uses_one_fill_and_one_object_mode_tessellation(monkeypatc
         return measure_uv_quality(samples[-1], **kwargs)
 
     monkeypatch.setattr(uv_transfer, "measure_uv_quality", record)
-    notes, measured, rejected = check_wall_uvs(mesh, solve, {"Q"}, info)
-    assert not rejected
+    notes, measured, rejected, crossed = check_wall_uvs(mesh, solve, {"Q"}, info)
+    assert not rejected and not crossed
     assert notes == ["WALL_BELT_VERIFIED Q remaining face pairs 0"]
     assert measured["Q"].triangle_count == 3
     final, raw = samples
@@ -389,7 +390,7 @@ def _stage():
 @pytest.mark.parametrize("loop", [4, 5])
 def test_readback_checks_both_ends_of_a_sewn_edge(loop):
     mesh, result, uv, _ = _stage()
-    q = measure_quilt_uvs(mesh, result, {"Q"})["Q"]
+    q = measure_quilt_uvs(mesh, result, {"Q"})[0]["Q"]
     assert q.valid and q.triangle_count == 3
     uv[loop].vector = (1.0000001, uv[loop].vector[1])
     with pytest.raises(ValueError, match="BEVEL_JOIN_BROKEN_EDGE e1"):
@@ -403,8 +404,8 @@ def test_readback_uses_actual_loop_tessellation_and_checks_neighbouring_cuts():
     with pytest.raises(ValueError, match="BEVEL_JOIN_UNEXPECTED_STITCH"):
         measure_quilt_uvs(mesh, result, {"Q"})
     uv[2].vector = (.2, .2)
-    q = measure_quilt_uvs(mesh, result, {"Q"})
-    assert set(q) == {"Q"} and q["Q"].invalid_faces == {"f0"}
+    q, crossed = measure_quilt_uvs(mesh, result, {"Q"})
+    assert set(q) == {"Q"} and q["Q"].invalid_faces == {"f0"} and not crossed
     assert q["Q"].overlaps == q["Q"].flipped == 1
     assert q["Q"].worst_face == "f0"
 
@@ -420,8 +421,136 @@ def test_a_cut_inside_one_quilt_may_close_but_does_not_hold_the_quilt_together()
         measure_quilt_uvs(mesh, result, {"Q"})
 
 
+def _slit_stage():
+    """A sheet Q of 3 x 3 quads with a slit v1-v5-v9 from its lower border, its tip v9 inside, and a loose quad R."""
+    obj = SimpleNamespace
+    points = [(x, y) for y in range(4) for x in range(4)] + [(5, 0), (6, 0), (6, 1), (5, 1)]
+    faces = [(k, k + 1, k + 5, k + 4) for k in (0, 1, 2, 4, 5, 6, 8, 9, 10)] + [(16, 17, 18, 19)]
+    edges, loops = {}, []
+    for face in faces:
+        for a, b in zip(face, face[1:] + face[:1]):
+            loops.append(obj(vertex_index=a, edge_index=edges.setdefault(frozenset((a, b)), len(edges))))
+    slit = [f"e{edges[frozenset(pair)]}" for pair in ((1, 5), (5, 9))]
+    sites = {(f"f{i}", f"v{v}"): f"v{v}" + "b" * (i in (1, 4) and v in (1, 5)) for i, face in enumerate(faces) for v in face}
+
+    def layer(name, chart=lambda x, y: (x, y)):
+        # The second bank stands .01 to the right of the first.
+        return obj(name=name, uv=[obj(vector=chart(points[v][0] + .01 * sites[f"f{i}", f"v{v}"].endswith("b"), points[v][1]))
+                                  for i, face in enumerate(faces) for v in face])
+
+    layers = type("Layers", (dict,), {})(Scaffold=layer("Scaffold"), Old=layer("Old", lambda x, y: (x / 3 + 7, y / 3 - .1)))
+    layers.active = layers["Scaffold"]
+    mesh = obj(
+        is_editmode=False, vertices=[obj(co=(*map(float, p), 0.)) for p in points], loops=loops, uv_layers=layers,
+        polygons=[obj(index=i, vertices=face, loop_start=4 * i, loop_indices=range(4 * i, 4 * i + 4)) for i, face in enumerate(faces)],
+        loop_triangles=[obj(polygon_index=i, loops=tuple(4 * i + k for k in t)) for i in range(len(faces)) for t in ((0, 1, 2), (0, 2, 3))],
+        calc_loop_triangles=lambda: None,
+    )
+    solve = obj(
+        patch_by_source_face={f"f{i}": "B" if i == 9 else "A" for i in range(len(faces))}, uv_cut_source_edge_ids=frozenset(slit),
+        assembly=obj(island_by_patch_id={"A": "Q", "B": "R"}), vertex_by_face_corner=sites,
+        vertices=[obj(patch_id="A", vertex_id=v, pinned=True) for v in ("v1", "v1b", "v5", "v5b", "v9")],
+        self_seam_edges=tuple(SelfSeamEdge("c", e, "A", pair, banks, slit=True) for e, pair, banks in zip(
+            slit, (("v1", "v5"), ("v5", "v9")), (("f0", "f1"), ("f3", "f4")))),
+    )
+    return mesh, solve, slit
+
+
+def _put(layer, face, corner, uv):
+    layer.uv[4 * face + corner].vector = uv
+
+
+def _stored(layer):
+    return [tuple(map(float.hex, map(float, item.vector))) for item in layer.uv]
+
+
+def _slide(layer, *rows):
+    """The second bank moves along the slit: its corner leaves the first one and no two faces overlap."""
+    if 0 in rows:
+        _put(layer, 0, 1, (1., 0.))
+        _put(layer, 1, 0, (1., .001))
+    if 1 in rows:
+        for face, corner, v in ((0, 2, 1.), (3, 1, 1.), (1, 3, 1.001), (4, 0, 1.001)):
+            _put(layer, face, corner, (1., v))
+
+
+@pytest.mark.parametrize("backwards", [False, True])
+def test_a_crossed_slit_belongs_to_its_quilt_and_every_quilt_is_still_measured(backwards):
+    mesh, solve, (low, _) = _slit_stage()
+    if backwards:
+        solve.self_seam_edges = solve.self_seam_edges[::-1]
+    report, crossed = measure_quilt_uvs(mesh, solve, {"Q", "R"})
+    assert not crossed and all(q.valid for q in report.values())
+    sheet = mesh.uv_layers.active
+    _slide(sheet, 1)
+    assert measure_quilt_uvs(mesh, solve, {"Q", "R"})[1] == {"Q": f"SLIT_CROSSED {low} v5"}
+    _slide(sheet, 0)  # now three places on two edges: the first one of the mesh is named
+    report, crossed = measure_quilt_uvs(mesh, solve, {"Q", "R"})
+    assert crossed == {"Q": f"SLIT_CROSSED {low} v1"}
+    assert {k: (q.triangle_count, q.valid) for k, q in report.items()} == {"Q": (18, True), "R": (2, True)}
+    assert measure_quilt_uvs(mesh, solve, {"R"})[1] == {}
+    _put(sheet, 7, 3, (1.5, 2.))  # a torn seam is no fault of one quilt
+    with pytest.raises(ValueError, match="BEVEL_JOIN_BROKEN_EDGE"):
+        measure_quilt_uvs(mesh, solve, {"Q", "R"})
+
+
+def test_a_split_tip_of_a_slit_is_named():
+    mesh, solve, (_, high) = _slit_stage()
+    _put(mesh.uv_layers.active, 4, 3, (1.01, 1.99))
+    solve.uv_cut_source_edge_ids |= {f"e{mesh.loops[4 * 4 + 2].edge_index}"}  # a second cut meets the tip and lets it part
+    assert measure_quilt_uvs(mesh, solve, {"Q"})[1] == {"Q": f"SLIT_SPLIT_TIP {high} v9"}
+
+
+@pytest.mark.parametrize("crossing", [False, True])
+def test_a_wall_with_a_crossed_slit_is_rejected_though_its_faces_are_sound(crossing):
+    mesh, solve, (low, _) = _slit_stage()
+    sheet = mesh.uv_layers.active
+    fill = {f"f{p.index}": {v: tuple(sheet.uv[i].vector) for v, i in zip(p.vertices, p.loop_indices)} for p in mesh.polygons}
+    if crossing:
+        _slide(sheet, 0)
+    notes, report, rejected, crossed = check_wall_uvs(mesh, solve, {"Q", "R"}, {"_wall_fill": (solve, "Scaffold", fill)})
+    assert report["Q"].valid and crossed == ({"Q": f"SLIT_CROSSED {low} v1"} if crossing else {})
+    assert rejected == set(crossed)
+    assert [n.split()[1] for n in notes] == ["R"] if crossing else ["Q", "R"]
+
+
+def test_a_previous_chart_that_fits_is_taken_for_its_quilt_only():
+    mesh, solve, _ = _slit_stage()
+    new, old = mesh.uv_layers.active, mesh.uv_layers["Old"]
+    fill, source = _stored(new), _stored(old)
+    q = retain_quilt_uvs(mesh, solve, "Q", "Old")
+    assert q.valid and q.triangle_count == 18
+    assert _stored(new) == source[:36] + fill[36:] and _stored(old) == source
+
+
+@pytest.mark.parametrize("fault, error", [
+    ("torn", "BEVEL_JOIN_BROKEN_EDGE"), ("crossed", "SLIT_CROSSED e1 v1"), ("mirrored", "QUILT_UNSAFE_PREVIOUS_CONTOUR"),
+    ("overlap", "QUILT_UNSAFE_PREVIOUS_UV"), ("missing", "QUILT_NO_PREVIOUS_UV"),
+])
+def test_a_previous_chart_that_does_not_fit_leaves_the_fill_bit_for_bit(fault, error):
+    mesh, solve, _ = _slit_stage()
+    new, old = mesh.uv_layers.active, mesh.uv_layers["Old"]
+    new.uv[0].vector = (-0., .1 + .2)
+    if fault == "torn":
+        _put(old, 7, 3, (7.5, .95))
+    elif fault == "crossed":
+        for item, sound in zip(old.uv, new.uv):
+            item.vector = sound.vector
+        _slide(old, 0)
+    elif fault == "mirrored":
+        for item in old.uv:
+            item.vector = (-item.vector[0], item.vector[1])
+    elif fault == "overlap":  # without pins only the faces say that the banks passed each other
+        solve.vertices = ()
+        x, y = old.uv[1].vector
+        _put(old, 0, 1, (x + .2, y))
+    fill, source = _stored(new), _stored(old)
+    with pytest.raises(ValueError, match=error):
+        retain_quilt_uvs(mesh, solve, "Q", "Gone" if fault == "missing" else "Old")
+    assert _stored(new) == fill and _stored(old) == source
+
+
 def test_self_seam_readback_uses_both_face_loops_even_if_one_bank_is_free():
-    from scaffold_core.layer_5_runtime.self_seams import SelfSeamEdge
     from scaffold_core.layer_5_runtime.uv_transfer import read_self_seams
 
     mesh, solve, uv, _ = _stage()
@@ -446,7 +575,7 @@ def test_readback_refuses_missing_or_unsafe_data():
     with pytest.raises(ValueError, match="BEVEL_JOIN_MISSING_ISLAND"):
         measure_quilt_uvs(mesh, result, {"other"})
     mesh.vertices[4].co = mesh.vertices[1].co
-    assert measure_quilt_uvs(mesh, result, {"Q"})["Q"].source_degenerate > 0
+    assert measure_quilt_uvs(mesh, result, {"Q"})[0]["Q"].source_degenerate > 0
     triangles.pop()
     with pytest.raises(ValueError, match="BEVEL_JOIN_MISSING_TRIANGLES"):
         measure_quilt_uvs(mesh, result, {"Q"})
