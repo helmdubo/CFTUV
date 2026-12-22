@@ -11,7 +11,7 @@ file when a gate closes. A test holds it to 60 lines.
   Blender. A run of slices judged by numbers alone was stopped for this.
 - Lower layers first: a consistent patch, line and island before the unwrap.
 - Saw teeth are left for a late stage.
-- Hard questions and the audits of gates go to an Advisor on Fable 5.2, run in the Coordinator's session.
+- Hard questions and the audits of gates go to an Advisor on Opus 5.6 (never Fable), a clean context in the Coordinator's session; the audit of a whole epic goes to a model of another maker. Hard slices and gates: Opus 5.6; every other task: Sonnet 5.6.
 
 ## For the user to look at
 
