@@ -8,6 +8,7 @@ Rules:
 
 from __future__ import annotations
 
+from dataclasses import replace
 from math import atan, cos, isclose, pi, radians, sin
 
 import pytest
@@ -166,6 +167,55 @@ def test_local_face_fan_geometry_splits_materialized_seam_occurrences() -> None:
     assert all(fan.normal != (0.0, 0.0, 0.0) for fan in seam_top_fans)
     assert {len(fan.source_face_ids) for fan in seam_top_fans} == {1}
     assert all(isclose(fan.interior_angle_sum, pi / 2.0) for fan in seam_top_fans)
+
+
+def _cells(size, seams=(), hole=None) -> SourceMeshSnapshot:
+    """A flat size x size grid of quads, row by row, less one cell; v2_1 stands at x = 2, y = 1."""
+    faces = [(f"v{i}_{j}", f"v{i + 1}_{j}", f"v{i + 1}_{j + 1}", f"v{i}_{j + 1}")
+             for j in range(size) for i in range(size) if (i, j) != hole]
+    return _mesh("cells", {v: (float(v[1]), float(v[3]), 0.0) for face in faces for v in face}, faces, seams)
+
+
+SLIT = (("v1_0", "v1_1"), ("v1_1", "v1_2"))  # from the rim to a vertex inside
+AROUND = (("v2_2", "v3_2"), ("v3_2", "v3_3"), ("v3_3", "v2_3"), ("v2_3", "v2_2"))  # a cell that is a patch of its own
+
+
+@pytest.mark.parametrize("source, split", [
+    pytest.param(_cells(3), {}, id="plain"),
+    pytest.param(_cells(3, SLIT), {"v1_0": [("f0",), ("f1",)], "v1_1": [("f0", "f3"), ("f1", "f4")]}, id="slit"),
+    pytest.param(_cells(4, AROUND, hole=(1, 1)), {"v2_2": [("f5",), ("f8",)]}, id="touch"),
+])
+def test_a_fan_names_the_occurrence_of_layer_1(source, split) -> None:
+    topology = build_topology_snapshot(source)
+    facts = build_geometry_facts(source, topology)
+    fans = facts.local_face_fan_facts.values()
+
+    expected = {f"vertex:{v}:patch_chain:patch:seed:f0:{index}": faces
+                for v, components in split.items() for index, faces in enumerate(components)}
+    assert [v for v in topology.vertices if ":patch_chain:" in v] == list(expected)
+    assert {fan.vertex_id: fan.source_face_ids for fan in fans if ":patch_chain:" in fan.vertex_id} == expected
+    corners = {(face, fan.source_vertex_id): fan.vertex_id for fan in fans for face in fan.source_face_ids}
+    assert corners.keys() == {(f.id, v) for f in source.faces.values() for v in f.vertex_ids}
+    assert len(corners) == sum(len(fan.source_face_ids) for fan in fans)
+
+    named = set()
+    for use in topology.patch_chains.values():
+        faces = facts.patch_chain_facts[use.id].segment_side_face_ids
+        segments = facts.chain_facts[use.chain_id].segments
+        ends = corners[faces[0], segments[0].start_source_vertex_id], corners[faces[-1], segments[-1].end_source_vertex_id]
+        assert ends[::use.orientation_sign] == (use.start_vertex_id, use.end_vertex_id)
+        named.update(ends)
+    assert len(named & expected.keys()) == (2 if split else 0)  # the run changes its kind at v1_0 and at v2_2
+
+
+@pytest.mark.parametrize("missing", ["vertex:v1_1:patch_chain:patch:seed:f0:1", "vertex:v2_2"])
+def test_a_face_corner_without_its_occurrence_in_the_topology_is_an_error(missing) -> None:
+    source = _cells(3, SLIT)
+    topology = build_topology_snapshot(source)
+    assert missing in topology.vertices
+    topology = replace(topology, vertices={v: vertex for v, vertex in topology.vertices.items() if v != missing})
+    with pytest.raises(ValueError, match=f"^VERTEX_OCCURRENCE_MISSING {missing}$"):
+        build_geometry_facts(source, topology)
 
 
 def test_degenerate_geometry_emits_degraded_diagnostics() -> None:

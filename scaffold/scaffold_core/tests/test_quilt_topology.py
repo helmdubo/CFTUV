@@ -54,8 +54,16 @@ def test_the_local_entry_compiles_once_and_keeps_the_double_walk_of_a_slit():
     with (patch.object(pins, "build_islands", wraps=islands.build_islands) as build,
           patch.object(islands, "uv_cut_chain_ids", wraps=islands.uv_cut_chain_ids) as cuts):
         result = pins.run_skeleton_solve(context)
-    build.assert_called_once_with(context)
+    build.assert_called_once_with(context, context.relation_snapshot, islands.seam_rigidity(context))
     cuts.assert_called_once_with(context.topology_snapshot, result.assembly)
     assert not result.stitched_chain_ids
     assert result.uv_cut_chain_ids == ("chain:e1:e1",)
     assert result.uv_cut_source_edge_ids == {"e1"}
+
+
+@pytest.mark.parametrize("structural_rows", [False, True])
+def test_the_local_entry_reads_the_rigidity_of_the_seams_once(structural_rows):
+    for context in (_panels(), run_pass_1_relations(run_pass_0(make_quad_grid_with_inner_seam_source()))):
+        with patch.object(islands, "_planar_patch_ids", wraps=islands._planar_patch_ids) as planar:
+            assert pins.run_skeleton_solve(context, structural_rows=structural_rows).vertices
+        assert planar.call_count == 1

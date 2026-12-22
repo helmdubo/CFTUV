@@ -39,7 +39,7 @@ from scaffold_core.layer_3_relations.relief import relief_crossings, returning_r
 from scaffold_core.layer_2_geometry.measures import (
     EPSILON, RESIDUAL_TOLERANCE_PER_SPAN, cross, direction_roundoff, dot, float32_radius, length, normalize, scale, subtract,
 )
-from scaffold_core.layer_3_relations.line_lattice import carries_a_direction, chain_order, is_straight_hinge, node_steps
+from scaffold_core.layer_3_relations.line_lattice import carries_a_direction, chain_order, is_straight_hinge
 from scaffold_core.layer_3_relations.model import DihedralKind, PatchChainShapeKind, RunCornerKind
 from scaffold_core.layer_3_relations.roundoff import (
     angle_match, is_same_direction, relative_match, roundoff_match, straight_chord_error, vector_angle,
@@ -234,14 +234,23 @@ def unfold_rotation(rigidity: SeamRigidity, geometry, chain_id: str, parent_id: 
     return compose(parent_rotation, rotation_about(axis, angle))
 
 
-def build_islands(context: Any, *, transitions=(), openings=()) -> IslandAssembly:
+def find_root(parents, item):
+    """The root of the set an item is in; the walk halves its path in parents."""
+    while parents[item] != item:
+        parents[item] = parents[parents[item]]
+        item = parents[item]
+    return item
+
+
+def build_islands(context: Any, relations=None, rigidity=None, *, transitions=(), openings=()) -> IslandAssembly:
     """Choose a transport tree, then prove its compatible closures without UVs.
 
+    relations, rigidity: form_relations(context), seam_rigidity(context), each read here unless given.
     openings: the seams where the plan would open a ring. They are sewn last, so a ring cut elsewhere keeps them.
     """
 
     topology = context.topology_snapshot
-    relations = context.relation_snapshot
+    measured = context.relation_snapshot
     source = context.source_snapshot
     angle_by_source_vertex = _angle_by_source_vertex(context)
     cut_chains_by_vertex = _chain_ids_by_source_vertex(source, topology)
@@ -249,16 +258,10 @@ def build_islands(context: Any, *, transitions=(), openings=()) -> IslandAssembl
 
     parents = {str(patch_id): str(patch_id) for patch_id in topology.patches}
 
-    def find(item: str) -> str:
-        while parents[item] != item:
-            parents[item] = parents[parents[item]]
-            item = parents[item]
-        return item
-
     decisions: list[StitchDecision] = []
-    rigidity = seam_rigidity(context)
+    rigidity = seam_rigidity(context) if rigidity is None else rigidity
     placements, invalid_transitions, refusals = _initial_placements(context, rigidity, transitions)
-    directive_by_adjacency = _directives_by_adjacency(context, relations.patch_adjacencies.values())
+    directive_by_adjacency = _directives_by_adjacency(context, measured.patch_adjacencies.values())
     adjacencies, ties = _ordered_contacts(context, rigidity, directive_by_adjacency)
     adjacencies.sort(key=lambda a: a.chain_id in openings)
     history = defaultdict(list)
@@ -266,8 +269,8 @@ def build_islands(context: Any, *, transitions=(), openings=()) -> IslandAssembl
         history[(change.before or change.after).seam].append(change)
     gate_by_adjacency = {}
     ordinary = set()
-    leaving = _leaving_ends(context)
-    lines = {uid: spans[0] for uid, spans in relations.patch_chain_spans.items()
+    leaving = _leaving_ends(context, form_relations(context) if relations is None else relations)
+    lines = {uid: spans[0] for uid, spans in measured.patch_chain_spans.items()
              if len(spans) == 1 and spans[0].kind is PatchChainShapeKind.SURFACE_LINE
              and not spans[0].one_sided}
     for adjacency in adjacencies:
@@ -297,7 +300,7 @@ def build_islands(context: Any, *, transitions=(), openings=()) -> IslandAssembl
         directive = directive_by_adjacency.get(str(adjacency.id))
         passed, gate_reason, defects, tested = gate_by_adjacency[str(adjacency.id)]
         checked, overlap = False, ()
-        first_root, second_root = find(first), find(second)
+        first_root, second_root = find_root(parents, first), find_root(parents, second)
         a, b = placements[first_root], placements[second_root]
         flexible_join = directive is not None and (a is None or b is None)
         blocked_by = ()
@@ -346,7 +349,7 @@ def build_islands(context: Any, *, transitions=(), openings=()) -> IslandAssembl
 
     members: dict[str, list[str]] = {}
     for patch_id in parents:  # in source order: so come the islands, each by its first patch
-        members.setdefault(find(patch_id), []).append(patch_id)
+        members.setdefault(find_root(parents, patch_id), []).append(patch_id)
     tree = defaultdict(list)
     banks = {}
     for d in decisions:
@@ -359,7 +362,7 @@ def build_islands(context: Any, *, transitions=(), openings=()) -> IslandAssembl
     for i, d in enumerate(decisions):
         if d.outcome is not StitchOutcome.CYCLE:
             continue
-        root = find(d.first_patch_id)
+        root = find_root(parents, d.first_patch_id)
         path = _tree_path(paths, d.first_patch_id, d.second_patch_id)
         passed, gate_reason, _, tested = _gate(
             source, topology, d.chain_id, angle_by_source_vertex, cut_chains_by_vertex, border_vertices, sewn
@@ -382,7 +385,7 @@ def build_islands(context: Any, *, transitions=(), openings=()) -> IslandAssembl
     stitched_by_root = defaultdict(list)
     for decision in decisions:
         if decision.accepted:
-            stitched_by_root[find(decision.first_patch_id)].append(decision.chain_id)
+            stitched_by_root[find_root(parents, decision.first_patch_id)].append(decision.chain_id)
     islands = tuple(
         Island(f"island:{index}", tuple(members[root]), tuple(sorted(stitched_by_root[root])),
                tuple(sorted(closures[root])), _freeze_frame(placements[root], members[root]))
@@ -391,19 +394,19 @@ def build_islands(context: Any, *, transitions=(), openings=()) -> IslandAssembl
     return IslandAssembly(islands, tuple(decisions), tuple(sorted(refusals.items())))
 
 
-def _leaving_ends(context) -> set[str]:
+def _leaving_ends(context, relations) -> set[str]:
     """The end seams a declared form leaves (layer_4_features/form.py). Its rails carry their lines on and stay.
 
     An end is held where a relation of DD-56 that carries a parity and is not a corner, read over the declared
     corners, crosses the end Chain from a grouped line of the form to a run behind it that has a direction: a
-    supported line of pass 1 or a grouped line of another form. No region is read; an end not held is left. Both
+    supported line of pass 1 or a grouped line of another form. An end not held is left. Both
     ends are also left when both are square to the rails and measure two widths: one straight strip cannot hold both
     neighbours, and the strip keeps neither.
     """
     forms = context.feature_snapshot.forms if context.feature_snapshot else ()
     if not forms:
         return set()
-    relations, topology = form_relations(context), context.topology_snapshot
+    topology = context.topology_snapshot
     formed = {form.patch_id for form in forms}
     grouped = {run for p in relations.line_lattice.patches if p.patch_id in formed
                for line in p.lines if line.group is not None for run in line.run_ids}
@@ -413,9 +416,9 @@ def _leaving_ends(context) -> set[str]:
     for e in relations.patch_chain_directional_evidence:
         patch_of[e.id] = e.patch_id
         runs[e.patch_chain_id].append(e)
-    by_node, _ = node_steps(relations, context.geometry_facts, topology, context.source_snapshot)
     across = {(patch_of[x], r.hinge_chain_id, patch_of[y])
-              for found in by_node.values() for r in found if carries_a_direction(r) and r.hinge_chain_id is not None
+              for found in relations.line_lattice.node_relations.values() for r in found
+              if carries_a_direction(r) and r.hinge_chain_id is not None
               for x, y in ((r.first_run_id, r.second_run_id), (r.second_run_id, r.first_run_id))
               if x in grouped and (y in supported or y in grouped)}
     square = {pair for pair, corner in turns(relations.run_corner_relations).items() if corner.kind is RunCornerKind.RIGHT}

@@ -19,7 +19,7 @@ from scaffold_core.layer_3_relations.line_lattice import chain_order, source_ord
 from scaffold_core.layer_3_relations.model import RunCornerKind
 from scaffold_core.layer_3_relations.roundoff import development_residual, structural_match
 from scaffold_core.layer_3_relations.run_corners import turns
-from scaffold_core.layer_5_runtime.islands import is_rigid_seam, seam_rigidity
+from scaffold_core.layer_5_runtime.islands import find_root, is_rigid_seam, seam_rigidity
 from scaffold_core.user_filters.build import rib_preference
 from scaffold_core.user_filters.model import (
     RULE_BEVEL_WITH_ITS_SURFACES, RULE_VERTICAL_APART_FROM_HORIZONTAL,
@@ -169,13 +169,6 @@ def _equal(residual):
     return structural_match(residual, 0.)
 
 
-def _find(parent, item):
-    while parent[item] != item:
-        parent[item] = parent[parent[item]]
-        item = parent[item]
-    return item
-
-
 def _blocks(links):
     """The keys of the links (key, a, b) by blocks, the parts in which every two links lie on one simple cycle:
     Hopcroft and Tarjan over a graph with parallel links. Two parallel links are a cycle; a block of one is a bridge."""
@@ -247,7 +240,7 @@ def _keeper_order(context, panels, seams):
     return order, *first, tuple(dict.fromkeys(notes))
 
 
-def _panel_rings(context, structure):
+def _panel_rings(context, structure, rigidity=None):
     """Each ring of panels (DD-55) in source order, with its patches.
 
     Links: the seams without a directive between a patch without a frame and a frameless or rigid patch. A group, the
@@ -255,7 +248,8 @@ def _panel_rings(context, structure):
     the links: a simple cycle passes through both. The panels on such a cycle are the candidates for the keeper. Two
     panels of the group joined by a path of rigid seams no filter splits, through any rigid patches, make it no ring.
     """
-    top, rigidity = context.topology_snapshot, seam_rigidity(context)
+    top = context.topology_snapshot
+    rigidity = seam_rigidity(context) if rigidity is None else rigidity
     rigid, framed = rigidity.planar_patch_ids - rigidity.warped_patch_ids, framed_patch_ids(rigidity, structure)
     allowed = rigid | (top.patches.keys() - framed)
     directives = context.filter_snapshot.directives if context.filter_snapshot else ()
@@ -269,17 +263,17 @@ def _panel_rings(context, structure):
         if pair[0] == pair[1]:
             continue
         if is_rigid_seam(rigidity, a.chain_id, *pair) and (a.chain_id, frozenset(pair)) not in split:
-            paths[_find(paths, pair[0])] = _find(paths, pair[1])
+            paths[find_root(paths, pair[0])] = find_root(paths, pair[1])
         if allowed.issuperset(pair) and not rigid.issuperset(pair) and (a.chain_id, frozenset(pair)) not in said:
             links.append(a)
-            groups[_find(groups, pair[0])] = _find(groups, pair[1])
+            groups[find_root(groups, pair[0])] = find_root(groups, pair[1])
     candidates = set()
     for block in _blocks((a.id, a.first_patch_id, a.second_patch_id) for a in links):
         on = {p for a in links if a.id in block for p in (a.first_patch_id, a.second_patch_id) if p in rigid}
         candidates |= on if len(on) > 1 else set()
     by_group = defaultdict(list)
     for a in links:
-        by_group[_find(groups, a.first_patch_id)].append(a)
+        by_group[find_root(groups, a.first_patch_id)].append(a)
     rings = []
     for ring in by_group.values():
         members = {p for a in ring for p in (a.first_patch_id, a.second_patch_id)}
@@ -287,12 +281,12 @@ def _panel_rings(context, structure):
                                                                   (a.second_patch_id, a.first_patch_id))
                  if panel in rigid]  # (seam, panel, frameless patch)
         panels = sorted({p for _, p, _ in seams}, key=place.get)
-        if candidates.isdisjoint(panels) or len({_find(paths, p) for p in panels}) < len(panels):
+        if candidates.isdisjoint(panels) or len({find_root(paths, p) for p in panels}) < len(panels):
             continue
         loose = {p: p for p in members}
         for a in ring:
             if framed.isdisjoint((a.first_patch_id, a.second_patch_id)):
-                loose[_find(loose, a.first_patch_id)] = _find(loose, a.second_patch_id)
+                loose[find_root(loose, a.first_patch_id)] = find_root(loose, a.second_patch_id)
         rings.append((min(map(place.get, members)), seams, panels, loose, frozenset(members)))
     order = chain_order(top, context.source_snapshot)
     for _, seams, panels, loose, members in sorted(rings):  # source order: disjoint groups, a unique first place
@@ -305,9 +299,9 @@ def _panel_rings(context, structure):
             panels, notes = panels + more, tuple(dict.fromkeys(notes + later))
         touching = defaultdict(set)
         for _, panel, free in seams:
-            touching[_find(loose, free)].add(panel)
+            touching[find_root(loose, free)].add(panel)
         owner = {part: next(p for p in panels if p in near) for part, near in touching.items()}  # the keeper first
-        openings = sorted({a.chain_id for a, panel, free in seams if owner[_find(loose, free)] != panel}, key=order.get)
+        openings = sorted({a.chain_id for a, panel, free in seams if owner[find_root(loose, free)] != panel}, key=order.get)
         yield PanelRing(panels[0], tuple(panels[1:]), tuple(openings), key, tie, notes), members
 
 
@@ -408,7 +402,7 @@ def _wall_rings(context, structure):
     return rings
 
 
-def cycle_proposals(context, structure):
+def cycle_proposals(context, structure, rigidity=None):
     """Open each ring of panels, then choose where each other wall ring opens, once, even when both its rims
     return. It asks for no directive."""
     top = context.topology_snapshot
@@ -418,7 +412,7 @@ def cycle_proposals(context, structure):
                for t in structure.transitions if t.origin == "BEVEL"}
     bridges.update({t.strip.patch.id: {r.use.chain_id for r in t.rail_a + t.rail_b}
                     for t in structure.bevel_transitions if t.supported})
-    rings = tuple(_panel_rings(context, structure))
+    rings = tuple(_panel_rings(context, structure, rigidity))
     for ring, patches in rings:
         yield SeamProposal(proposal_scope(top, "PANEL_RING", patches, ring.openings), (), ring)
     for keys, rails in _wall_rings(context, structure).items():
