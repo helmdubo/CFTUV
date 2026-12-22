@@ -11,6 +11,7 @@ from mathutils import Vector
 
 from . import envelope_wall_cut as bridge
 from .envelope_decal_rebind import local_editable
+from .envelope_wall_records import RECORDS, follow_unwrap
 
 
 _MAP_MODES = "_cftuv_scaffold_modes_v1"
@@ -315,7 +316,8 @@ def _place_lines(notes):
     if far := sorted({key for code, key, _ in notes if code == "PLACE_ROUNDED"}):
         lines.append(f"Too far from 0,0 for fine detail: {', '.join(far)}. Move them closer and unwrap again. Ctrl+Z restores the old UVs")
     scales = [f"{detail:.3g}" for code, _, detail in notes if code == "PLACE_SCALED"]
-    return lines, "".join(f" | scale ×{s} on {scales.count(s)} placed islands" for s in dict.fromkeys(scales))
+    return lines, "".join(f" | scale ×{s} on {scales.count(s)} placed islands"  # Bevel and Inset blur the scale of the home
+                          for s in dict.fromkeys(scales) if s != "1")
 
 
 def _show(mesh, active, render, attribute):
@@ -387,6 +389,7 @@ def _unwrap(context, straighten_strips, trace):
     attribute = attrs.active.name if attrs.active else ""
     working, known, saved = _working(mesh), set(maps.keys()), {}
     modes = dict(mesh[_MAP_MODES]) if _MAP_MODES in mesh else None
+    cuts = mesh.get(RECORDS)
     try:
         target = maps.new(name="Scaffold", do_init=False)
         if target is None:
@@ -430,6 +433,8 @@ def _unwrap(context, straighten_strips, trace):
         for key in _homes(mesh) - live:
             attrs.remove(attrs[key])
         _show(mesh, target, render, attribute)
+        if cuts is not None:  # A cut reads the seams of the mesh, without the virtual ones of bevels.
+            follow_unwrap(mesh, api, api.read(context, include_face_strength=False))
         return status, "WARNING" if warnings else "INFO"
     except BaseException:
         if obj.mode == "OBJECT":
@@ -441,6 +446,8 @@ def _unwrap(context, straighten_strips, trace):
             mesh.pop(_MAP_MODES, None)
             if modes is not None:
                 mesh[_MAP_MODES] = modes
+            if cuts is not None:
+                mesh[RECORDS] = cuts
             for key in set(maps.keys()) - known:
                 maps.remove(maps[key])
             _show(mesh, prior, render, attribute)

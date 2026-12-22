@@ -1,5 +1,6 @@
 """blender -b --factory-startup --python-exit-code 1 --python tests/blender/test_wall_cut.py"""
 
+import json
 import math
 import sys
 import tempfile
@@ -8,10 +9,11 @@ from unittest.mock import patch
 
 import bmesh
 import bpy
-from mathutils import Matrix
+from mathutils import Matrix, Vector
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_decal_reopen as reopen  # noqa: E402
+import test_scaffold_panel as panel  # noqa: E402
 
 
 def _fixture(*, fresh=False):
@@ -195,7 +197,8 @@ def _history_state():
         uv=[tuple(loop[layer].uv) for face in bm.faces for loop in face.loops] if layer else None,
         homes={name: [tuple(loop[home]) for face in bm.faces for loop in face.loops]
                for name, home in layers.float_vector.items()},
-        flags=sorted(layers.bool.keys()), ids=sorted(bm.verts.layers.int.keys()),
+        flags={name: [loop[flag] for face in bm.faces for loop in face.loops] for name, flag in layers.bool.items()},
+        ids=sorted(bm.verts.layers.int.keys()),
         source={key: value.to_dict() if hasattr(value, "to_dict") else value for key, value in source.data.items()},
         children={o.name: reopen._state(o) for o in source.children},
         meshes=sorted(m.name for m in bpy.data.meshes),
@@ -241,6 +244,14 @@ def _history():
     print("WALL_HISTORY_OK", flush=True)
 
 
+def _unwrap(source, straighten=False):
+    """Button U or S on this object, from Edit Mode as well."""
+    assert bpy.ops.object.mode_set(mode="OBJECT") == {"FINISHED"}
+    panel._only(source)
+    assert bpy.ops.hotspotuv.unwrap_scaffold(straighten_strips=straighten) == {"FINISHED"}
+    return [tuple(p.vector) for p in source.data.uv_layers.active.uv]
+
+
 def _in_the_working_map():
     """The cut writes its wall without the scale of the setting, so the wall loses its home in that map, and only it.
 
@@ -253,14 +264,8 @@ def _in_the_working_map():
     settings.target_texel_density, settings.texture_size, settings.uv_scale = 512, 2048, 1.
     bpy.context.scene.hotspotuv_decal_mesh.uv_mapping_mode = "SCAFFOLD"
     bpy.context.scene.hotspotuv_decal_mesh.uv_height_mode = "OFF"
-
-    def unwrap(source):
-        assert bpy.ops.object.mode_set(mode="OBJECT") == {"FINISHED"}
-        assert bpy.ops.hotspotuv.unwrap_scaffold(straighten_strips=False) == {"FINISHED"}
-        return [tuple(p.vector) for p in source.data.uv_layers.active.uv]
-
     source = _fixture(fresh=True)
-    first = unwrap(source)
+    first = _unwrap(source)
     mesh = source.data
     wall = [i for p in mesh.polygons if abs(p.normal.z) < .5 and p.center.x > 3 for i in p.loop_indices]
     cap, = (p for p in mesh.polygons if p.normal.z > .5 and p.center.x > 3)
@@ -318,11 +323,337 @@ def _in_the_working_map():
     _same(_history_state(), after)
 
     source = bpy.context.active_object
-    again = unwrap(source)
+    again = _unwrap(source)
     assert [again[i] for i in wall] == [first[i] for i in wall] and again != after["uv"]
     assert [p for i, p in enumerate(again) if i not in wall] == [p for i, p in enumerate(laid) if i not in wall]
     assert len(source.data.uv_layers) == 1
     print("WALL_HOME_OK", flush=True)
+
+
+def _edit(source, corner):
+    panel._only(source)
+    reopen._enter_edge_selection(source, [])
+    _select(source, corner)
+
+
+def _cut(source, corner, target=None, **options):
+    """Open the wall here on the active map, whichever it is. Back to Object Mode, with the decal that follows."""
+    children = set(source.children)
+    _edit(source, corner)
+    assert bpy.ops.hotspotuv.move_wall_cut(confirmed=True, **options) == {"FINISHED"}
+    bpy.context.view_layer.update()
+    _check_cut(source, corner)
+    if options.get("create_decal"):
+        target, = set(source.children) - children
+        children.add(target)
+    assert set(source.children) == children
+    if target:
+        _check_decal(target, corner)
+    assert bpy.ops.object.mode_set(mode="OBJECT") == {"FINISHED"}
+    return target
+
+
+def _rows(source):
+    from cftuv import envelope_wall_records as records, mesh_identity
+
+    return records.read_records(source.data, source.data[mesh_identity.MESH_ID])
+
+
+def _will_not_cut(source, code, enter):
+    enter()
+    before = _history_state()
+    try:
+        bpy.ops.hotspotuv.move_wall_cut(confirmed=True)
+    except RuntimeError as exc:
+        assert code in str(exc), exc
+    else:
+        raise AssertionError(f"expected {code}")
+    _same(_history_state(), before)
+    assert bpy.ops.object.mode_set(mode="OBJECT") == {"FINISHED"}
+
+
+def _an_interrupt_leaves_nothing():
+    """Ctrl+C in the middle of the cut brings back the UVs, the pins, the home, the record and the decal, and goes on."""
+    from cftuv import envelope_wall_cut as cut
+
+    source = _fixture(fresh=True)
+    _unwrap(source)
+    _cut(source, (4, 1))
+    target = _cut(source, (1, -1), create_decal=True)
+    pins = source.data.uv_layers.active.pin
+    for i in range(0, len(pins), 3):
+        pins[i].value = True
+    _unwrap(source)
+    seen = []
+
+    def interrupt(*args, **kwargs):
+        seen.append(_history_state())
+        raise KeyboardInterrupt
+
+    writer = cut._write_records
+
+    def written(*args):
+        writer(*args)
+        interrupt()
+
+    # (6, 1) has no decal yet, (1, 1) moves the one there is. Every place is past the write of the UVs.
+    for corner, create, name, stop, more in (
+            ((6, 1), False, "_verify_uv", interrupt, ()),
+            ((6, 1), False, "_include_mesh_record_in_undo", interrupt, {"source"}),
+            ((6, 1), True, "_write_records", written, {"source", "children", "meshes"}),
+            ((1, 1), False, "_write_records", written, {"source", "children"})):
+        _edit(source, corner)
+        before = _history_state()
+        with patch.object(cut, name, side_effect=stop):
+            try:
+                cut.move(bpy.context, create_decal=create)
+            except KeyboardInterrupt:
+                pass
+            else:
+                raise AssertionError("the interrupt was swallowed")
+        spoiled = seen.pop()
+        assert not seen and all(spoiled[key] != before[key] for key in {"uv", "homes", *more}), (name, corner)
+        _same(_history_state(), before)
+        bpy.ops.object.mode_set(mode="OBJECT")
+    assert set(source.children) == {target}
+    assert _cut(source, (1, 1), target) == target
+    print("WALL_INTERRUPT_OK", flush=True)
+
+
+def _after_an_unwrap():
+    """An accepted U or S is no edit by hand. Both walls take its map and UVs, so each can be cut again."""
+    from cftuv import envelope_wall_records as records
+
+    for fresh in (True, False):  # in the working map, or in a map of the artist, and the press makes the working one
+        for straighten in (False, True):
+            source = _fixture(fresh=fresh)
+            if fresh:
+                _unwrap(source)
+            else:
+                source, _ = source
+            laid = source.data.uv_layers.active.name
+            _cut(source, (4, 1))
+            target = _cut(source, (1, -1), create_decal=True)
+            old, whole = _rows(source), panel._whole(source.data)
+            assert len(old) == 2 and {row["layer"] for row in old.values()} == {laid}
+            assert (laid == "Scaffold") is fresh
+            _unwrap(source, straighten)
+            new = _rows(source)
+            assert new.keys() == old.keys() and len(source.data.uv_layers) == (1 if fresh else 3)
+            for key, row in new.items():
+                assert row["layer"] == "Scaffold" and row["uv"] != old[key]["uv"]
+                assert row == {**old[key], "layer": row["layer"], "uv": row["uv"]}
+            if not fresh:  # what the artist had is not touched
+                assert all(panel._whole(source.data)["attrs"][name] == whole["attrs"][name] for name in ("Lightmap", "Wall"))
+            _cut(source, (6, -1))
+            assert _cut(source, (1, 1), target) == target
+            _unwrap(source, not straighten)
+            _cut(source, (6, -1))  # the same place once more
+
+            # An edit after the press is by hand.
+            _unwrap(source, straighten)
+            wall = next(p for p in source.data.polygons if abs(p.normal.z) < .5 and p.center.x > 3)
+            source.data.uv_layers.active.uv[wall.loop_start].vector.x += .125
+            _will_not_cut(source, "WALL_CUT_UV_EDITED", lambda: _edit(source, (4, 1)))
+            _cut(source, (1, -1), target)  # the other wall was not edited
+
+    # A copy keeps the record of its original until it is separated. The press on it counts all the same.
+    _unwrap(source)
+    _cut(source, (4, 1))
+    copy = source.copy()
+    copy.data = source.data.copy()
+    bpy.context.scene.collection.objects.link(copy)
+    for child in source.children:
+        twin = child.copy()
+        twin.data, twin.parent = child.data.copy(), copy
+        bpy.context.scene.collection.objects.link(twin)
+    assert copy.data[records.RECORDS] == source.data[records.RECORDS]
+    laid = panel._uv(copy.data)
+    assert _unwrap(copy) != laid
+    assert bpy.ops.hotspotuv.separate_wall_copy(confirmed=True) == {"FINISHED"}
+    _cut(copy, (4, 1))
+    print("WALL_AFTER_UNWRAP_OK", flush=True)
+
+
+THIRD = 1 / 3
+
+
+def _belt(*, window=False, chamfer=False):
+    """One cube with a seam on every edge. Its faces are cut in nine and the middle of one wall is open, or one of the
+    corners is a bevel without a seam."""
+    reopen.bevel._clean()
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=2.)
+    corner, = (e for e in bm.edges if all(v.co.x > 0 and v.co.y > 0 for v in e.verts))
+    if chamfer:
+        bmesh.ops.bevel(bm, geom=[corner], offset=.2, segments=1, profile=.5, affect="EDGES", face_strength_mode="ALL")
+    for edge in bm.edges:
+        edge.seam = any(abs(f.normal.z) > .5 for f in edge.link_faces) or all(
+            abs(abs(v.co.x) - 1) + abs(abs(v.co.y) - 1) < 1e-6 for v in edge.verts)
+    for normal in ((1, 0, 0), (0, 1, 0), (0, 0, 1)) if window else ():
+        for sign in (-1, 1):
+            bmesh.ops.bisect_plane(bm, geom=[*bm.verts, *bm.edges, *bm.faces], plane_no=normal,
+                                   plane_co=[sign * THIRD * c for c in normal])
+    if window:
+        middle, = (f for f in bm.faces if (f.calc_center_median() - Vector((-1, 0, 0))).length < 1e-5)
+        bmesh.ops.delete(bm, geom=[middle], context="FACES")
+    bm.normal_update()
+    mesh = bpy.data.meshes.new("Belt")
+    bm.to_mesh(mesh)
+    bm.free()
+    source = bpy.data.objects.new("Belt", mesh)
+    bpy.context.scene.collection.objects.link(source)
+    panel._only(source)
+    return source
+
+
+def _edit_belt(source, x, y):
+    panel._only(source)
+    reopen._enter_edge_selection(source, [])
+    bpy.ops.mesh.select_all(action="DESELECT")
+    bm = bmesh.from_edit_mesh(source.data)
+    edges = [e for e in bm.edges if all((v.co - Vector((x, y, v.co.z))).length < 1e-6 for v in e.verts)]
+    assert edges and all(e.seam for e in edges)
+    edges[0].select_set(True)
+    bmesh.update_edit_mesh(source.data, destructive=False)
+
+
+def _a_wall_that_changed():
+    """The record of a wall that is no longer the same, or is damaged, stays as it is and does not stop the press."""
+    from cftuv import envelope_wall_records as records
+
+    def seam(mesh, a, b):
+        def ends(edge):
+            return sorted(tuple(round(c, 4) for c in mesh.vertices[i].co) for i in edge.vertices)
+
+        edge, = (e for e in mesh.edges if ends(e) == sorted(tuple(round(c, 4) for c in p) for p in (a, b)))
+        assert not edge.use_seam
+        edge.use_seam = True
+
+    def cut(source, x, y):
+        _edit_belt(source, x, y)
+        assert bpy.ops.hotspotuv.move_wall_cut(confirmed=True) == {"FINISHED"}
+        assert bpy.ops.object.mode_set(mode="OBJECT") == {"FINISHED"}
+
+    halves = tuple(((THIRD, -1, a), (THIRD, -1, b)) for a, b in ((-1, -THIRD), (-THIRD, THIRD), (THIRD, 1)))
+    # From the window to the corner: the faces of the wall stay together, but the joint at that corner is in two.
+    spur = (((-1, -1, THIRD), (-1, -THIRD, THIRD)),)
+    for added, code in ((halves, "WALL_CUT_SCOPE_CHANGED"), (spur, "WALL_CUT_NOT_A_CLOSED_BELT")):
+        source = _belt(window=True)
+        _unwrap(source)
+        cut(source, 1, 1)
+        old = source.data[records.RECORDS]
+        _unwrap(source)
+        assert source.data[records.RECORDS] != old
+        cut(source, 1, -1)
+        old = source.data[records.RECORDS]
+        for ends in added:
+            seam(source.data, *ends)
+        for straighten in (False, True):
+            _unwrap(source, straighten)
+            assert source.data[records.RECORDS] == old
+        _will_not_cut(source, code, lambda: _edit_belt(source, 1, 1))
+
+    # One wall that changed does not hold the other one back.
+    source = _fixture(fresh=True)
+    _unwrap(source)
+    _cut(source, (4, 1))
+    _cut(source, (1, 1))
+    old = _rows(source)
+    mesh = source.data
+    corner, = (e.index for e in mesh.edges if all(mesh.vertices[i].co.xy[:] == (6., 1.) for i in e.vertices))
+    mesh.edges[corner].use_seam = False
+    _unwrap(source)
+    new = _rows(source)
+    assert new.keys() == old.keys() and [new[key] != old[key] for key in old].count(True) == 1
+    mesh.edges[corner].use_seam = True  # as the cut saw it, but the UVs came in between. One more press and it can be cut
+    _cut(source, (1, -1))
+    _will_not_cut(source, "WALL_CUT_UV_EDITED", lambda: _edit(source, (6, -1)))
+    _unwrap(source)
+    _cut(source, (6, -1))
+
+    # Damaged: nothing in it can be trusted, and a press is not the place to say so.
+    data = json.loads(mesh[records.RECORDS])
+    for damaged in (json.dumps(dict(data, checksum="0" * 32)), "", 7):
+        mesh[records.RECORDS] = damaged
+        for straighten in (False, True):
+            _unwrap(source, straighten)
+            assert mesh[records.RECORDS] == damaged
+
+    # A bevel is a virtual cut for the unwrap alone. The wall is as the cut saw it.
+    source = _belt(chamfer=True)
+    _unwrap(source)
+    cut(source, -1, -1)
+    old = source.data[records.RECORDS]
+    _unwrap(source)
+    assert source.data[records.RECORDS] != old
+    cut(source, -1, 1)
+    print("WALL_CHANGED_OK", flush=True)
+
+
+def _record_and_map_are_one():
+    """The record goes back with the map, the home and the mode: after an error, after an interrupt and with Ctrl+Z."""
+    from cftuv import envelope_wall_records as records, scaffold_uv_operator as uv
+
+    source = _fixture(fresh=True)
+    _unwrap(source)
+    _cut(source, (4, 1))
+    _cut(source, (1, 1))
+    mesh = source.data
+    cap = next(p for p in mesh.polygons if p.normal.z > .5)
+    for i in cap.loop_indices:
+        mesh.uv_layers.active.uv[i].vector.x += 9.
+    follow, whole = uv.follow_unwrap, panel._whole(mesh)
+
+    def press(error, stop):
+        """Raise once the rows are written, or at a line on the way there. Count these lines.
+
+        The error is made on the spot: a kept one keeps its frames, and with them the BMesh."""
+        lines = []
+
+        def step(frame, event, _):
+            if event == "line":
+                lines.append(frame.f_lineno)
+                if len(lines) == stop:
+                    raise error("STOPPED")
+            return step
+
+        def last(*args):
+            sys.settrace(lambda frame, event, arg: step if frame.f_code is follow.__code__ else None)
+            try:
+                follow(*args)
+            finally:
+                sys.settrace(None)
+            assert mesh[records.RECORDS] != whole["props"][records.RECORDS]
+            if error and not stop:
+                raise error("STOPPED")
+
+        with patch.object(uv, "follow_unwrap", side_effect=last):
+            try:
+                assert bpy.ops.hotspotuv.unwrap_scaffold(straighten_strips=True) == {"FINISHED"} and not error
+            except RuntimeError as exc:
+                assert error and "STOPPED" in str(exc), exc
+        return len(lines)
+
+    for error in (RuntimeError, KeyboardInterrupt):
+        count = press(error, None)
+        assert count > 12 and panel._whole(mesh) == whole
+    for stop in range(1, count + 1):
+        press(KeyboardInterrupt, stop)
+        assert panel._whole(mesh) == whole, stop
+
+    bpy.ops.ed.undo_push(message="Before the press")
+    press(None, None)
+    bpy.ops.ed.undo_push(message="After the press")
+    after = panel._whole(mesh)
+    assert all(after[key] != whole[key] for key in ("attrs", "props"))
+    assert bpy.ops.ed.undo() == {"FINISHED"}
+    assert panel._whole(bpy.context.active_object.data) == whole
+    assert bpy.ops.ed.redo() == {"FINISHED"}
+    source = bpy.context.active_object
+    assert panel._whole(source.data) == after
+    _cut(source, (4, -1))
+    print("WALL_RECORD_ROLLBACK_OK", flush=True)
 
 
 def _dialog(source):
@@ -464,6 +795,10 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory(prefix="wall-cut-") as directory:
             _history()
             _in_the_working_map()
+            _an_interrupt_leaves_nothing()
+            _after_an_unwrap()
+            _a_wall_that_changed()
+            _record_and_map_are_one()
             _run(Path(directory) / "rooms.blend")
             _height_and_outer_edge()
     finally:

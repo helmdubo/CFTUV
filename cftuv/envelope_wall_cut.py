@@ -280,7 +280,7 @@ def _editing(obj, bm, identity, faces):
         for loop, _ in homes:  # The cut has no scale of the setting: the next unwrap sets the wall by height again.
             loop[home] = (0., 0., 0.)
         yield restore_selection
-    except Exception:
+    except BaseException:
         for loop, row in homes:
             loop[home] = row
         if old is None and records.RECORDS in data:
@@ -334,7 +334,7 @@ def _commit(context, source, bm, result, wall, identity, create_decal, layout=No
                 restore_selection()
                 if not stage:
                     _include_mesh_record_in_undo()
-    except Exception:
+    except BaseException:
         if stage:
             stage.rollback()
         raise
