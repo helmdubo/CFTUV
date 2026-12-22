@@ -27,6 +27,7 @@ from scaffold_core.tests.fixtures.capped_prism import make_capped_square_prism_a
 from scaffold_core.tests.fixtures.strip_patches import _mesh as _named_mesh
 from scaffold_core.tests.test_bevel_joins import _corner
 from scaffold_core.tests.test_lattice_invariance import premise, relations, solve, without_step
+from scaffold_core.tests.test_mesh_lines import mesh_lines, step_relations
 from scaffold_core.tests.test_slope_bands import _pitch
 from scaffold_core.user_filters.model import (
     FilterOptions, PatchClassRule, RULE_BEVEL_WITH_ITS_SURFACES, RULE_PREFER_HORIZONTAL, SeamDirectiveKind,
@@ -202,9 +203,9 @@ def test_a_ring_of_walls_that_are_not_planar_opens_at_the_corner_of_the_flat_rin
         for i in range(4):
             b, m, side = (source.vertices[k].position for k in (f"b{i}", f"m{i}", f"b{(i + 1) % 4}"))
             over.append((acos(dist(b, side) / 2 / dist(b, m)) + acos(1.5 / dist(b, m)) - pi / 2) / 1e-4)
-        ring, = context.relation_snapshot.line_lattice.rings
-        assert len(ring.relations) == 4
-        for r in ring.relations:
+        (walk, closed), = [(ids, closed) for ids, closed in mesh_lines(context.relation_snapshot) if closed]
+        assert len(walk) == 4  # only the bottom rim returns
+        for r in step_relations(context.relation_snapshot, walk, closed):
             i = int(r.node_id[-1])
             assert r.closure.residual / 1e-4 == pytest.approx(over[i - 1] + over[i], abs=1e-6)
             premise(1. < r.closure.residual / 1e-4 < 10. if rise else r.closure.exact, "1 to 10 tau off, or flat")
@@ -263,11 +264,14 @@ def test_wall_rings_open_in_source_order_not_in_the_order_of_ids():
         assert cycle_openings(plan_quilts(other)) == openings
 
 
-def test_a_ring_of_the_lattice_that_is_no_line_of_one_family_is_left_to_the_joins():
-    # The walls of a closed box are rings of the lattice three ways, but the line of a rim stops at every corner,
-    # where the cap behind it turns (DD-56).
+def test_a_ring_of_spines_that_is_no_line_of_the_lattice_is_left_to_the_joins():
+    # The spines of a closed box close six times round it, but the line of a rim stops at every corner, where the
+    # cap behind it turns (DD-56): no line returns, and no ring is opened.
     context, plan, result = solve(make_capped_square_prism_all_seams_source())
-    assert len(context.relation_snapshot.line_lattice.rings) == 6
+    spines = surface_spines(context, inspect_chain_structure(context))
+    assert sum(s.status == "CLOSED" for s in spines if len(s.uses) > 1) == 6
+    assert not context.relation_snapshot.line_lattice.following
+    assert not any(closed for _, closed in mesh_lines(context.relation_snapshot))
     assert cycle_openings(plan) == ()
 
 

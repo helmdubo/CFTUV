@@ -466,8 +466,10 @@ def _overlay_view():
     view = inspect_lattice(context, inspect_chain_structure(context))
     broken = {u.id for loop in loop_sides(context) for u, status in zip(loop.uses, loop.side_status)
               if status == "NOT_ONE_SURFACE_LINE"}
+    group = {run: line.group for patch in view.mesh.patches for line in patch.lines for run in line.run_ids}
+    assert group
     grouped = {e.patch_chain_id for e in context.relation_snapshot.patch_chain_directional_evidence
-               if view.mesh.group_by_run.get(e.id) is not None}
+               if group.get(e.id) is not None}
     premise(broken & grouped, "a pChain that is not one surface line has runs with a group")
     return context, view
 

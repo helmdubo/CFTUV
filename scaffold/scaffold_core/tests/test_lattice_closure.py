@@ -17,16 +17,17 @@ from math import atan2, cos, dist, isclose, pi, radians, sin
 import pytest
 
 from scaffold_core.layer_3_relations import roundoff
-from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind as Kind, walks
+from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind as Kind
 from scaffold_core.layer_3_relations.model import PatchChainEndpointRole as Role, RunCornerKind
 from scaffold_core.layer_3_relations.run_corners import build_run_corner_relations
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
-from scaffold_core.pipeline.display.inspection import inspect_lattice, inspect_nodes
+from scaffold_core.pipeline.display.inspection import inspect_nodes
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.strip_patches import _mesh
 from scaffold_core.tests.test_lattice_invariance import (
     moved, premise, relations,
 )
+from scaffold_core.tests.test_mesh_lines import mesh_lines, step_relations
 
 TAU = 1e-4  # the structural tolerance, written out: the tests do not read it from the rule
 RIGHT, STRAIGHT = RunCornerKind.RIGHT, RunCornerKind.STRAIGHT
@@ -295,11 +296,18 @@ def test_a_corner_is_the_one_sector_between_a_run_and_the_next_one_of_its_loop(n
     assert len(found) == len(set(found.values())) == len(sheet.runs)
     turned = sum(pi - c.interior_angle_sum for c in rel.run_corner_relations)
     assert isclose(turned, 2. * pi * (2 - len(loops)), abs_tol=1e-9)
-    # All the lines are level or upright: two groups, no contradiction.
+    # All the lines are level or upright: the groups of the patch are two, no support holds a contradiction, and a
+    # pair at a node that carries has parity 0 exactly when its two runs are both level or both upright.
     mesh = rel.line_lattice
-    groups = {group: {round(abs(sin(_heading(sheet, sheet.runs[run])))) for run, g in mesh.group_by_run.items() if g == group}
-              for group in set(mesh.group_by_run.values())}
-    assert mesh.odd_cycles == () and groups in ({0: {0}, 1: {1}}, {0: {1}, 1: {0}})
+    upright = {run: round(abs(sin(_heading(sheet, e)))) for run, e in sheet.runs.items()}
+    patch, = mesh.patches
+    group_of = {run: line.group for line in patch.lines for run in line.run_ids}
+    groups = {group: {upright[run] for run, g in group_of.items() if g == group} for group in set(group_of.values())}
+    assert groups in ({0: {0}, 1: {1}}, {0: {1}, 1: {0}})
+    assert patch.supports and all(support.odd_cycle is None for support in patch.supports)
+    carrying = [r for found in mesh.node_relations.values() for r in found if r.carries]
+    assert {r.parity for r in carrying} == {0, 1}
+    assert all(r.parity == int(upright[r.first_run_id] != upright[r.second_run_id]) for r in carrying)
 
 
 @pytest.mark.parametrize("mirrored", (False, True))
@@ -562,18 +570,15 @@ def test_the_pairs_of_a_tapered_ring_close_by_the_turn_of_its_flat_walls():
                    for i, (x, y) in enumerate(plan)})
     faces = {f"w{i}": (f"b{i}", f"b{(i + 1) % 4}", f"t{(i + 1) % 4}", f"t{i}") for i in range(4)}
     context = run_pass_1_relations(run_pass_0(_mesh("tapered", points, faces, [(f"b{i}", f"t{i}") for i in range(4)])))
-    mesh = inspect_lattice(context, inspect_chain_structure(context)).mesh
-    runs = {e.id: e for e in context.relation_snapshot.patch_chain_directional_evidence}
+    snapshot = context.relation_snapshot
+    runs = {e.id: e for e in snapshot.patch_chain_directional_evidence}
     lean = atan2(inset, dist((0., 0.), (2., inset)))
-    relations = [r for pairs in mesh.node_relations.values() for r in pairs]
-    lines = [run for p in mesh.patches for line in p.lines for run in line.run_ids]
-    rings = [ids for ids, returns in walks(lines, {run: into for run, (into, _) in mesh.following.items()}) if returns]
+    rings = [ids for ids, returns in mesh_lines(snapshot) if returns]
     assert sorted(len(ring) for ring in rings) == [4, 4]
     for ring in rings:
         corners = [points[runs[run].start_source_vertex_id][:2] for run in ring]
         area = sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(corners, corners[1:] + corners[:1]))
         assert area != 0.
-        for arriving, leaving in zip(ring, ring[1:] + ring[:1]):
+        for arriving, leaving, step in zip(ring, ring[1:] + ring[:1], step_relations(snapshot, ring, True)):
             assert runs[arriving].end_source_vertex_id == runs[leaving].start_source_vertex_id
-            step, = [r for r in relations if {r.first_run_id, r.second_run_id} == {arriving, leaving}]
             assert isclose(step.closure.angle, pi - (2. if area > 0. else -2.) * lean, rel_tol=1e-9)

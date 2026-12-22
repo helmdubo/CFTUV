@@ -48,6 +48,17 @@ def mesh_lines(relations, cut=()):
     return list(walks([e.id for e in relations.patch_chain_directional_evidence], following))
 
 
+def step_relations(relations, walk, closed):
+    """The stored relation of each step of a walk (run ids in walk order), the closing step too when it is closed:
+    the one pair of node relations that holds both runs of the step."""
+    stored = [r for found in relations.line_lattice.node_relations.values() for r in found]
+    steps = list(zip(walk, walk[1:])) + ([(walk[-1], walk[0])] if closed else [])
+    assert steps
+    found = [[r for r in stored if {r.first_run_id, r.second_run_id} == {a, b}] for a, b in steps]
+    assert all(len(pair) == 1 for pair in found)
+    return [pair[0] for pair in found]
+
+
 def _summary(relations):
     """The lines of more than one run: (number of runs, patches, closed), sorted."""
     patch = {e.id: str(e.patch_id).removeprefix("patch:seed:") for e in relations.patch_chain_directional_evidence}
@@ -112,7 +123,6 @@ def test_a_rim_turns_with_the_lid_behind_it():
     straight = [r for found in lattice.node_relations.values() for r in found
                 if r.kind is LatticeRelationKind.ACROSS_HINGE and r.angle_kind is RunCornerKind.STRAIGHT]
     assert straight and all(r.carries for r in straight) and not lattice.following
-    assert lattice.rings  # the pairs still carry, so the box still has its rings
 
 
 @pytest.mark.parametrize("flips", [(False, False), (False, True), (True, False), (True, True)])

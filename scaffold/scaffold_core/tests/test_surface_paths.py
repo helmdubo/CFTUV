@@ -12,6 +12,8 @@ from math import cos, pi, sin
 
 import pytest
 
+from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind as Kind
+from scaffold_core.layer_3_relations.model import RunCornerKind
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.display.openings import through_openings
 from scaffold_core.pipeline.display.spines import surface_spines
@@ -149,17 +151,25 @@ def _open_box():
     (make_capped_square_prism_all_seams_source, 6, 0),    # a box cut into its six faces
     (_open_box, 1, 0),                                    # its rim is a straight line around one patch
 ])
-def test_a_spine_never_branches_and_closes_only_along_a_ring_of_the_lattice(make, closed, opened):
+def test_a_spine_never_branches_and_closes_only_where_the_lattice_holds_its_uses_together(make, closed, opened):
     ctx = run_pass_1_relations(run_pass_0(make()))
     graph = inspect_chain_structure(ctx)
     relations = ctx.relation_snapshot
     paths = [s for s in surface_spines(ctx, graph) if len(s.uses) > 1]
     assert [sum(s.status == status for s in paths) for status in ("CLOSED", "OPEN")] == [closed, opened]
-    owner = {e.id: e.patch_chain_id for e in relations.patch_chain_directional_evidence}
-    runs = {line.id: line.run_ids for patch in relations.line_lattice.patches for line in patch.lines}
-    rings = {frozenset(owner[run] for line in ring.line_ids for run in runs[line])
-             for ring in relations.line_lattice.rings}
-    assert {frozenset(u.id for u in s.uses) for s in paths if s.status == "CLOSED"} == rings
+    # Each step of a closed spine, the closing one too, is a straight pair that carries its group on: across a hinge,
+    # or a corner of one patch.
+    joined = 0
+    for spine in (s for s in paths if s.status == "CLOSED"):
+        for a, b in zip(spine.uses, spine.uses[1:] + spine.uses[:1]):
+            links = [l for l in graph.links if (l.before.id, l.after.id) == (a.id, b.id)]
+            assert links
+            for link in links:
+                r = link.relation
+                assert r is not None and (r.kind, r.angle_kind, r.carries, r.parity) == (
+                    Kind.CORNER if link.hinge is None else Kind.ACROSS_HINGE, RunCornerKind.STRAIGHT, True, 0)
+            joined += 1
+    assert joined >= closed
     members = [(u.id, z.key if z else None) for s in surface_spines(ctx, graph) for u, z in s.portions()]
     assert len(members) == len(set(members))
     steps = {(a.id, b.id) for s in paths for a, b in zip(s.uses, s.uses[1:] + s.uses[:s.status == "CLOSED"])}
