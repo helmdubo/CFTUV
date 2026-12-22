@@ -1,5 +1,7 @@
 """Build a separate whole-object Scaffold UV map without changing scene settings."""
 
+import hashlib
+import re
 from dataclasses import asdict, replace
 from math import fsum
 
@@ -13,13 +15,32 @@ from .envelope_decal_rebind import local_editable
 _MAP_MODES = "_cftuv_scaffold_modes_v1"
 
 
+def _names(name, slot):
+    # The slot is in the digest: a copy that takes an old name in a new slot gets another key.
+    digest = hashlib.blake2s(f"{slot}/{name}".encode("utf8"), digest_size=12).hexdigest()
+    return ".cftuv_ref_" + digest, ".cftuv_last_" + digest
+
+
 def _layer_key(layer, slot):
-    from .scaffold_uv_marks import _names
     return _names(layer.name, slot)[0]
 
 
+def _drop_old_marks(mesh):
+    """Old scenes carry hidden pairs of the UV marks the product had. Nothing reads them."""
+    attrs = mesh.attributes
+    active = attrs.active.name if attrs.active else ""
+    vectors = [a.name for a in attrs if (a.data_type, a.domain) == ("FLOAT_VECTOR", "CORNER")]
+    for ref in vectors:
+        last = ref.replace("_ref_", "_last_")
+        if re.fullmatch(r"\.cftuv_ref_[0-9a-f]{24}", ref) and last in vectors:
+            attrs.remove(attrs[ref])
+            attrs.remove(attrs[last])
+    if active in attrs:
+        attrs.active_index = attrs.find(active)
+
+
 def inspection_mode(mesh):
-    """Unmarked maps use Unwrap. The map key follows the UV marks' name and slot."""
+    """A map unwrapped by Straighten (S) reads as Straighten; any other map as Unwrap."""
     layers = mesh.uv_layers
     if layers.active is None:
         return False
@@ -172,10 +193,7 @@ def _verify(api, mesh, plan, result, info, notes, trace):
     if (prior and not failed and broken and broken < wanted and broken.isdisjoint(coupled)
             and not plan.binding):
         retained = {k: dict(flipped=quality[k].flipped, collapsed=quality[k].collapsed) for k in broken}
-        previous, indices = api.retain(mesh, result, broken, prior)
-        quality.update(previous)
-        if info.get("strip_marks"):
-            info["strip_marks"] = tuple(m for m in info["strip_marks"] if m[0] not in indices)
+        quality.update(api.retain(mesh, result, broken, prior))
         for key in broken:
             charts[key] = dict(aligned=False, reason="RETAINED_PREVIOUS_UV")
         if info.get("layout"):
@@ -288,11 +306,6 @@ def _unwrap(context, straighten_strips, trace):
         raise ValueError("SCAFFOLD_UV_NO_FREE_MAP")
     name = target.name
     try:
-        from .scaffold_uv_marks import ensure_fresh_name, seed_grid
-        try:
-            ensure_fresh_name(mesh, target)
-        finally:
-            name = target.name
         maps.active = target
         with api.stage(context, result, preserve_flags=True, layout=layout, **fill_options) as info:
             pass
@@ -311,13 +324,12 @@ def _unwrap(context, straighten_strips, trace):
         status, summary = _unwrap_status(name, info, bevel_status, rows_info, warnings)
         if render:
             maps[render].active_render = True
-        if info.get("strip_marks"):
-            seed_grid(mesh, info["strip_marks"])
         if trace is not None:
             reason = "Verified with quality warnings" if issues else "Verified all quilts"
             trace.accept(plan.context, binding, result, reason, belt=plan.belt, quilt_plan=plan)
             trace.publish(info, rows_info, warnings, summary)
         _record_mode(mesh, straighten_strips)
+        _drop_old_marks(mesh)
     except Exception:
         if obj.mode == "OBJECT" and name in maps:
             maps.remove(maps[name])

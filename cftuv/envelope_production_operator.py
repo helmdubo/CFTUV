@@ -89,7 +89,6 @@ from .envelope_wall_operator import HOTSPOTUV_OT_MoveWallCut, HOTSPOTUV_OT_Separ
 from .scaffold_uv_operator import HOTSPOTUV_OT_UnwrapScaffold
 from .scaffold_graph import HOTSPOTUV_OT_InspectUVGraph
 from .scaffold_overlay import HOTSPOTUV_OT_StructureOverlay, close as close_structure_overlay, recovery_handlers
-from .scaffold_uv_marks import HOTSPOTUV_OT_ScaffoldMark, HOTSPOTUV_PT_ScaffoldRefine
 from .envelope_width_adjust import WIDTH_NOT_POSITIVE, width_refusal
 from .envelope_width_live import remember_build, schedule_idle_preparation, tag_view3d_redraw
 from .envelope_width_mesh_preview import build_sample, capture_ownership, note_button_display, sample_key
@@ -700,7 +699,6 @@ def _both_status(face_build, arrays, receipt, wings_off: str, split=None) -> str
 _CLASSES = (HOTSPOTUV_DecalMeshSettings, HOTSPOTUV_OT_BuildEnvelopeDecalMesh, HOTSPOTUV_OT_RebindDecal, HOTSPOTUV_OT_MoveWallCut,
             HOTSPOTUV_OT_SeparateWallCopy,
             HOTSPOTUV_OT_UnwrapScaffold, HOTSPOTUV_OT_InspectUVGraph, HOTSPOTUV_OT_StructureOverlay,
-            HOTSPOTUV_OT_ScaffoldMark, HOTSPOTUV_PT_ScaffoldRefine,
             HOTSPOTUV_OT_SelectBevelFaces, HOTSPOTUV_OT_SeamBevel, HOTSPOTUV_OT_ReviewBevel, HOTSPOTUV_OT_BevelRole)
 
 

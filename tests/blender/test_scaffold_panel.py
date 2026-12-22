@@ -35,6 +35,12 @@ def _controls():
         assert hasattr(*call.args[:2]), call
     props = {c.args[1] for c in ui.prop.call_args_list}
     ops = {c.args[0] for c in ui.operator.call_args_list}
+    assert ops
+    for idname in ops:  # a button of an operator that is not registered draws and does nothing
+        module, name = idname.split(".")
+        getattr(getattr(bpy.ops, module), name).get_rna_type()
+    panels = [c for c in bpy.types.Panel.__subclasses__() if c.__module__.startswith("cftuv")]
+    assert panels and not [c.__name__ for c in panels if c.bl_space_type == "IMAGE_EDITOR"]
     ctx = bpy.context
     edit = ctx.mode == "EDIT_MESH"
     assert ("hotspotuv.structure_overlay" in ops) == (ctx.scene.hotspotuv_decal_mesh.uv_mapping_mode == "SCAFFOLD")
@@ -54,12 +60,11 @@ def _controls():
     if ctx.scene.hotspotuv_decal_mesh.uv_mapping_mode == "LEGACY":
         assert {"straighten_strips", "phase1_make_seams_by_sharp"} <= props
         assert ("uv_height_mode" in props) == edge_mode
-        assert "hotspotuv.solve_phase1_preview" in ops and "hotspotuv.scaffold_mark" not in ops
+        assert "hotspotuv.solve_phase1_preview" in ops
         assert not buttons
         return []
     assert not props.intersection({"straighten_strips", "phase1_make_seams_by_sharp", "uv_height_mode"})
     assert "hotspotuv.solve_phase1_preview" not in ops
-    assert ("hotspotuv.scaffold_mark" in ops) == edit
     assert [(label, op.straighten_strips) for label, op in buttons] == [
         ("Unwrap", False), ("Unwrap + Straighten Strips", True),
     ]
@@ -483,8 +488,6 @@ def _overlay(mesh):
 
 
 def _run():
-    from cftuv.scaffold_uv_marks import HOTSPOTUV_PT_ScaffoldRefine as refine
-
     uv = bpy.context.scene.hotspotuv_decal_mesh
     assert uv.uv_mapping_mode == "LEGACY"
     _controls()
@@ -526,13 +529,8 @@ def _run():
     uv.uv_mapping_mode = "LEGACY"
     _controls()
     assert bpy.ops.hotspotuv.move_wall_cut.poll()
-    ctx = SimpleNamespace(mode=bpy.context.mode, space_data=SimpleNamespace(mode="UV"), scene=bpy.context.scene)
-    assert not refine.poll(ctx)
     uv.uv_mapping_mode = "SCAFFOLD"
     _controls()
-    assert refine.poll(ctx)
-    ctx.space_data.mode = "VIEW"
-    assert not refine.poll(ctx)
     bpy.context.tool_settings.mesh_select_mode = (False, False, True)
     bpy.context.scene.hotspotuv_hotspot.enabled = True
     for mode in ("LEGACY", "SCAFFOLD"):
@@ -573,6 +571,58 @@ def _run():
         assert solve.call_count == 2
     _buttons(mesh)
     _automatic_bevels()
+
+
+def _old_marks_are_taken_off():
+    """The hidden pairs of the UV marks the product had leave with an accepted press, and only with it."""
+    from cftuv import envelope_wall_cut as bridge, scaffold_uv_operator as unwrap
+
+    def pair(token):
+        return {".cftuv_ref_" + token, ".cftuv_last_" + token}
+
+    marks = {*unwrap._names("Lightmap", 1), *pair("0123456789abcdef01234567")}  # of a live map and of a deleted one
+    others = {".cftuv_ref_" + "ab" * 12, ".cftuv_last_" + "cd" * 12,  # each without its partner
+              *pair("abc123"), *pair("ab" * 13), *pair("g" * 24), *pair("AB" * 12)}
+    named_maps = {*pair("ef" * 12), ".cftuv_last_" + "ba" * 12}  # UV maps under the names of a pair
+    alien = {**dict.fromkeys(named_maps, ("FLOAT2", "CORNER")), **dict.fromkeys(pair("fe" * 12), ("FLOAT_VECTOR", "POINT"))}
+    others |= {".cftuv_ref_" + "ba" * 12, *alien}
+    assert len(marks) == 4 and len(others) == 16
+    assert bpy.ops.mesh.primitive_cube_add() == {"FINISHED"}
+    mesh = bpy.context.object.data
+    for edge in mesh.edges:
+        edge.use_seam = True
+    mesh.uv_layers.new(name="Lightmap")
+    mesh.uv_layers["UVMap"].active_render = True
+    mesh.uv_layers.active_index = 1
+    bpy.context.scene.hotspotuv_decal_mesh.uv_mapping_mode = "SCAFFOLD"
+
+    def state():
+        return {name: [tuple(row.vector) for row in mesh.attributes[name].data]
+                for name in marks | others if name in mesh.attributes}
+
+    def press(straighten, taken):
+        for k, name in enumerate(sorted(marks | others)):
+            if name not in mesh.attributes:
+                mesh.attributes.new(name, *alien.get(name, ("FLOAT_VECTOR", "CORNER")))
+            rows = mesh.attributes[name].data
+            rows.foreach_set("vector", [i % 7 + k + .5 for i in range(len(rows) * len(rows[0].vector))])
+        assert named_maps <= {layer.name for layer in mesh.uv_layers}
+        mesh.attributes.active_index = mesh.attributes.find("UVMap")
+        assert mesh.attributes.active_index > max(map(mesh.attributes.find, marks))  # the removal moves its index
+        before, maps = state(), _maps(mesh)
+        assert before.keys() == marks | others
+        try:
+            assert bpy.ops.hotspotuv.unwrap_scaffold(straighten_strips=straighten) == {"FINISHED"} and taken
+        except RuntimeError as exc:
+            assert "TEST_LATE_FAILED" in str(exc) and not taken, exc
+        assert state() == {name: rows for name, rows in before.items() if name not in taken}
+        assert _maps(mesh)[:len(maps)] == maps and len(mesh.uv_layers) == len(maps) + bool(taken)
+        assert mesh.attributes.active.name == "UVMap"
+
+    with patch.object(bridge, "rows_status", side_effect=ValueError("TEST_LATE_FAILED")):
+        press(False, set())
+    press(False, marks)
+    press(True, marks)
 
 
 def _buttons(mesh):
@@ -901,6 +951,7 @@ if __name__ == "__main__":
     cftuv.register()
     try:
         _run()
+        _old_marks_are_taken_off()
         _folded_face_keeps_its_scale()
         _up_is_the_vertical_of_the_scene()
         _undo_overlay()

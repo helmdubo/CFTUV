@@ -4,7 +4,7 @@ Layer: 5 - Runtime
 Rules:
 - Solve one already cut island. Input indices identify UV sites, not mesh vertices.
 - Eliminate per-axis equivalences and hard anchors before solving the shared
-  conformal energy. Straight lines can rotate and their stations can slide.
+  conformal energy.
 - On failure return the complete input map. The transfer owns the cut and
   overlap checks against the other loops of the Blender mesh.
 """
@@ -151,64 +151,16 @@ def _system(tri, labels, pins, area, gx, gy, weights, proximity):
     return multiply, scale, rhs, counts
 
 
-def _project_lines(x, straight, labels, scale, fixed, start):
-    # For station p between a and b, linearize det(p-a, b-a)=0 in both
-    # endpoints. A frozen endpoint direction would turn the line into a guide.
-    if not straight:
-        return start, lambda v: v
-    columns = np.unique(labels[[i for group in straight for i in group]])
-    columns = columns[scale[columns] > 0]
-    count = sum(len(g) - 2 for g in straight)
-    if count * len(columns) > 2_000_000:
-        raise _Reject("LINE_SYSTEM_TOO_LARGE")
-    mat = np.zeros((count, len(columns)))
-    target = np.zeros(count)
-    local = np.full(len(scale), -1)
-    local[columns] = np.arange(len(columns))
-    k = 0
-    for group in straight:
-        a, b = group[0], group[-1]
-        direction = x[b] - x[a]
-        length = np.linalg.norm(direction)
-        if length < 1.e-12:
-            raise _Reject("DEGENERATE_LINE")
-        t = direction / length
-        normal = (-t[1], t[0])
-        for mid in group[1:-1]:
-            ratio = (x[mid] - x[a]) @ t / length
-            for point, weight in ((a, ratio - 1), (b, -ratio), (mid, 1.)):
-                for label, factor in zip(labels[point], normal):
-                    target[k] -= fixed[label] * weight * factor
-                    if scale[label]:
-                        mat[k, local[label]] += scale[label] * weight * factor
-            k += 1
-    u, s, vh = np.linalg.svd(mat, full_matrices=False)
-    rank = int(np.count_nonzero(s > 1.e-11))
-    basis = vh[:rank]
-    particular = basis.T @ ((u[:, :rank].T @ target) / s[:rank])
-    if np.max(np.abs(mat @ particular - target)) > 1.e-9:
-        raise _Reject("LINE_CONFLICT")
-
-    def project(v):
-        out = v.copy()
-        out[columns] -= basis.T @ (basis @ v[columns])
-        return out
-
-    guess = project(start)
-    guess[columns] += particular
-    return guess, project
-
-
-def _cg(multiply, rhs, initial, project):
+def _cg(multiply, rhs, initial):
     result = initial.copy()
-    residual = project(rhs - multiply(result))
+    residual = rhs - multiply(result)
     direction = residual.copy()
     norm_sq = residual @ residual
     threshold = max(1.e-23, norm_sq * 1.e-20)
     for _ in range(min(4 * len(rhs) + 8, 1800)):
         if norm_sq <= threshold:
             return result
-        image = project(multiply(direction))
+        image = multiply(direction)
         curvature = direction @ image
         if curvature <= 0:
             raise _Reject("RANK_DEFICIENT")
@@ -227,37 +179,33 @@ def _signed(x, tri):
     return ab[:, 0] * ac[:, 1] - ab[:, 1] * ac[:, 0]
 
 
-def _validate(x, original, tri, ordered, straight, allow_existing_flips):
+def _validate(x, original, tri, ordered):
     if not np.isfinite(x).all():
         raise _Reject("NONFINITE_RESULT")
     signed = _signed(x, tri)
     edges = x[tri] - x[np.roll(tri, 1, axis=1)]
     if np.any(np.abs(signed) <= 1.e-12 * np.sum(edges * edges, axis=2).max(axis=1)):
         raise _Reject("COLLAPSED_UV")
-    if np.any((signed < 0) & ((_signed(original, tri) >= 0) | (not allow_existing_flips))):
+    if np.any(signed < 0):
         raise _Reject("FLIPPED_UV")
-    for index_in_list, group in enumerate(ordered + straight):
+    for group in ordered:
         line = x[list(group)]
         direction = line[-1] - line[0]
         if direction @ (original[group[-1]] - original[group[0]]) < 0 or np.any(
             np.diff(line, axis=0) @ direction <= 0
         ):
             raise _Reject("ORDER_CHANGED")
-        if index_in_list >= len(ordered):
-            normal = np.array([-direction[1], direction[0]]) / np.linalg.norm(direction)
-            if np.max(np.abs((line - line[0]) @ normal)) > 1.e-9:
-                raise _Reject("LINE_RESIDUAL")
 
 
 def solve_conformal(
     xyz, triangles, uv, *, equal_u=(), equal_v=(), anchors=None,
-    straight=(), ordered=(), density=None, proximity=DEFAULT_PROXIMITY,
-    shape_weight=0.25, shape_steps=3, shape_faces=None, allow_existing_flips=False,
+    ordered=(), density=None, proximity=DEFAULT_PROXIMITY,
+    shape_weight=0.25, shape_steps=3, shape_faces=None,
 ) -> ConformalResult:
     """Solve in UV site order. Each anchor value is (u or None, v or None).
 
-    Equalities merge arbitrary sets of scalar coordinates. Only straight and
-    ordered take paths in station order. Density is UV length per mesh unit,
+    Equalities merge arbitrary sets of scalar coordinates. Only ordered
+    takes paths in station order. Density is UV length per mesh unit,
     inferred from total area if omitted. Shape faces are triangle indices.
     With proximity=shape_weight=0 this is pure two-pin (or more) LSCM.
     """
@@ -281,13 +229,9 @@ def solve_conformal(
         if len(np.unique(tri)) != n:
             raise _Reject("UNUSED_SITE")
         labels, pins = _variables(n, equal_u, equal_v, anchors or {})
-        lines = (_indices(g, n) for g in straight)
-        straight = tuple(sorted({min(g, g[::-1]) for g in lines}))
         ordered = tuple(_indices(g, n) for g in ordered)
-        if any(len(g) < 2 for g in straight + ordered):
+        if any(len(g) < 2 for g in ordered):
             raise _Reject("INVALID_LINE")
-        ordered += tuple(g for g in straight if len(g) == 2)
-        straight = tuple(g for g in straight if len(g) > 2)
         if proximity == 0:
             _check_gauge(tri, pins[labels])
 
@@ -315,18 +259,16 @@ def solve_conformal(
         guess = np.divide(initial / counts, scale, out=np.zeros_like(scale), where=scale > 0)
         x = np.where(np.isfinite(pins[labels]), fixed[labels], uv0)
         rounds = shape_steps if weights.any() else 1
-        for steps in range(1, rounds + (20 if straight else 0) + 1):
-            if steps <= rounds:
-                target = rhs.copy()
-                if weights.any():
-                    target += _polar_targets(x, tri, labels, gx, gy, weights, uv_scale)
-            start, project = _project_lines(x, straight, labels, scale, fixed, guess)
-            guess = _cg(multiply, scale * target, start, project)
+        for _ in range(rounds):
+            target = rhs.copy()
+            if weights.any():
+                target += _polar_targets(x, tri, labels, gx, gy, weights, uv_scale)
+            guess = _cg(multiply, scale * target, guess)
             previous = x
             x = (fixed + scale * guess)[labels]
             if np.max(np.abs(x - previous)) < 1.e-10:
                 break
-        _validate(x, uv0, tri, ordered, straight, allow_existing_flips)
+        _validate(x, uv0, tri, ordered)
         result = np.where(np.isfinite(pins[labels]), pins[labels], x * span + center)
         return ConformalResult(tuple(map(tuple, result.tolist())), None)
     except _Reject as error:

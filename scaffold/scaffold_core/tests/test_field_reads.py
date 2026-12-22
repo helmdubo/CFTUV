@@ -71,7 +71,7 @@ UNREAD = {
         "LatticeSupport": "line_ids odd_cycle seed_line_id",
         "PatchLattice": "relations",
     },
-    # Features. The height rules of user_filters read the neighbours of a bevel strip by mark, the manual unwrap;
+    # Features. The height rules of user_filters read the neighbours of a bevel strip by mark for Move Wall UV Cut;
     # the button reads no mark. The rest is for the overlay, the inspection and the UV graph.
     "FEATURES": {
         "BevelInstance": "corner_kind end_a_patch_chain_ids end_b_patch_chain_ids faces_per_column joined_strips "
@@ -135,12 +135,6 @@ KEPT = {
     "BevelIndex": "context",
     # reason layer_5_runtime/quilt_fill.py _local; uv layer_5_runtime/quilt_fill.py _local
     "ConformalResult": "reason uv",
-    # marks layer_5_runtime/uv_marks.py edit_map; original layer_5_runtime/uv_marks.py edit_map; side
-    # layer_5_runtime/uv_marks.py edit_map; written layer_5_runtime/uv_marks.py edit_map
-    "Corner": "marks original side written",
-    # charts cftuv/scaffold_uv_marks.py _apply; edges cftuv/scaffold_uv_marks.py _apply; points
-    # cftuv/scaffold_uv_marks.py _apply; state cftuv/scaffold_uv_marks.py store; uv cftuv/scaffold_uv_marks.py store
-    "Edit": "charts edges points state uv",
     # normal_error rotation_error tree_path: the JSON of the UV graph, pipeline/display/uv_graph.py _seams (asdict of
     # the closure, shown by Inspect UV Graph), decision of the coordinator
     "FrameClosure": "normal_error rotation_error tree_path",
@@ -248,8 +242,8 @@ UNREAD_TOP = {
         "StitchDecision": "signed_angle_radians",
     },
 }
-UNREAD_TOP_COUNT = 7  # 133 fields the run and the display leave unread
-KEPT_COUNT = 126  # of the 133
+UNREAD_TOP_COUNT = 7  # 124 fields the run and the display leave unread
+KEPT_COUNT = 117  # of the 124
 
 
 def _records(layers=LAYERS):

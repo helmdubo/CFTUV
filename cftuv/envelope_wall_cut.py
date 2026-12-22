@@ -36,7 +36,7 @@ def _source(context):
     return obj, bm, indices
 
 
-def _scaffold(*, bevels=False, join_bevels=False, marks=False, inspection=False, graph=False, bands=False):
+def _scaffold(*, bevels=False, join_bevels=False, inspection=False, graph=False, bands=False):
     """Keep optional Scaffold entry points behind one guarded loader."""
     inspection = inspection or graph
     try:
@@ -53,7 +53,7 @@ def _scaffold(*, bevels=False, join_bevels=False, marks=False, inspection=False,
                               plan=plan_wall_cut, stage=staged_quilt_uvs, passes=passes,
                               features=FeatureOptions, filters=FilterOptions, layout=make_height_layout,
                               axis=resolve_height_axis, quality=measure_uv_quality)
-        if not (bands or bevels or marks or inspection):
+        if not (bands or bevels or inspection):
             return api
         from scaffold_core.pipeline.quilt_plan import assemble_quilts, prepare_quilts, solve_quilts
         from scaffold_core.layer_5_runtime.uv_transfer import measure_quilt_uvs, check_wall_uvs, read_self_seams, retain_quilt_uvs
@@ -61,11 +61,6 @@ def _scaffold(*, bevels=False, join_bevels=False, marks=False, inspection=False,
         api.read_self_seams = read_self_seams
         api.prepare_quilts, api.assemble_quilts, api.solve_quilts = prepare_quilts, assemble_quilts, solve_quilts
         api.measure, api.check_walls = measure_quilt_uvs, check_wall_uvs
-        if not (bevels or marks or inspection):
-            return api
-        from scaffold_core.layer_5_runtime import uv_marks
-        from scaffold_core.layer_5_runtime.uv_transfer import write_mark_uvs
-        api.marks, api.write_marks = uv_marks, write_mark_uvs
         if not (bevels or inspection):
             return api
         from scaffold_core.layer_0_source.marks import SourceMark, SourceMarkKind
@@ -102,8 +97,6 @@ def _scaffold(*, bevels=False, join_bevels=False, marks=False, inspection=False,
             raise ValueError("SCAFFOLD_UV_GRAPH_UNAVAILABLE") from exc
         if inspection:
             raise ValueError("SCAFFOLD_INSPECTION_UNAVAILABLE") from exc
-        if marks:
-            raise ValueError("SCAFFOLD_UV_MARKS_UNAVAILABLE") from exc
         if join_bevels:
             raise ValueError("SCAFFOLD_BEVEL_JOIN_UNAVAILABLE") from exc
         raise ValueError("SCAFFOLD_BEVEL_UNAVAILABLE" if bevels else "WALL_CUT_SCAFFOLD_UNAVAILABLE") from exc

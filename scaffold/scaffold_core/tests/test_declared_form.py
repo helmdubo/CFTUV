@@ -288,7 +288,7 @@ def _quality(source, result):
         triangles = [tuple(map(sites.index, (face[0], *pair))) for face in faces for pair in zip(face[1:], face[2:])]
         xyz, start = [source.vertices[v].position for v in sites], next(iter(fixed.values()))
         laid = solve_conformal(xyz, triangles, [fixed.get(i, start) for i in range(len(sites))], anchors=fixed,
-                               density=1., proximity=0., shape_weight=0., allow_existing_flips=True)
+                               density=1., proximity=0., shape_weight=0.)
         assert laid.reason is None
         rows += [(island.id, i, tuple(xyz[k] for k in tri), tuple(laid.uv[k] for k in tri)) for i, tri in enumerate(triangles)]
     return measure_uv_quality(rows)

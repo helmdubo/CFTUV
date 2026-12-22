@@ -1737,10 +1737,7 @@ class HOTSPOTUV_PT_Panel(bpy.types.Panel):
                 col.operator("hotspotuv.inspect_uv_graph", icon="NODETREE")
             from .scaffold_overlay import draw_panel
             draw_panel(col, context)
-            if context.mode == "EDIT_MESH":
-                from .scaffold_uv_marks import draw_marks
-                draw_marks(col, context)
-            elif context.mode != "OBJECT":
+            if context.mode not in {"OBJECT", "EDIT_MESH"}:
                 col.label(text="Switch to Object Mode to unwrap", icon="INFO")
         col.operator(
             "hotspotuv.clean_non_manifold_edges",
