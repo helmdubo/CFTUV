@@ -155,6 +155,20 @@ def test_one_dragged_vertex_moves_nothing_else_and_is_named(columns, hand):
         assert m.press({"q": faces}, walls) == () and m.rows == placed
 
 
+@pytest.mark.parametrize("count", (1, 2, 3))
+def test_an_edge_that_the_user_dragged_does_not_scale_the_wall(count):
+    # The edge of a single wall, or the top of a row, is exactly half of the corners. The other half did not move.
+    walls, faces = _row(*range(count + 1)), tuple(_loops(count))
+    for side, value in ((0, 0), (0, count), (1, 0.), (1, .5)):
+        for by in (.375, -.25):
+            m = _Map(_loops(count), {"q": faces}, walls)
+            m.rows = {f: tuple(tuple(x + by * (k == side and p[side] == value) for k, x in enumerate(p)) for p in row)
+                      for f, row in m.rows.items()}
+            touched = tuple(f for f in faces if m.rows[f] != _stored(walls)[f])
+            assert touched and m.press({"q": faces}, walls) == (("PLACE_RESHAPED", "q", touched),)
+            assert m.rows == _stored(walls)
+
+
 def test_a_mirror_is_read_from_the_whole_and_not_from_one_far_vertex():
     # Least squares over all corners would mirror this quilt: one vertex went far across it.
     m = _Map(_loops(3), ONE, _row(0, 1, 2, 3))

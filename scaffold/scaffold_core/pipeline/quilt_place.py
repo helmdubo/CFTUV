@@ -71,8 +71,8 @@ def _quarter(turn):
 
 
 def _hand(faces, home, uv, weight):
-    """map = turn * home + shift, V negated if mirrored. Exactly 1 and 0 while more than half lies as it was written."""
-    still = not _halves([(p != q, w) for p, q, w in _corners(faces, home, uv, weight)])[1]
+    """map = turn * home + shift, V negated if mirrored. Exactly 1 and 0 while a half or more lies as it was written."""
+    still = not _halves([(p != q, w) for p, q, w in _corners(faces, home, uv, weight)])[0]
     reach, trials = max(abs(x) for f in faces for q in _pairs(uv[f]) for x in q), []
     for mirrored in (False, True):
         goal = {f: [q.conjugate() if mirrored else q for q in uv[f]] for f in faces}

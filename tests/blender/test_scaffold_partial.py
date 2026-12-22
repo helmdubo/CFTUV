@@ -302,17 +302,31 @@ def on_the_working_map():
     _grown(mesh, before, dict.fromkeys((1, 2), (0., unit / 2)))
 
     # A fold with no better chart to go back to is written again, where the user laid it, and named.
+    def reshape(mesh):
+        for j in range(4):  # the outer edge of the wall
+            mesh.vertices[5 * j + 4].co.x += 1.
+        for v in mesh.vertices[20:]:  # the box is half as deep
+            v.co.y /= 2
+
     mesh = _mesh(_wall(), _box())
+    outer, folded = [i for i in range(4 * WALL) if mesh.loops[i].vertex_index % 5 == 4], range(4 * WALL, len(mesh.loops))
     _broken(mesh, _press(mesh), "QUILT_INVALID_UV")
-    _by_hand(mesh, range(4 * WALL, len(mesh.loops)))
-    for j in range(4):  # the outer edge of the wall
-        mesh.vertices[5 * j + 4].co.x += 1.
-    outer = [i for i in range(4 * WALL) if mesh.loops[i].vertex_index % 5 == 4]
-    before, box = _corners(mesh), _bits(mesh.uv_layers["Scaffold"], range(WALL, WALL + 5))
-    assert len(outer) == 6
+    _by_hand(mesh, folded)
+    reshape(mesh)
+    before = _corners(mesh)
     _broken(mesh, _press(mesh), "QUILT_INVALID_UV")
-    assert len(mesh.uv_layers) == 1 and _bits(mesh.uv_layers["Scaffold"], range(WALL, WALL + 5)) == box
-    _grown(mesh, before, dict.fromkeys(outer, (unit, 0.)))
+    after = _corners(mesh)
+    assert len(outer) == 6 and len(mesh.uv_layers) == 1
+    _grown(mesh, before[:4 * WALL] + after[4 * WALL:], dict.fromkeys(outer, (unit, 0.)))
+    twin = _mesh(_wall(), _box())
+    reshape(twin)
+    _broken(twin, _press(twin), "QUILT_INVALID_UV")
+    _by_hand(twin, folded)
+    moves = [[a - b for a, b in zip(after[i], _corners(twin)[i])] for i in folded]
+    assert all(abs(a - b) < 1e-5 for move in moves for a, b in zip(move, moves[0])), "not the new fill as the user turned it"
+    for k in (0, 1):
+        steps = [abs(after[i][k] - before[i][k]) for i in folded]
+        assert min(steps) < 1e-6 < 1e-2 < max(steps)  # it changed, and there is a corner that stayed
 
 
 def lone_box():
