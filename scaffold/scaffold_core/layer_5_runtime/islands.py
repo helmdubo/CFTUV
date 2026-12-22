@@ -234,6 +234,14 @@ def unfold_rotation(rigidity: SeamRigidity, geometry, chain_id: str, parent_id: 
     return compose(parent_rotation, rotation_about(axis, angle))
 
 
+def find_root(parents, item):
+    """The root of the set an item is in; the walk halves its path in parents."""
+    while parents[item] != item:
+        parents[item] = parents[parents[item]]
+        item = parents[item]
+    return item
+
+
 def build_islands(context: Any, relations=None, *, transitions=(), openings=()) -> IslandAssembly:
     """Choose a transport tree, then prove its compatible closures without UVs.
 
@@ -249,12 +257,6 @@ def build_islands(context: Any, relations=None, *, transitions=(), openings=()) 
     border_vertices = _border_source_vertices(source)
 
     parents = {str(patch_id): str(patch_id) for patch_id in topology.patches}
-
-    def find(item: str) -> str:
-        while parents[item] != item:
-            parents[item] = parents[parents[item]]
-            item = parents[item]
-        return item
 
     decisions: list[StitchDecision] = []
     rigidity = seam_rigidity(context)
@@ -298,7 +300,7 @@ def build_islands(context: Any, relations=None, *, transitions=(), openings=()) 
         directive = directive_by_adjacency.get(str(adjacency.id))
         passed, gate_reason, defects, tested = gate_by_adjacency[str(adjacency.id)]
         checked, overlap = False, ()
-        first_root, second_root = find(first), find(second)
+        first_root, second_root = find_root(parents, first), find_root(parents, second)
         a, b = placements[first_root], placements[second_root]
         flexible_join = directive is not None and (a is None or b is None)
         blocked_by = ()
@@ -347,7 +349,7 @@ def build_islands(context: Any, relations=None, *, transitions=(), openings=()) 
 
     members: dict[str, list[str]] = {}
     for patch_id in parents:  # in source order: so come the islands, each by its first patch
-        members.setdefault(find(patch_id), []).append(patch_id)
+        members.setdefault(find_root(parents, patch_id), []).append(patch_id)
     tree = defaultdict(list)
     banks = {}
     for d in decisions:
@@ -360,7 +362,7 @@ def build_islands(context: Any, relations=None, *, transitions=(), openings=()) 
     for i, d in enumerate(decisions):
         if d.outcome is not StitchOutcome.CYCLE:
             continue
-        root = find(d.first_patch_id)
+        root = find_root(parents, d.first_patch_id)
         path = _tree_path(paths, d.first_patch_id, d.second_patch_id)
         passed, gate_reason, _, tested = _gate(
             source, topology, d.chain_id, angle_by_source_vertex, cut_chains_by_vertex, border_vertices, sewn
@@ -383,7 +385,7 @@ def build_islands(context: Any, relations=None, *, transitions=(), openings=()) 
     stitched_by_root = defaultdict(list)
     for decision in decisions:
         if decision.accepted:
-            stitched_by_root[find(decision.first_patch_id)].append(decision.chain_id)
+            stitched_by_root[find_root(parents, decision.first_patch_id)].append(decision.chain_id)
     islands = tuple(
         Island(f"island:{index}", tuple(members[root]), tuple(sorted(stitched_by_root[root])),
                tuple(sorted(closures[root])), _freeze_frame(placements[root], members[root]))

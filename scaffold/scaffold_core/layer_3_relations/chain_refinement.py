@@ -32,7 +32,7 @@ from scaffold_core.layer_2_geometry.facts import (
     GeometryFactSnapshot,
     Vector3,
 )
-from scaffold_core.layer_2_geometry.measures import EPSILON, dot, normalize
+from scaffold_core.layer_2_geometry.measures import EPSILON, cross, dot, normalize
 from scaffold_core.layer_3_relations.model import (
     ChainDirectionalRun,
     PatchChainDirectionalEvidence,
@@ -334,7 +334,7 @@ def _is_monotone_turning(segments: tuple[ChainSegmentGeometryFacts, ...]) -> boo
     for previous, current in zip(segments, segments[1:]):
         if is_same_direction(previous.direction, current.direction):
             continue
-        axis = normalize(_cross(previous.direction, current.direction))
+        axis = normalize(cross(previous.direction, current.direction))
         if axis == (0.0, 0.0, 0.0):
             continue
         significant_turns += 1
@@ -343,14 +343,6 @@ def _is_monotone_turning(segments: tuple[ChainSegmentGeometryFacts, ...]) -> boo
         elif dot(reference_axis, axis) < 0.0:
             return False
     return significant_turns >= 1
-
-
-def _cross(left: Vector3, right: Vector3) -> Vector3:
-    return (
-        left[1] * right[2] - left[2] * right[1],
-        left[2] * right[0] - left[0] * right[2],
-        left[0] * right[1] - left[1] * right[0],
-    )
 
 
 def _split_intervals(
