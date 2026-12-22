@@ -35,6 +35,8 @@ Rules:
   plain data. It runs inside the same rollback scope, after seam restoration.
 - measure_quilt_uvs checks the staged write in Object Mode, on the actual
   UV layer and Blender loop triangulation. It never changes the solve.
+  A slit whose banks cross spoils its own quilt only and is handed out by
+  quilt. Every other fault of the write raises.
 - bpy/bmesh are imported lazily inside the function so headless suites
   never load them.
 """
@@ -241,17 +243,22 @@ def read_self_seams(mesh, result):
                                   measure_self_seams(result, coords), strict=True)]
 
 
-def measure_quilt_uvs(mesh: Any, result: SolveResult, island_ids: Iterable[str]) -> dict[str, IslandQuality]:
-    """Read back staged quilts after leaving Edit Mode, before accepting a join."""
-    report, _ = _measure_charts(mesh, result, island_ids)
-    return report
+def measure_quilt_uvs(
+    mesh: Any, result: SolveResult, island_ids: Iterable[str],
+) -> tuple[dict[str, IslandQuality], dict[str, str]]:
+    """Read back staged quilts after leaving Edit Mode, before accepting a join.
+
+    The second dict names the slit of every quilt that has one crossed or split at its tip.
+    """
+    report, _, crossed = _measure_charts(mesh, result, island_ids)
+    return report, crossed
 
 
-def retain_quilt_uvs(mesh, result, islands, previous):
-    """Retain complete independent charts only on the disposable target layer.
+def retain_quilt_uvs(mesh, result, island, previous):
+    """Take the chart of one independent quilt from the previous map, only on the disposable target layer.
 
     Validate the old corners against the new cut set and stored tessellation.
-    Any failure aborts publication of the whole target. Never modify the source.
+    A chart that does not fit raises and leaves the quilt its fill. Never modify the source.
     """
     from scaffold_core.layer_5_runtime.uv_quality import comparison_triangulations, score_chart
     from scaffold_core.layer_5_runtime.relief_fill import contour_checks, contour_fold
@@ -261,12 +268,13 @@ def retain_quilt_uvs(mesh, result, islands, previous):
         raise ValueError("QUILT_NO_PREVIOUS_UV")
     source = mesh.uv_layers[previous].uv
     affected = {_polygon_index(f) for f, p in result.patch_by_source_face.items()
-                if result.assembly.island_by_patch_id[p] in islands}
+                if result.assembly.island_by_patch_id[p] == island}
     triangles = defaultdict(list)
     for tri in mesh.loop_triangles:
         if tri.polygon_index in affected:
             first = mesh.polygons[tri.polygon_index].loop_start
             triangles[tri.polygon_index].append(tuple(i - first for i in tri.loops))
+    chart = {}
     for index in affected:
         face = mesh.polygons[index]
         xyz = [tuple(mesh.vertices[v].co) for v in face.vertices]
@@ -278,12 +286,20 @@ def retain_quilt_uvs(mesh, result, islands, previous):
                 or any(not score_chart(xyz, alt, uv).valid
                        for alt in comparison_triangulations(xyz, cells, rings))):
             raise ValueError(f"QUILT_UNSAFE_PREVIOUS_CONTOUR f{index}")
-        for i, point in zip(face.loop_indices, uv):
+        chart.update(zip(face.loop_indices, uv))
+    fill = {i: tuple(target.uv[i].vector) for i in chart}
+    try:
+        for i, point in chart.items():
             target.uv[i].vector = point
-    quality = measure_quilt_uvs(mesh, result, islands)
-    if quality.keys() != islands or any(not q.valid or q.source_degenerate for q in quality.values()):
-        raise ValueError("QUILT_UNSAFE_PREVIOUS_UV")
-    return quality
+        report, crossed = measure_quilt_uvs(mesh, result, {island})
+        q = report[island]
+        if crossed or not q.valid or q.source_degenerate:
+            raise ValueError(crossed.get(island, "QUILT_UNSAFE_PREVIOUS_UV"))
+    except ValueError:
+        for i, point in fill.items():
+            target.uv[i].vector = point
+        raise
+    return q
 
 
 def check_wall_uvs(mesh, proposal, island_ids, info):
@@ -292,21 +308,21 @@ def check_wall_uvs(mesh, proposal, island_ids, info):
     if (not saved or saved[0] is not proposal or mesh.uv_layers.active is None
             or mesh.uv_layers.active.name != saved[1]):
         raise ValueError("WALL_BELT_MISSING_FILL")
-    report, reference = _measure_charts(mesh, proposal, island_ids, fill=saved[2])
+    report, reference, crossed = _measure_charts(mesh, proposal, island_ids, fill=saved[2])
     notes, rejected = [], set()
     for island, q in report.items():
         parts = (v for p, v in reference.items() if proposal.assembly.island_by_patch_id[p] == island)
-        if not q.improves_wall(parts):
+        if island in crossed or not q.improves_wall(parts):
             rejected.add(island)
             continue
         notes.append(f"WALL_BELT_VERIFIED {island} remaining face pairs {len(q.overlap_pairs)}")
-    return notes, report, rejected
+    return notes, report, rejected, crossed
 
 
 def _measure_charts(mesh, result, island_ids, *, fill=None):
     wanted = frozenset(island_ids)
     if not wanted:
-        return {}, {}
+        return {}, {}, {}
     if mesh.is_editmode:
         raise ValueError("BEVEL_JOIN_EDIT_MODE requires Object Mode readback")
     layer = mesh.uv_layers.active
@@ -317,7 +333,7 @@ def _measure_charts(mesh, result, island_ids, *, fill=None):
         faces = {f for f, island in islands.items() if island in wanted}
         if not wanted.issubset(islands.values()):
             raise ValueError("BEVEL_JOIN_MISSING_ISLAND no solved faces")
-        _check_quilt_edges(mesh, layer.uv, islands, faces, result)
+        crossed = _check_quilt_edges(mesh, layer.uv, islands, faces, result)
         mesh.calc_loop_triangles()
         remaining = {f: len(mesh.polygons[_polygon_index(f)].loop_indices) - 2 for f in faces}
         if fill is not None and (fill.keys() != faces or any(len(fill[f]) != remaining[f] + 2 for f in faces)):
@@ -349,7 +365,7 @@ def _measure_charts(mesh, result, island_ids, *, fill=None):
         raise ValueError(f"BEVEL_JOIN_INVALID_DATA {exc}") from exc
     if report.keys() != wanted or any(remaining.values()):
         raise ValueError("BEVEL_JOIN_MISSING_TRIANGLES incomplete tessellation")
-    return report, reference
+    return report, reference, crossed
 
 
 def _check_slit(result, edge, first, second, anchors):
@@ -391,7 +407,7 @@ def _check_quilt_edges(mesh, uv, islands, faces, result):
     def endpoints(i, j):
         return {mesh.loops[k].vertex_index: tuple(uv[k].vector) for k in (i, j)}
 
-    links = []
+    links, crossed = [], {}
     for index, uses in sides.items():
         if len(uses) == 1 or not any(f in faces for f, _, _ in uses):
             continue
@@ -408,12 +424,16 @@ def _check_quilt_edges(mesh, uv, islands, faces, result):
                 raise ValueError(f"BEVEL_JOIN_BROKEN_EDGE {edge} {a} {b}")
             links.append((a, b))
         elif edge in slits:
-            _check_slit(result, slits[edge], first, second, anchors)
+            try:
+                _check_slit(result, slits[edge], first, second, anchors)
+            except ValueError as exc:
+                crossed.setdefault(islands[a], str(exc))
         if sewn and edge in cuts and islands[a] != islands[b]:
             # Inside one quilt a cut lets its banks part, it does not ask them to.
             raise ValueError(f"BEVEL_JOIN_UNEXPECTED_STITCH {edge} {a} {b}")
     if len(set(component_roots(links, faces).values())) != len({islands[f] for f in faces}):
         raise ValueError("BEVEL_JOIN_DISCONNECTED split chart")
+    return crossed
 
 
 def _cyclic_triangles(points):

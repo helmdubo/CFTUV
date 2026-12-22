@@ -1,4 +1,4 @@
-"""The host selects one quilt plan and either publishes one validated map or removes it."""
+"""The host selects one quilt plan and either publishes one map, every bad quilt named, or removes it."""
 
 from contextlib import contextmanager, nullcontext
 import json
@@ -141,7 +141,8 @@ def host(monkeypatch):
             sample = measure([(0, "f0", xyz, ((0., 0.), (1., 0.), (0., 1.)), 0, (0, 1, 2))])[0]
             return {key: NS(valid=True, source_degenerate=0, stretch_max=2., stretch_p95=1.25,
                             worst_face=sample.worst_face, stretch_report=sample.stretch_report,
-                            triangle_count=2, flipped=0, collapsed=0, unresolved=0, overlaps=0, overlap_pairs=()) for key in keys}
+                            triangle_count=2, flipped=0, collapsed=0, unresolved=0, overlaps=0, overlap_pairs=(),
+                            invalid_faces=frozenset()) for key in keys}
         quality = report(required)
 
         def stage(context, solution, **kwargs):
@@ -152,10 +153,10 @@ def host(monkeypatch):
 
         passes = NS(run_pass_2_features=lambda p, _: p, run_pass_3_filters=Mock(side_effect=lambda p, _: p))
         api = NS(features=NS, filters=NS, passes=passes, prepare_quilts=Mock(return_value=joined),
-                 read_self_seams=Mock(return_value=[]),
+                 read_self_seams=Mock(return_value=[]), retain=Mock(side_effect=ValueError("QUILT_UNSAFE_PREVIOUS_UV")),
                  assemble_quilts=Mock(return_value=plan), solve_quilts=Mock(return_value=(result, ("PLAN_NOTE",))),
-                 layout=Mock(return_value=layout), stage=Mock(side_effect=stage), measure=Mock(return_value=quality),
-                 check_walls=Mock(return_value=(("WALL_VERIFIED",), report(walls), set())))
+                 layout=Mock(return_value=layout), stage=Mock(side_effect=stage), measure=Mock(return_value=(quality, {})),
+                 check_walls=Mock(return_value=(("WALL_VERIFIED",), report(walls), set(), {})))
         monkeypatch.setattr(uv.bridge, "_scaffold", lambda **_: api)
         return NS(api=api, raw=raw, joined=joined, read=read, plan=plan, result=result, binding=binding,
                   ctx=ctx, mesh=mesh, layers=layers, before=layers.snapshot(), stage=stage,
@@ -333,39 +334,28 @@ def test_a_triangle_below_the_stored_step_is_a_warning_and_one_more_collapse_is_
 
 
 @pytest.mark.parametrize("case, failure, error", [
-    ("belt", "unaligned", "QUILT_HEIGHT_UNRESOLVED"),
-    ("belt", "degenerate", "QUILT_INVALID_UV"),
     ("join", "bad_stitch", "BEVEL_JOIN_BROKEN_EDGE"),
     ("join", "stage", "BEVEL_JOIN_WRITE_ERROR"),
-    ("wall", "unaligned", "QUILT_HEIGHT_UNRESOLVED"),
-    ("wall", "wall_check", "WALL_BELT_INVALID_UV"),
-    ("wall", "inverted", "WALL_BELT_ORIENTATION"),
     ("slope", "missing", "QUILT_INVALID_UV"),
-    ("profile", "invalid", "QUILT_INVALID_UV"),
+    ("profile", "every_quilt", "QUILT_INVALID_UV"),
     ("profile", "switched", "SCAFFOLD_UV_LAYER_CHANGED"),
     ("plain", "status", "UV_STATUS_UNAVAILABLE"),
     ("plain", "unmeasured", "QUILT_INVALID_UV"),
     ("plain", "flipped", "QUILT_INVALID_UV"),
     ("plain", "collapsed", "QUILT_INVALID_UV"),
+    ("plain", "slit", "SLIT_CROSSED e7 v3"),
 ])
 def test_late_failure_removes_only_the_new_map_without_retry(host, monkeypatch, case, failure, error):
     h = host(case)
-    if failure == "unaligned":
-        h.charts["end" if h.plan.belt else "wall"]["aligned"] = False
-    elif failure == "inverted":
-        h.charts["wall"]["wall_scales"]["side"] = -1.
-    elif failure == "wall_check":
-        h.api.check_walls.return_value[2].add("wall")
-    elif failure == "degenerate":
-        h.quality["end"].source_degenerate = 1
-    elif failure == "missing":
+    if failure == "missing":
         del h.quality["centre"]
+        h.quality["plain"].flipped = 1  # a bad quilt beside one nobody measured
     elif failure == "unmeasured":
         del h.quality["plain"]
-    elif failure in ("flipped", "collapsed"):
-        setattr(h.quality["plain"], failure, 1)
-    elif failure == "invalid":
-        h.quality["profile"].valid = False
+    elif failure == "every_quilt":
+        h.quality["profile"].valid, h.quality["plain"].flipped = False, 1
+    elif failure in ("flipped", "collapsed", "slit"):
+        _spoil(h, "plain", failure)
     elif failure == "stage":
         @contextmanager
         def partial_write(*args, **kwargs):
@@ -388,17 +378,175 @@ def test_late_failure_removes_only_the_new_map_without_retry(host, monkeypatch, 
     capture = {}
     with pytest.raises(ValueError, match=error) as rejected:
         h.build(True, capture)
-    if failure in ("inverted", "wall_check", "unmeasured"):
+    bad = dict(missing="centre plain", unmeasured="plain", every_quilt="plain profile", flipped="plain", collapsed="plain",
+               slit="plain").get(failure)
+    if bad:
         data = rejected.value.quality
         assert set(data) == {q.id for q in h.result.assembly.islands}
-        if failure == "unmeasured":
-            assert data["plain"]["verdict"] == "UNMEASURED"
-        else:
-            assert data["wall"]["reason"] == error and data["wall"]["verdict"] == "REJECTED"
+        assert " ".join(sorted(k for k, r in data.items() if r.get("reason") == error)) == bad
+        unmeasured = {"missing": "centre", "unmeasured": "plain"}.get(failure)
+        assert {k: r["verdict"] for k, r in data.items()} == {
+            k: "UNMEASURED" if k == unmeasured else "REJECTED" if k in bad.split() else "ACCEPTED" for k in data}
+    h.api.retain.assert_not_called()  # there is a previous map; without one quilt good by its own fill nobody asks it
     assert h.read.call_count == h.api.assemble_quilts.call_count == h.api.solve_quilts.call_count == 1
     assert h.api.stage.call_count == 1 and h.layers.events == ["new", "write", "remove"]
     assert h.layers.snapshot() == h.before and not capture
     assert (tuple(h.attrs.keys()), h.attrs.active_index) == h.attrs_before and REF in h.attrs and LAST in h.attrs
+
+
+def _spoil(h, key, failure):
+    """One quilt is bad at the final readback."""
+    if failure == "unaligned":
+        h.charts[key]["aligned"] = False
+    elif failure == "inverted":
+        h.charts[key]["wall_scales"]["side"] = -1.
+    elif failure == "wall_check":
+        h.api.check_walls.return_value[2].add(key)
+    elif failure == "degenerate":
+        h.quality[key].source_degenerate = 1
+    elif failure == "invalid":
+        h.quality[key].valid = False
+    elif failure == "slit":
+        (h.api.check_walls if key in h.plan.walls else h.api.measure).return_value[-1][key] = "SLIT_CROSSED e7 v3"
+    elif failure == "across":
+        h.result.patch_by_source_face["f1"] = "other"
+        h.raw.source_snapshot.faces["f1"] = object()
+        h.api.check_walls.return_value[1][key].overlap_pairs = (frozenset(("f0", "f1")),)
+    else:
+        assert failure in ("flipped", "collapsed")
+        setattr(h.quality[key], failure, 1)
+
+
+def _verdicts(capture):
+    json.dumps(capture["meta"], allow_nan=False)
+    return {k: r["verdict"] for k, r in capture["meta"]["quality"].items()}
+
+
+@pytest.mark.parametrize("case, key, failure, reason", [
+    ("belt", "end", "unaligned", "QUILT_HEIGHT_UNRESOLVED"),
+    ("belt", "end", "degenerate", "QUILT_INVALID_UV"),
+    ("wall", "wall", "unaligned", "QUILT_HEIGHT_UNRESOLVED"),
+    ("wall", "wall", "wall_check", "WALL_BELT_INVALID_UV"),
+    ("wall", "wall", "inverted", "WALL_BELT_ORIENTATION"),
+    ("wall", "wall", "slit", "SLIT_CROSSED e7 v3"),
+    ("wall", "wall", "across", "QUILT_INVALID_UV"),
+    ("profile", "profile", "invalid", "QUILT_INVALID_UV"),
+    ("profile", "profile", "slit", "SLIT_CROSSED e7 v3"),
+    ("join", "plain", "flipped", "QUILT_INVALID_UV"),  # tied to nothing, but the object has bevels
+])
+def test_a_bad_quilt_is_written_and_named_beside_the_others(host, case, key, failure, reason):
+    h = host(case)
+    _spoil(h, key, failure)
+    capture = {}
+    message, level = h.build(True, capture)
+    assert level == "WARNING" and h.layers.events == ["new", "write"] and h.api.stage.call_count == 1
+    assert h.layers.active.name == "Scaffold" and h.layers.active.uv == (7., 8.) and h.layers.snapshot()[1][:2] == h.before[1]
+    verdicts, record = _verdicts(capture), capture["meta"]["quality"][key]
+    assert verdicts.pop(key) == "BROKEN" and record["reason"] == reason
+    assert verdicts and set(verdicts.values()) == {"ACCEPTED"}
+    assert message.split(" | ")[2] == (f"BROKEN {key}/f0 {reason}: {int(failure == 'flipped')} flipped, 0 collapsed, "
+                                       f"{int(failure == 'across')} overlapping face pairs"
+                                       + ", 1 flat source triangles" * (failure == "degenerate"))
+    assert capture["meta"]["attempts"][-1]["reason"] == "Verified with quality warnings"
+    h.api.retain.assert_not_called()  # the place of the quilt hangs on others: never its old chart
+
+
+def test_a_quilt_tied_only_by_its_station_axis_never_takes_its_old_chart(host):
+    h = host("profile")
+    assert h.plan.binding is None and "plain" not in h.plan.checked
+    h.result.constraints += (NS(island_id="plain", profile_rows=(), station_axis=(0., 0., 1.)),)
+    _spoil(h, "plain", "flipped")
+    capture = {}
+    h.build(True, capture)
+    assert _verdicts(capture) == dict(plain="BROKEN", profile="ACCEPTED")
+    h.api.retain.assert_not_called()
+
+
+@pytest.mark.parametrize("invalid, worst, face", [
+    (("f12", "f7"), "f0", "f7"),  # the most stretched face is a sound one: the first bad face of the mesh
+    (("f12", "f7"), "f12", "f12"),
+    ((), "f12", "f12"),
+    ((), None, "f0"),  # every source triangle is flat
+])
+def test_the_report_starts_with_a_bad_face_of_the_broken_quilt_and_its_counts(host, invalid, worst, face):
+    h = host("profile")
+    h.result.patch_by_source_face.update(f7="p", f12="q", f3="elsewhere")
+    h.result.assembly.island_by_patch_id = dict(p="plain", q="plain", elsewhere="profile")
+    h.raw.source_snapshot.faces.update(f7=object(), f12=object(), f3=object())
+    h.result.form_outcomes = (NS(patch_id="p2", status="REFUSED", reason="RAIL_COLLAPSES"),)
+    q = h.quality["plain"]
+    q.flipped, q.collapsed, q.overlaps, q.worst_face, q.invalid_faces = 2, 3, 5, worst, frozenset(invalid)
+    q.overlap_pairs = (frozenset(("f7", "f12")), frozenset(("f7",)))
+    message, _ = h.build(False, None)
+    lines = message.split(" | ")[2:]
+    assert lines[:2] == [f"BROKEN plain/{face} QUILT_INVALID_UV: 2 flipped, 3 collapsed, 2 overlapping face pairs",
+                         "1 strips not straightened: p2 RAIL_COLLAPSES"]
+    assert sum(line.startswith("BROKEN") for line in lines) == 1
+
+
+@pytest.mark.parametrize("failure", ["flipped", "slit"])
+def test_every_bad_quilt_asks_the_previous_map_for_itself(host, capsys, failure):
+    h = host("profile")
+    good = h.quality["profile"]
+    for key in ("fits", "torn"):
+        h.quality[key] = NS(**vars(h.quality["plain"]))
+        h.result.assembly.islands.append(NS(id=key))
+        _spoil(h, key, failure)
+    h.charts.update({q.id: {"aligned": True} for q in h.result.assembly.islands})
+
+    def retain(mesh, result, key, previous):
+        if key == "torn":
+            raise ValueError("BEVEL_JOIN_BROKEN_EDGE e3 f1 f2")
+        return good
+
+    h.api.retain.side_effect = retain
+    h.api.read_self_seams.return_value = [
+        dict(island_id=key, source_edge_id="e9", initial="MATCH", final="MISMATCH", relative_error=.5) for key in ("fits", "torn")]
+    capture = {}
+    message, level = h.build(False, capture)
+    assert [c.args for c in h.api.retain.call_args_list] == [(h.mesh, h.result, key, "Artist") for key in ("fits", "torn")]
+    # A slit of two lengths warns on a good quilt and hides neither of the other verdicts.
+    assert _verdicts(capture) == dict(plain="ACCEPTED", profile="ACCEPTED", fits="RETAINED", torn="BROKEN")
+    row = capture["meta"]["quality"]["fits"]
+    reason = "QUILT_INVALID_UV" if failure == "flipped" else "SLIT_CROSSED e7 v3"
+    assert row["previous_map"] == "Artist" and row["rejected"] == dict(
+        flipped=int(failure == "flipped"), collapsed=0, reason=reason)
+    assert "reason" not in row and capture["meta"]["quality"]["torn"]["reason"] == reason
+    layout = capture["meta"]["layout"]  # an old chart stands on no common height
+    assert (layout["aligned"], layout["unsupported"]) == (3, 1)
+    assert level == "WARNING" and message.count("BROKEN") == 1 and "RETAINED_PREVIOUS_UV Artist ['fits']" in message
+    note = "torn keeps its fill, its chart of Artist does not fit: BEVEL_JOIN_BROKEN_EDGE e3 f1 f2"
+    assert note in capture["meta"]["guides"] and f"[CFTUV][Scaffold] {note}\n" in capsys.readouterr().out
+    assert h.layers.events == ["new", "write"]
+
+
+def test_a_quilt_of_flat_source_triangles_alone_is_bad_and_says_so(host):
+    h = host("profile")
+    h.result.assembly.island_by_patch_id = dict(p="plain")
+    line = ((0., 0., 0.), (1., 0., 0.), (2., 0., 0.))
+    uv = ((0., 0.), (1., 0.), (0., 1.))
+    q = h.quality["plain"] = h.measure([("plain", "f0", line, uv, k, (3*k, 3*k+1, 3*k+2)) for k in (0, 1)])["plain"]
+    assert q.valid and not (q.flipped or q.collapsed or q.overlaps)  # nothing else speaks against it
+    capture = {}
+    message, _ = h.build(False, capture)
+    assert _verdicts(capture) == dict(plain="BROKEN", profile="ACCEPTED")
+    assert message.split(" | ")[2] == ("BROKEN plain/f0 QUILT_INVALID_UV: 0 flipped, 0 collapsed, 0 overlapping face pairs, "
+                                       "2 flat source triangles")
+
+
+def test_a_broken_quilt_without_one_sound_triangle_has_no_stretch_to_add_up(host):
+    h = host("profile")
+    xyz = ((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
+    h.quality.update(h.measure([
+        ("plain", "f0", xyz, ((0., 0.),) * 3, 0, (0, 1, 2)),
+        ("profile", "f0", xyz, ((0., 0.), (1., 0.), (0., 1.)), 1, (3, 4, 5)),
+        ("profile", "f0", xyz, ((2., 0.), (3., 0.), (2., .25)), 2, (6, 7, 8)),
+    ]))
+    assert h.quality["plain"].stretch_report is None and h.quality["profile"].stretch_report.stretch_warning
+    capture = {}
+    message, _ = h.build(False, capture)
+    assert _verdicts(capture) == dict(plain="BROKEN", profile="WARNING")
+    assert "BROKEN plain/f0 QUILT_INVALID_UV: 0 flipped, 1 collapsed" in message and "50% of area >1.3" in message
 
 
 def test_the_key_of_a_map_is_pinned_and_the_recorded_mode_reads_under_it():

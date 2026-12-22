@@ -133,8 +133,9 @@ def _quality_warnings(records, seams):
     if stretched:
         key = max(stretched, key=lambda k: records[k]["stretch_max"])
         peak = records[key]
-        area = fsum(r["source_area"] for r in records.values())
-        high = fsum(r["stretch_area_over_1_3"] for r in records.values())
+        measured = [r for r in records.values() if "source_area" in r]  # a quilt without one sound triangle has none
+        area = fsum(r["source_area"] for r in measured)
+        high = fsum(r["stretch_area_over_1_3"] for r in measured)
         sliver = " (source sliver)" if peak["worst_source_sliver"] else ""
         issues.append(f"UV stretch on {len(stretched)} islands, {100 * high / area:.3g}% of area >1.3, "
                       f"peak {peak['stretch_max']:.5g} at {key}/{peak['worst_face']}{sliver}")
@@ -144,7 +145,7 @@ def _quality_warnings(records, seams):
         row["self_seam_edges"] += 1
         if reading["final"] == "MATCH":
             continue
-        if row.get("verdict") != "RETAINED":
+        if row["verdict"] == "ACCEPTED":
             row["verdict"] = "WARNING"
         if reading["final"] == "MISMATCH":
             row["self_seam_mismatches"] += 1
@@ -161,9 +162,23 @@ def _quality_warnings(records, seams):
     return issues
 
 
+def _bad_face(result, key, q):
+    """The most stretched face may be a sound one. A quilt of flat source triangles has no stretch: all are bad."""
+    faces = q.invalid_faces or {q.worst_face} - {None} or {
+        f for f, p in result.patch_by_source_face.items() if result.assembly.island_by_patch_id[p] == key}
+    return q.worst_face if q.worst_face in faces else min(faces, key=lambda f: int(f[1:]))
+
+
+def _broken_lines(records):
+    return [f"BROKEN {key}/{r['face']} {r['reason']}: {r['flipped']} flipped, {r['collapsed']} collapsed, "
+            f"{r['within_patch'] + r['between_patches']} overlapping face pairs"
+            + (f", {r['source_degenerate']} flat source triangles" if r["source_degenerate"] else "")
+            for key, r in records.items() if r["verdict"] == "BROKEN"]
+
+
 def _verify(api, mesh, plan, result, info, notes, trace):
     charts = (info.get("layout") or {}).get("charts", {})
-    quality, errors = {}, {}
+    quality, errors, crossed = {}, {}, {}
     for key in sorted(set(plan.belt_islands) | plan.walls):
         if not charts.get(key, {}).get("aligned"):
             errors[key] = "QUILT_HEIGHT_UNRESOLVED"
@@ -173,7 +188,7 @@ def _verify(api, mesh, plan, result, info, notes, trace):
             if not ratios or not all(r > 0 for r in ratios.values()):
                 errors.setdefault(key, "WALL_BELT_ORIENTATION")
             notes += (f"WALL_BELT_HEIGHT_SCALE {key} {ratios}",)
-        messages, quality, invalid = api.check_walls(mesh, result, plan.walls, info)
+        messages, quality, invalid, crossed = api.check_walls(mesh, result, plan.walls, info)
         for key in invalid:
             errors.setdefault(key, "WALL_BELT_INVALID_UV")
         notes += tuple(messages)
@@ -183,29 +198,43 @@ def _verify(api, mesh, plan, result, info, notes, trace):
     checked = plan.checked.union(s.island_id for s in result.constraints if s.profile_rows)
     wanted = {q.id for q in result.assembly.islands}
     if wanted - plan.walls:
-        quality.update(api.measure(mesh, result, wanted - plan.walls))
-    failed = (wanted ^ quality.keys()) | (checked - wanted) | errors.keys()
-    broken = {key for key, q in quality.items() if q.flipped or q.collapsed > q.unresolved}
+        measured, slits = api.measure(mesh, result, wanted - plan.walls)
+        quality.update(measured)
+        crossed.update(slits)
+    errors.update(crossed)
+
+    def across(q):
+        return sum(len({result.patch_by_source_face[f] for f in pair}) > 1 for pair in q.overlap_pairs)
+
+    unmeasured = (wanted ^ quality.keys()) | ((checked | errors.keys()) - wanted)
+    bad = errors.keys() | {key for key, q in quality.items() if (
+        q.flipped or q.collapsed > q.unresolved or q.triangle_count <= q.source_degenerate
+        or (key in plan.walls and across(q)) or (key in checked and not q.valid)
+        or (key in plan.belt_islands and q.source_degenerate))}
+    refused = unmeasured or bad >= wanted
     coupled = checked | plan.walls | set(plan.belt_islands) | {
         c.island_id for c in result.constraints if getattr(c, "station_axis", None)}
     retained = {}
     prior = info.pop("previous_map", None)
-    if (prior and not failed and broken and broken < wanted and broken.isdisjoint(coupled)
-            and not plan.binding):
-        retained = {k: dict(flipped=quality[k].flipped, collapsed=quality[k].collapsed) for k in broken}
-        quality.update(api.retain(mesh, result, broken, prior))
-        for key in broken:
+    if prior and not refused and not plan.binding:
+        for key in [k for k in quality if k in bad and k not in coupled]:
+            fill = quality[key]
+            try:
+                quality[key] = api.retain(mesh, result, key, prior)
+            except ValueError as exc:
+                info["guide_notes"].append(f"{key} keeps its fill, its chart of {prior} does not fit: {exc}")
+                print(f"[CFTUV][Scaffold] {info['guide_notes'][-1]}")
+                continue
+            bad.remove(key)
+            retained[key] = dict(flipped=fill.flipped, collapsed=fill.collapsed,
+                                 reason=errors.get(key, "QUILT_INVALID_UV"))
             charts[key] = dict(aligned=False, reason="RETAINED_PREVIOUS_UV")
-        if info.get("layout"):
+        if retained and info.get("layout"):
             info["layout"]["aligned"] = sum(row["aligned"] for row in charts.values())
             info["layout"]["unsupported"] = len(charts) - info["layout"]["aligned"]
     records = info["quality"] = {}
     for key, q in quality.items():
-        cross = sum(len({result.patch_by_source_face[f] for f in pair}) > 1 for pair in q.overlap_pairs)
-        if (q.flipped or q.collapsed > q.unresolved or q.triangle_count <= q.source_degenerate
-                or (cross and key in plan.walls)
-                or (key in checked and not q.valid) or (key in plan.belt_islands and q.source_degenerate)):
-            failed.add(key)
+        cross = across(q)
         level = "WALL" if key in plan.walls else "STRICT" if key in checked else "BASE"
         stretch = asdict(q.stretch_report) if q.stretch_report else {}
         warning = q.source_degenerate or q.unresolved or q.overlaps or stretch.get("stretch_warning")
@@ -216,18 +245,22 @@ def _verify(api, mesh, plan, result, info, notes, trace):
                             self_seam_edges=0, self_seam_mismatches=0, self_seam_unmeasured=0,
                             refinement=info.get("conformal", {}).get(key, "BASE_FILL"),
                             released_runs=info.get("released_runs", {}).get(key, ()),
-                            verdict="REJECTED" if key in failed else
+                            verdict="REJECTED" if key in bad else
                             "WARNING" if warning else "ACCEPTED", **stretch)
         if key in retained:
             records[key].update(verdict="RETAINED", previous_map=prior, rejected=retained[key])
-    if failed or not wanted:
-        for key in sorted(failed):
+    if refused:
+        failed = sorted(bad | unmeasured)
+        for key in failed:
             row = records.setdefault(key, dict(verdict="UNMEASURED"))
             row["reason"] = errors.get(key, "QUILT_INVALID_UV")
             print("[CFTUV][Scaffold]", key, row)
-        error = ValueError(f"{next(iter(errors.values()), 'QUILT_INVALID_UV')} {sorted(failed)[:5]}")
+        error = ValueError(f"{next(iter(errors.values()), 'QUILT_INVALID_UV')} {failed[:5]}")
         error.quality = records
         raise error
+    for key in bad:
+        records[key].update(verdict="BROKEN", reason=errors.get(key, "QUILT_INVALID_UV"),
+                            face=_bad_face(result, key, quality[key]))
     info["self_seams"] = api.read_self_seams(mesh, result)
     issues = _quality_warnings(records, info["self_seams"])
     if retained:
@@ -320,12 +353,14 @@ def _unwrap(context, straighten_strips, trace):
         if curved:
             warnings.append(f"{len(curved)} strips not straightened: {', '.join(curved[:3])}")
         issues = _verify(api, mesh, plan, result, info, notes, trace)
+        broken = _broken_lines(info["quality"])
+        warnings[:0] = broken
         warnings.extend(issues)
         status, summary = _unwrap_status(name, info, bevel_status, rows_info, warnings)
         if render:
             maps[render].active_render = True
         if trace is not None:
-            reason = "Verified with quality warnings" if issues else "Verified all quilts"
+            reason = "Verified with quality warnings" if broken or issues else "Verified all quilts"
             trace.accept(plan.context, binding, result, reason, belt=plan.belt, quilt_plan=plan)
             trace.publish(info, rows_info, warnings, summary)
         _record_mode(mesh, straighten_strips)

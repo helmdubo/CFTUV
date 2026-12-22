@@ -35,7 +35,6 @@ from scaffold_core.layer_5_runtime.slit_fill import slit_targets
 from scaffold_core.layer_5_runtime.structural_rows import align_rows
 from scaffold_core.layer_5_runtime.strip_development import DEVELOPED_FRAME, certified_pins, develop_strip
 
-ISLAND_MARGIN = 0.25  # LEVEL_B_PLACEHOLDER: naive island offsets; packing is Layer 4/5 policy.
 AXIS_PARALLEL_TOLERANCE = 1e-5
 
 
@@ -159,7 +158,6 @@ def _solve_assembly(context, topology: QuiltTopology, relations, rigidity, struc
     violations: list[str] = []
     diagnostics: list[str] = []
     residual_max = 0.0
-    offset_u = 0.0
     # (face, source vertex) -> the corner's own occurrence, from the Layer 2
     # patch-side face fans: each seam side has its own fan.
     vertex_by_face_corner = {
@@ -186,14 +184,13 @@ def _solve_assembly(context, topology: QuiltTopology, relations, rigidity, struc
         )
         snapshot = replace(island_constraints(skeleton, evidence_by_id, stations),
                            surface_spans=tuple(surface_spans[skeleton.island_id]))
-        island_vertices, island_violations, width = _island_vertices(
-            skeleton, evidence_by_id, offset_u, context.geometry_facts, vertex_by_face_corner, diagnostics, stations,
+        island_vertices, island_violations = _island_vertices(
+            skeleton, evidence_by_id, context.geometry_facts, vertex_by_face_corner, diagnostics, stations,
         )
         constraints.append(snapshot)
         vertices.extend(island_vertices)
         violations.extend(island_violations)
         skeleton_issues.extend((skeleton.island_id, issue) for issue in island_violations)
-        offset_u += width + ISLAND_MARGIN
     patch_by_source_face = {
         str(face_id): str(patch_id)
         for patch_id, patch in context.topology_snapshot.patches.items()
@@ -257,7 +254,7 @@ def _open_slits(source, result):
 
 
 def _island_vertices(
-    skeleton, evidence_by_id, offset_u, geometry, vertex_by_face_corner, diagnostics, stations=None,
+    skeleton, evidence_by_id, geometry, vertex_by_face_corner, diagnostics, stations=None,
 ):
     a_coords = skeleton.axis_a.coordinate_by_node
     b_coords = skeleton.axis_b.coordinate_by_node
@@ -277,7 +274,7 @@ def _island_vertices(
             continue
         evidence = evidence_by_id[evidence_id]
         source_vertex = str(evidence.start_source_vertex_id if role == "START" else evidence.end_source_vertex_id)
-        shifted = (uv[0] - min_u + offset_u, uv[1])
+        shifted = (uv[0] - min_u, uv[1])
         # Keyed per vertex occurrence so both sides of a seam keep their own UV.
         vertices[(vertex_id, str(evidence.patch_id))] = PinnedVertex(
             source_vertex_id=source_vertex,
@@ -288,7 +285,7 @@ def _island_vertices(
             vertex_id=vertex_id,
         )
     skipped = _station_pins(
-        skeleton, evidence_by_id, uv_by_node, geometry, vertex_by_face_corner, vertices, min_u - offset_u, stations
+        skeleton, evidence_by_id, uv_by_node, geometry, vertex_by_face_corner, vertices, min_u, stations
     )
     if skipped:
         diagnostics.append(
@@ -304,11 +301,10 @@ def _island_vertices(
         cross_delta = abs(end[1] - start[1]) if role_name == "AXIS_A" else abs(end[0] - start[0])
         if cross_delta > AXIS_PARALLEL_TOLERANCE:
             violations.append(f"{evidence_id}:{role_name}:{cross_delta:.6f}")
-    width = max((uv[0] for uv in uv_by_node.values()), default=0.0) - min_u
-    return tuple(vertices.values()), violations, width
+    return tuple(vertices.values()), violations
 
 
-def _station_pins(skeleton, evidence_by_id, uv_by_node, geometry, vertex_by_face_corner, vertices, shift_u, stations=None):
+def _station_pins(skeleton, evidence_by_id, uv_by_node, geometry, vertex_by_face_corner, vertices, min_u, stations=None):
     """Pin the inner vertices of axis runs or developed bridges with solved ends.
 
     An axis station divides the straight UV segment between the run's end nodes in
@@ -337,7 +333,7 @@ def _station_pins(skeleton, evidence_by_id, uv_by_node, geometry, vertex_by_face
             source_vertex_id=vertex,
             island_id=skeleton.island_id,
             patch_id=key[1],
-            uv=(start_uv[0] + du - shift_u, start_uv[1] + dv),
+            uv=(start_uv[0] + du - min_u, start_uv[1] + dv),
             pinned=True,
             vertex_id=key[0],
             source="STATION",

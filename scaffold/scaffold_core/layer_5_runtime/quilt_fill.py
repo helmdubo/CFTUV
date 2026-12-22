@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
+from functools import cache
 from math import dist, fsum, hypot, log, sqrt
 
 from scaffold_core.layer_2_geometry.measures import (
@@ -840,6 +841,48 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
         data = {f: trial[f] if owners[f] in active else uv[f] for f in faces}
         return layout(data) if layout else (data, {})
 
+    @cache
+    def judge(island, stored):
+        """One stored UV, one answer: nothing else read here changes between the passes of this call.
+
+        A pass writes diagnostics only for the quilts it drops."""
+        points, tris, coords = checks[island]
+        seed_map = [original[f][i] for f, i in coords]
+        before = _score(points, tris, seed_map)
+        if island in repairs:
+            snapshot, sites, rings, orient, target, contacts, widths = repairs[island]
+            fixed, quality, turned, improved = None, before, False, None
+            if orient:
+                fixed, quality = _best_orientation(points, tris, stored, before, widths)
+                turned = bool(fixed)
+            if target and quality and not (quality.flipped or quality.collapsed):
+                improved = _restore_precision(points, tris, fixed or stored, target, quality)
+                if improved:
+                    fixed, quality = improved
+            if fixed is None:
+                return "STORED_QUALITY", quality, None
+            if any(fixed[i] != stored[i] for i in contacts):
+                return "SOURCE_CONTACT_MOVED", quality, None
+            if getattr(snapshot, "station_axis", None):
+                for pin in supported[island]:
+                    i = sites.get((pin.patch_id, pin.vertex_id))
+                    if i is None or not _keeps_station(pin.source, stored[i], fixed[i]):
+                        return "RELIEF_STATION_MOVED", quality, None
+            seed = [uv[f][i] for f, i in coords]
+            released = tuple(_released_runs(snapshot, sites, seed, fixed, placed=stored))
+            return None, quality, (rows(rings, fixed), released, turned, bool(improved))
+        quality, reason = _score(points, tris, stored), None
+        if not _improved(before, quality, strict_stretch=diagnostics[island].startswith("LOCAL_FREE")):
+            reason = "STORED_QUALITY"
+        # Never restore a folded seed just because the improved chart
+        # still needs the common contour pass. All ears and both quad
+        # diagonals are mandatory again after that pass.
+        elif before.valid and island in contours and contour_fold(contours[island].cycles, stored):
+            reason = "STORED_CONTOUR_FOLD"
+        elif island in contours and not _stable_slide(points, contours[island].comparisons, seed_map, stored):
+            reason = "STORED_DIAGONAL_QUALITY"
+        return reason, quality, None
+
     active = set(checks)
     while active:
         try:
@@ -862,50 +905,16 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
         rejected, corrected, reoriented, measured = {}, set(), set(), {}
         output = dict(output)
         for island in active:
-            points, tris, coords = checks[island]
-            seed_map = [original[f][i] for f, i in coords]
-            before = _score(points, tris, seed_map)
-            stored = [output[f][i] for f, i in coords]
-            if island in repairs:
-                snapshot, sites, rings, orient, target, contacts, widths = repairs[island]
-                fixed, quality = None, before
-                if orient:
-                    fixed, quality = _best_orientation(points, tris, stored, before, widths)
-                    if fixed:
-                        reoriented.add(island)
-                if target and quality and not (quality.flipped or quality.collapsed):
-                    improved = _restore_precision(points, tris, fixed or stored, target, quality)
-                    if improved:
-                        fixed, quality = improved
-                        corrected.add(island)
-                if fixed is None:
-                    rejected[island] = "STORED_QUALITY"
-                    continue
-                if any(fixed[i] != stored[i] for i in contacts):
-                    rejected[island] = "SOURCE_CONTACT_MOVED"
-                    continue
-                if getattr(snapshot, "station_axis", None):
-                    for pin in supported[island]:
-                        i = sites.get((pin.patch_id, pin.vertex_id))
-                        if i is None or not _keeps_station(pin.source, stored[i], fixed[i]):
-                            rejected[island] = "RELIEF_STATION_MOVED"
-                            break
-                    if island in rejected:
-                        continue
-                seed = [uv[f][i] for f, i in coords]
-                releases[island] = tuple(_released_runs(snapshot, sites, seed, fixed, placed=stored))
-                output.update(rows(rings, fixed))
-            else:
-                quality = _score(points, tris, stored)
-                if not _improved(before, quality, strict_stretch=diagnostics[island].startswith("LOCAL_FREE")):
-                    rejected[island] = "STORED_QUALITY"
-                # Never restore a folded seed just because the improved chart
-                # still needs the common contour pass. All ears and both quad
-                # diagonals are mandatory again after that pass.
-                elif before.valid and island in contours and contour_fold(contours[island].cycles, stored):
-                    rejected[island] = "STORED_CONTOUR_FOLD"
-                elif island in contours and not _stable_slide(points, contours[island].comparisons, seed_map, stored):
-                    rejected[island] = "STORED_DIAGONAL_QUALITY"
+            reason, quality, repair = judge(island, tuple(output[f][i] for f, i in checks[island][2]))
+            if reason:
+                rejected[island] = reason
+            if repair:
+                moved, releases[island], turned, improved = repair
+                output.update(moved)
+                if turned:
+                    reoriented.add(island)
+                if improved:
+                    corrected.add(island)
             if island in slit_data:
                 measured[island] = quality
         changed = changed_cuts(output)

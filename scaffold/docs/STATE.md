@@ -17,7 +17,8 @@ file when a gate closes. A test holds it to 60 lines.
 
 - PR #68, E:/testscene.blend rounded_wall.001, button U: walls one piece, upright edges 0.0017° (main 9.33°), sloped end apart, Joints "panel cut off: second frame of the ring"; stretch 1.0109 on one face.
 - PR #80, Structure Overlay, layer Lattice: Seed, Ring, Odd cycle and the stars of defects are gone; a colour is the group of a line inside its support (`Along longest`, `Square to it`).
-- PR #82, Structure Overlay: no bevel is guessed from the shape (rounded_wall_noise_top.001, Horizontal_Seams, walls.002, .006). Button S straightens a bent strip whose end two triangles share; on a bad shape the whole press may fail, as with any other neighbour (a cone: QUILT_INVALID_UV).
+- PR #82, Structure Overlay: no bevel is guessed from the shape (rounded_wall_noise_top.001, Horizontal_Seams, walls.002, .006). Button S straightens a bent strip whose end two triangles share; on a bad shape its quilt is named BROKEN; an object without one good quilt is refused.
+- PR #84, buttons U and S: a bad quilt is written and named in the report, `BROKEN island:1/f12 …`; the others are as usual. building, building.005: a thin triangle f300 stretches 24.7 (was 1.33).
 - PR #83, UV editor: the panel Refine Active UV is gone; an accepted press of U or S drops the hidden attributes of old marks, the maps stay.
 - PR #73, E:/testscene.blend Horizontal_Seams, button S: 12 pieces (main 6), 0 overlaps (main 15), 4 strips straight; wall 0.2957°, stretch 1.290 (main 1.194).
 
@@ -29,15 +30,14 @@ file when a gate closes. A test holds it to 60 lines.
 ## Known debts
 
 - `EPSILON = 1e-9` of `layer_2_geometry/measures.py` is absolute: a very small mesh can get other facts.
-- A collapsed triangle whose repair makes new overlaps stays collapsed and the quilt is refused (`quilt_fill.py`, `_improved`); seen on building.005 and building_walls turned on their side.
+- A collapsed triangle whose repair makes new overlaps stays collapsed and the quilt is BROKEN (`quilt_fill.py`, `_improved`); seen on building.005 and building_walls turned on their side.
 - Two sides of a wall can be stitched through a window; with pins on one side only, the fill turns the other over. Seen on main turned on its side.
 - Not solved (gate mesh-place, PR #70): the stretch peak depends on where the mesh stands (building_walls 10 / 497). Repair is decided on the raw fill grid, refusal on the final one; one storage rule did not join them (rolled back).
   Blender's own unwrap differs by place. Next: repair on the final grid. Tests: `test_uv_quality_place.py` (xfail).
 - The stitch gate judges a Chain whole: it may cut a closed Chain around a cube corner that could be unfolded when the rest is one patch with its own seam (from a review, not measured).
 - Not decided for rings of panels: a box of rigid panels, a ring with windows; building_walls cannot be rebuilt from its capture (BEVEL_JOIN_INVALID_DATA).
-- Button S, open: a hinge of two forms (`_stack(0,0,30,30)`) is refused NOT_TIED (xfail); there a rail run has two runs before it against G0 DD-56
-  "one before it at most"; following across a form / non-form boundary has no test.
-- Slits: the mouth of a slit is two variables of the solve, so the banks part by vertex noise; `pins._open_slits` hides it (without it 70 of 80 walls off by 1-10 µm are refused SLIT_CROSSED). On main a slit in a sewn quilt is refused at 1 µm 11 times of 20, at 10 µm 20 of 20.
+- Button S, open: a hinge of two forms (`_stack(0,0,30,30)`) is refused NOT_TIED (xfail): a rail run there has two runs before it, against G0 DD-56; following across a form / non-form boundary has no test.
+- Slits: the mouth of a slit is two variables of the solve, so the banks part by vertex noise; `pins._open_slits` hides it (without it 70 of 80 walls off by 1-10 µm get SLIT_CROSSED). A slit in a sewn quilt gets it at 1 µm 11 times of 20, at 10 µm 20 of 20: BROKEN.
 - Limits of quilts: G0 DD-55 ("stated limits"); of strips and bevels: `docs/phases/G4a_strip_feature.md`; open questions: G0 OQ-11.
 
 ## Traps

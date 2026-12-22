@@ -1920,6 +1920,26 @@ def _grid_wall_source(xs, ys, skip=(), seams=()) -> SourceMeshSnapshot:
     )
 
 
+def test_the_width_of_one_quilt_never_changes_the_pins_of_another() -> None:
+    def pins_by_island(first_width: float) -> list[dict]:
+        xs = (0.0, first_width / 2, first_width, 3.1, 4.7, 6.3, 7.9, 9.1, 10.3)
+        ys = (0.0, 0.21, 0.43, 0.9, 1.31, 1.77, 2.2, 2.6, 3.05)
+        walls = ((0, 0), (3, 3), (6, 6))
+        keep = {(i + di, j + dj) for i, j in walls for di in (0, 1) for dj in (0, 1)}
+        skip = {(i, j) for i in range(8) for j in range(8)} - keep
+        result = _solve(_grid_wall_source(xs, ys, skip=skip))
+        islands: dict = {}
+        for pin in result.vertices:
+            islands.setdefault(pin.island_id, {})[(pin.source_vertex_id, pin.patch_id)] = pin.uv
+        return list(islands.values())
+
+    narrow, wide = pins_by_island(1.7), pins_by_island(2.9)
+
+    assert len(narrow) == len(wide) == 3 and all(narrow) and all(wide)
+    assert narrow[0] != wide[0]
+    assert narrow[1:] == wide[1:]
+
+
 def _window_wall_source() -> SourceMeshSnapshot:
     # A 10 x 4 wall with a 2 x 2 window; the window loop touches nothing else.
     return _grid_wall_source((0.0, 3.0, 5.0, 10.0), (0.0, 1.0, 3.0, 4.0), skip={(1, 1)})
@@ -2179,8 +2199,8 @@ def test_station_vertex_touching_both_seam_sides_is_skipped_and_counted() -> Non
     split = dict(result.vertex_by_face_corner)
     split[(max(faces_at_v1), "v1")] = "vertex:v1:other_side"
     diagnostics: list[str] = []
-    vertices, _violations, _width = _island_vertices(
-        skeleton, evidence, 0.0, context.geometry_facts, split, diagnostics
+    vertices, _violations = _island_vertices(
+        skeleton, evidence, context.geometry_facts, split, diagnostics
     )
 
     assert not any(vertex.source_vertex_id == "v1" for vertex in vertices)
