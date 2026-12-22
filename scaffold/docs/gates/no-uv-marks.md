@@ -17,7 +17,7 @@ Straight, Break, Anchor), если владелец 2026-12-22 решил, чт�
 Не трогать: починку полос `quilt_fill._profile` (исход `SLIDING_GRID` остаётся, уходит
 только список меток, который она отдаёт); параметр `ordered` у `solve_conformal`;
 запись режима карты `_MAP_MODES` и её ключи — старые сцены читают их.
-Обязательные DD: DD-17, раздел 2.2 `G0.md` (строка о метках снята координатором).
+Обязательные DD: DD-17, раздел 2.2 `G0.md` (строку о метках снимает координатор до закрытия).
 Удаляет:
 - `layer_5_runtime/uv_marks.py` (312), `cftuv/scaffold_uv_marks.py` (289),
   `tests/test_uv_marks.py` (180), `tests/blender/test_scaffold_marks.py` (339);
@@ -50,16 +50,20 @@ Straight, Break, Anchor), если владелец 2026-12-22 решил, чт�
       Итог:
 - [ ] **S2 Ядро.** Файлы: `uv_marks.py`, `uv_transfer.py`, `quilt_fill.py`,
       `conformal.py`, `test_uv_marks.py`, `test_conformal.py`, `test_quilt_fill.py`,
+      `test_declared_form.py` (строка 280 зовёт `allow_existing_flips`: проверку оставить),
       `test_field_reads.py`, `lattice_budget.json`. Сделать: удалить названное.
       Приёмка: `git grep -nE "uv_marks|strip_marks|_project_lines|allow_existing_flips|write_mark_uvs|scaffold_mark|_orphaned|seed_grid|ensure_fresh_name" -- '*.py' '*.json'`
       пуст; бюджеты вниз; полный набор зелёный. Итог:
 - [ ] **S3 Поле.** Сборка `tools/build_blender_addon.py`, фоновый Blender, три
-      сцены, U и S против main. Приёмка: побитово, 62 прогона из 62. Итог:
+      сцены, U и S против main. Приёмка: 62 прогона U и S: 58 побитово,
+      4 без вердикта, как на main (скрытые объекты); Move Wall UV Cut, 1678 запросов: 20
+      разрезов побитово, остальные с тем же отказом. Итог:
 
 ## Проверка гейта
 
-Команды из `SKILL.md`. Поле: `run.sh` и `compare.py` гейта dead-unread
-(`E:/CFTUV-builds/2026-12-21/dead-unread/scripts/`), тег main заново.
+Команды из `SKILL.md`. Поле: скрипты гейта bevel-rule-b
+(`E:/CFTUV-builds/2026-12-22/bevel-rule-b/scripts/`): они проверяют, из какой папки
+загружен аддон. База — голова ветки до первого коммита гейта.
 Удалённые тесты меток в страже объясняются одной строкой: удалён сам продукт.
 
 ## Аудит
