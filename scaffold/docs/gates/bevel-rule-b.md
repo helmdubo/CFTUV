@@ -36,7 +36,7 @@ STRUCTURE» снять в `form.py` и `transitions.py`. Условие `source 
 
 ## Срезы
 
-- [ ] **S1 Ядро.** Файлы: `bevels.py`, `model.py`, `form.py`, `transitions.py`,
+- [x] **S1 Ядро.** Файлы: `bevels.py`, `model.py`, `form.py`, `transitions.py`,
       `test_layer_4_bevels.py`, `test_user_filters.py`
       (`test_a_structural_bevel_record_is_an_ordinary_patch` переписать на BOUND_AUTHORED),
       `test_declared_form.py`, `test_debug_layers.py` (случаи без меток),
@@ -55,6 +55,13 @@ STRUCTURE» снять в `form.py` и `transitions.py`. Условие `source 
       "_bevels_by_structure|rule_b|\bSTRUCTURE\b" -- 'scaffold/scaffold_core/*.py'` пуст.
       План, разрезы и UV корпуса байт в байт; из записей фасок ушли только STRUCTURE, на базе
       их больше нуля. Итог:
+      правила B в ядре нет, продукт −181 строка. Таблица —
+      `E:/CFTUV-builds/2026-12-22/bevel-rule-b/s1_table.md`: наложений и переворотов 0, у
+      `split_end` под U и S по 5 кусков, растяжение 1,2272, как у четырёхугольных соседей; у
+      вилки прирост тот же, что на базе без граней за рельсами (3 → 7 и 1 → 5). Фаска по роли
+      на базе отказ, на ветке сшита. На корпусе с метками и без них (266 прогонов) кандидаты,
+      формы, переходы, план, разрезы и UV байт в байт; ушли 174 записи STRUCTURE, остальные 244
+      на месте. Ядро: 2937 тестов на 3.13 и на 3.11 из Blender.
 - [ ] **S2 Показ и инструменты.** Файлы: `patch_traits.py` (ветка `elif pid in bevels`
       после гейта недостижима: удалить или объяснить), `overlay_ladders.py`, `overlay_v2.py`,
       README отладчика, `cftuv/scaffold_overlay.py`, тесты. Приёмка: теги BEVEL_* с источником
