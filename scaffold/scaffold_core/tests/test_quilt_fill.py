@@ -6,6 +6,8 @@ Rules:
 - Retain cut topology, chart independence and the ordinary fill on refusal.
 """
 
+from collections import Counter
+from dataclasses import replace
 from types import SimpleNamespace as Record
 
 import pytest
@@ -425,14 +427,20 @@ def test_local_refusal_keeps_independent_chart(outcome):
     assert reasons == {"i": outcome, "j": "SLIDING_RELEASED 1"}
 
 
-@pytest.mark.parametrize("rotate", [False, True])
-def test_recover_valid_stations_next_to_a_degenerate_source_triangle(rotate):
+def _beside_a_degenerate_triangle():
     result, faces, xyz, tris, seed = _case()
     result.vertices = (Record(island_id="i", pinned=True),)
     xyz += ((0., 0.5, 0.),)
     faces["f1"], tris["f1"] = (0, 3, 4), ((0, 1, 2),)
     result.patch_by_source_face["f1"] = "p"
     seed["f1"] = ((0., 0.), (0., 1.), (0., .5))
+    return result, faces, xyz, tris, seed
+
+
+@pytest.mark.parametrize("rotate", [False, True])
+def test_recover_valid_stations_next_to_a_degenerate_source_triangle(rotate):
+    result, faces, xyz, tris, seed = _beside_a_degenerate_triangle()
+
     def layout(data):
         return {f: tuple((x - y, x + y) for x, y in row) for f, row in data.items()}, {}
 
@@ -443,6 +451,96 @@ def test_recover_valid_stations_next_to_a_degenerate_source_triangle(rotate):
     assert reasons == {"i": "LOCAL_ORIENTATION SOURCE_DEGENERATE"}
     assert out["f1"] == (layout(seed)[0] if rotate else seed)["f1"]
     assert fill._score(xyz, tris["f0"], out["f0"]).valid
+
+
+def _side_by_side(cases):
+    """The charts as the quilts of one mesh, named as given, each on a level of its own."""
+    joint = Record(assembly=Record(island_by_patch_id={}), patch_by_source_face={}, vertices=(), constraints=(),
+                   vertex_by_face_corner={}, self_seam_edges=())
+    faces, xyz, tris, seed = {}, (), {}, {}
+    for level, (name, (result, rings, points, cells, uv)) in enumerate(cases.items()):
+        n = len(xyz)
+        xyz += tuple((x, y, z + level) for x, y, z in points)
+        joint.assembly.island_by_patch_id[name] = name
+        for f, ring in rings.items():
+            joint.patch_by_source_face[name, f] = name
+            faces[name, f], tris[name, f], seed[name, f] = tuple(n + i for i in ring), cells[f], uv[f]
+            for i in ring:
+                joint.vertex_by_face_corner[(name, f), f"v{n + i}"] = result.vertex_by_face_corner.get((f, f"v{i}"))
+        snap, = result.constraints
+        for record in (snap, *result.vertices, *(p for r in snap.runs for p in (r.start, *r.stations, r.end))):
+            record.island_id = record.patch_id = name
+        joint.constraints += result.constraints
+        joint.vertices += result.vertices
+        joint.self_seam_edges += tuple(
+            replace(e, patch_id=name, vertices=tuple(f"v{n + int(v[1:])}" for v in e.vertices),
+                    faces=tuple((name, f) for f in e.faces)) for e in getattr(result, "self_seam_edges", ()))
+    return joint, faces, xyz, tris, seed
+
+
+def _slit_with_a_flat_station():
+    """The saddle with a slit, and in the same quilt the quad of _case nine units along U."""
+    (result, faces, xyz, tris, seed), (quad, _, points, tri, uv) = _slit(), _case()
+    n = len(xyz)
+    faces["quad"], tris["quad"] = tuple(range(n, n + 4)), tri["f0"]
+    seed["quad"] = tuple((u + 9., v) for u, v in uv["f0"])
+    result.patch_by_source_face["quad"] = "p"
+    run, = result.constraints[0].runs = quad.constraints[0].runs
+    for i, point in enumerate((run.start, *run.stations, run.end)):
+        point.vertex_id = result.vertex_by_face_corner["quad", f"v{n + i}"] = f"q{i}"
+    return result, faces, xyz + [(x + 9., y, z) for x, y, z in points], tris, seed
+
+
+def test_a_refused_quilt_has_only_the_moved_ones_judged_again(monkeypatch):
+    """The first pass refuses a quilt. The second stores two others anew: the late one flat, so it is refused in its
+    turn, and the turned one a quarter turn round. The third moves nothing. Each map a quilt gets is judged once."""
+    cases = {"refused": _case(), "slit": _slit_with_a_flat_station(), "late": _case(),
+             "ear": _beside_a_degenerate_triangle(), "turned": _beside_a_degenerate_triangle(),
+             "station": _station_chart()}
+    joint, faces, xyz, tris, seed = _side_by_side(cases)
+    flat, sound = seed["late", "f0"], ((0., 0.), (1., -.2), (2., 0.), (0., 1.))
+    passes = []
+
+    def layout(data):
+        if data == seed:
+            return data, {}
+        stored = dict(seed)
+        stored["slit", "quad"] = tuple((u + 9., v) for u, v in sound)
+        if data["refused", "f0"] != flat:
+            stored["late", "f0"] = sound
+        else:
+            stored.update({f: tuple((-v, u) for u, v in seed[f]) for f in faces if f[0] == "turned"})
+        passes.append({f: tuple((u + 1., v) for u, v in row) for f, row in stored.items()})
+        return passes[-1], {"pass": len(passes)}
+
+    asked = Counter()
+    for name in ("_score", "_best_orientation", "_restore_precision"):
+        def watched(points, tris, uv, *rest, inner=getattr(fill, name)):
+            asked[points[0][2], tuple(uv)] += 1
+            return inner(points, tris, uv, *rest)
+        monkeypatch.setattr(fill, name, watched)
+
+    released = {}
+    out, info, reasons = fill.refine_quilts(joint, faces, xyz, tris, seed, layout, released_runs=released)
+    assert info == {"pass": 3}
+    judged = {}
+    for level, quilt in enumerate(cases):
+        maps = [tuple(dict.fromkeys(p for f in faces if f[0] == quilt for p in stored[f])) for stored in passes]
+        judged[quilt] = [asked[level, uv] for uv in dict.fromkeys(maps)]
+    assert judged == {"refused": [1], "slit": [1], "late": [1, 1], "ear": [1], "turned": [1, 1], "station": [1]}
+    assert reasons == {"refused": "STORED_QUALITY", "late": "STORED_QUALITY",
+                       "slit": "LOCAL_SLIT_BANKS SLIDING_RELEASED 1", "station": "LOCAL_PRECISION BASE_FILL",
+                       "ear": "LOCAL_ORIENTATION SOURCE_DEGENERATE", "turned": "LOCAL_ORIENTATION SOURCE_DEGENERATE"}
+    assert released == {"slit": ("r",), "ear": ("r",), "turned": ("r",)}
+    # The banks of the slit meet halfway. The tip of an ear stands .2 beside its rail, turned with its quilt.
+    banks = out["slit", "f0"][1], out["slit", "f3"][2]
+    assert banks[0] != banks[1] and all(p == pytest.approx((1.8025721, .0501608), abs=2.e-7) for p in banks)
+    across, down = fill._stored((1.2, -.2))
+    assert out == passes[-1] | {
+        ("slit", "f0"): ((1., 0.), banks[0], (1., 1.)), ("slit", "f3"): ((1., 0.), (1., -1.), banks[1]),
+        ("ear", "f0"): ((1., 0.), (2., down), (3., 0.), (1., 1.)),
+        ("turned", "f0"): ((1., 0.), (across, 1.), (1., 2.), (0., 0.)),
+        ("station", "f0"): ((1., 1.), (2., 1. - 2.**-24), (3., 1.), (4., 2.))}
 
 
 def test_local_orientation_remeasures_stored_heights_in_the_same_datum():
