@@ -254,6 +254,11 @@ def _f32(row):
         raise ValueError("HEIGHT_UV_OUT_OF_RANGE") from exc
 
 
+def visible_residual(distance, scale):
+    """More than a millimetre of the mesh. It is only named, it decides nothing."""
+    return distance > 1e-3 * scale
+
+
 def _area(row):
     x, y = row[0]
     return fsum((u - x) * (b - y) - (v - y) * (a - x)
@@ -589,7 +594,7 @@ def make_height_layout(source: SourceMeshSnapshot, result: SolveResult, *, mode=
                             for vid, (_, v) in zip(vs, output[fid]))
                 row["max_error"] = error
                 worst = max(worst, error)
-                if error > 1e-3 * scale:
+                if visible_residual(error, scale):
                     diagnostics.append(f"HEIGHT_RESIDUAL {cid} {error:.6g}")
                 rises = [(heights[b] - heights[vs[i-1]]) * (output[fid][i][1] - output[fid][i-1][1])
                          for fid, vs in chart.items() for i, b in enumerate(vs)
