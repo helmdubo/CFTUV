@@ -26,7 +26,7 @@ from scaffold_core.tests.fixtures.cylinder_tube import (
     make_segmented_cylinder_tube_without_caps_with_one_seam_source,
 )
 from scaffold_core.tests.fixtures.strip_patches import _mesh
-from scaffold_core.user_filters.model import SeamDirective, SeamDirectiveKind
+from scaffold_core.user_filters.model import RULE_USER_CUT, SeamDirective, SeamDirectiveKind
 
 
 def _segmented():
@@ -132,6 +132,8 @@ def _assert_single_cut(plan):
     assert len(result.assembly.islands) == len(result.skeletons) == 1
     assert set(result.assembly.islands[0].patch_ids) == plan.wall_patch_ids
     assert result.stitched_chain_ids == plan.wall_chain_ids - {plan.chain_id}
+    word, = (d.directive for d in result.assembly.decisions if d.chain_id == plan.chain_id)
+    assert word.by_user and word.rule == RULE_USER_CUT
     assert set(result.uv_cut_chain_ids) & plan.wall_chain_ids == {plan.chain_id}
     assert not result.axis_parallel_violations and not result.seam_length_mismatches
     assert not result.line_frame_conflicts and not result.node_frame_mismatches

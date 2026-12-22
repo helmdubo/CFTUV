@@ -6,10 +6,14 @@ Rules:
 - Check both directives and actual G5 stitching. No Blender or Face Strength.
 """
 
+from collections import Counter
 from dataclasses import replace
+from itertools import product
+from random import Random
 
 import pytest
 
+from scaffold_core.layer_5_runtime.islands import StitchOutcome, build_islands, is_rigid_seam, seam_rigidity
 from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.pipeline import bevel_binding, bevel_joins
 from scaffold_core.pipeline.bevel_binding import BevelBinding, BevelChainKind, bevel_chain_roles, bind_bevels
@@ -24,11 +28,11 @@ from scaffold_core.tests.fixtures.planning import (
 )
 from scaffold_core.tests.fixtures.quad_ladders import make_quad_grid_source
 from scaffold_core.tests.test_bevel_binding import _context
-from scaffold_core.user_filters.model import FilterOptions, PatchClass, SeamDirectiveKind
+from scaffold_core.user_filters.model import RULE_USER_CUT, FilterOptions, PatchClass, SeamDirective, SeamDirectiveKind
 
 
-def _corner(up=(0, 0, 1), cuts=(), turn=0):
-    source = make_corner_bevel_source(rows=3, marked=False)
+def _corner(up=(0, 0, 1), cuts=(), turn=0, source=None):
+    source = source or make_corner_bevel_source(rows=3, marked=False)
     if turn:
         points = dict(source.vertices)
         points["p1_1"] = replace(points["p1_1"], position=(.2 + turn, 1, 0))
@@ -342,6 +346,9 @@ def test_missing_or_ambiguous_roles_and_user_conflict_refuse_before_solve():
     cut, = (d for d in plan_bevel_joins(ctx, binding).filter_snapshot.directives if d.kind is SeamDirectiveKind.SPLIT)
     with pytest.raises(ValueError, match="BEVEL_JOIN_CONFLICT"):
         plan_bevel_joins(replace(ctx, filter_snapshot=replace(filters, directives=(replace(cut, rule="user"),))), binding)
+    asked = replace(cut, rule=RULE_USER_CUT)  # the same seam, by the rule of the user
+    plan = plan_bevel_joins(replace(ctx, filter_snapshot=replace(filters, directives=(asked,))), binding)
+    assert [d for d in plan.filter_snapshot.directives if d.chain_id == cut.chain_id] == [asked]
     ctx, binding = _cross()
     with pytest.raises(ValueError, match="BEVEL_JOIN_CONTACT"):
         plan_bevel_joins(ctx, replace(binding, contacts=binding.contacts[1:]))
@@ -556,3 +563,443 @@ def test_conflicting_wall_bends_or_ambiguous_belts_refuse_to_move_the_opening(mo
     monkeypatch.setattr(bevel_joins, "inspect_chain_structure", lambda *_: duplicate)
     with pytest.raises(ValueError, match="BELT_CUT_AMBIGUOUS"):
         plan_belt_cut(plan, binding)
+
+
+# =========================================================================== the user's cut
+
+
+def _asked(ctx, chains, rule=RULE_USER_CUT):
+    """The context with a SPLIT on these seams: the word of the user, by its rule."""
+    seams = {a.chain_id: a for a in ctx.relation_snapshot.patch_adjacencies.values()}
+    said = {d.chain_id: d for d in ctx.filter_snapshot.directives}
+    for k in chains:
+        said[k] = SeamDirective(k, seams[k].first_patch_id, seams[k].second_patch_id, SeamDirectiveKind.SPLIT, rule)
+    return replace(ctx, filter_snapshot=replace(ctx.filter_snapshot, directives=tuple(said.values())))
+
+
+def _planned(ctx, binding, chains=()):
+    """The solved plan with these cuts of the user and its decisions by seam. The user's own directives reach them."""
+    ctx = _asked(ctx, chains)
+    plan = plan_quilts(ctx, binding)
+    solve_quilts(plan, structural_rows=True)
+    decisions = {d.chain_id: d for d in plan.topology.assembly.decisions}
+    word = {d.chain_id: d for d in ctx.filter_snapshot.directives if d.by_user}
+    assert word.keys() == set(chains) and all(decisions[k].directive is word[k] and not decisions[k].accepted for k in word)
+    return plan, decisions
+
+
+def _sewn(decisions):
+    return {k for k, d in decisions.items() if d.accepted}
+
+
+def _apart(plan):
+    return [note for note in plan.notes if "BEVEL_J" in note]
+
+
+def _rails(strip):
+    return [{side.use.chain_id for side in rail} for rail in (strip.rail_a, strip.rail_b)]
+
+
+def _cubed(transform=None):
+    from scaffold_core.tests.test_bevel_belt_loops import _cube
+    base, binding = _cube(transform=transform)
+    return run_pass_3_filters(run_pass_2_features(base), FilterOptions((0, 0, 1))), binding
+
+
+def _inner(x, y, z, width=.1):
+    """The bevelled cube on a plan with one inner corner, where x and y are positive. No two corners are alike."""
+    plan = {(-1, -1): -1-1j, (1, -1): 2-1.3j, (1, 1): .1+0j, (-1, 1): -1.2+1.8j}
+    i, j = (1 if x > 0 else -1), (1 if y > 0 else -1)
+    corner = plan[i, j]
+    s, t = ((end - corner) / abs(end - corner) for end in (plan[i, -j], plan[-i, j]))  # along the walls x and y
+    step = s if abs(x) == 1 else t if abs(y) == 1 else -(s + t) / (i * j * (s.conjugate() * t).imag)
+    place = corner + width * step
+    return place.real, place.imag, (1 if z > 0 else -1) * (1. if abs(z) == 1 else 1 - width)
+
+
+@pytest.mark.parametrize("up", [(0, 0, 1), (1, 0, 0), (0, 1, 0)])
+def test_a_cut_of_the_user_sews_the_strip_to_its_other_surface(up):
+    ctx, binding = _corner(up)
+    strip, = binding.strips
+    a, b = _rails(strip)
+    own = _planned(ctx, binding)[1]
+    for cut, other in ((a, b), (b, a)):
+        plan, decisions = _planned(ctx, binding, cut)
+        assert _sewn(decisions) == other and not _apart(plan)
+        kept = _sewn(own) == other  # the plan leaves this rail cut without the user
+        assert {decisions[k].directive.rule for k in other} == {
+            own[k].directive.rule if kept else "Join Bevels: beside the user's cut" for k in other}
+    plan, decisions = _planned(ctx, binding, a | b)
+    assert not _sewn(decisions) and _apart(plan) == [f"BEVEL_JOIN_APART_BY_USER {strip.patch.id}"]
+    with pytest.raises(ValueError, match=f"^BEVEL_JOIN_APART_BY_USER {strip.patch.id}$"):
+        check_bevel_joins(plan.topology, binding)
+
+
+def _without_the_word(topology, chains):
+    """The same decisions, with the directives on these seams no longer the user's."""
+    decisions = tuple(replace(d, directive=replace(d.directive, rule="user")) if d.chain_id in chains else d
+                      for d in topology.assembly.decisions)
+    return replace(topology, assembly=replace(topology.assembly, decisions=decisions))
+
+
+def test_a_strip_the_assembly_leaves_apart_is_noted_only_beside_a_cut_of_the_user():
+    ctx, binding = _cross(profile=((2, 1, .3), (1, 2, -.4)))
+    strip = binding.strips[-1]
+    cut, other = _rails(strip)
+    assert (cut, other) == ({"chain:e17"}, {"chain:e20"})
+    own, before = _planned(ctx, binding)
+    assert cut <= _sewn(before) and not _apart(own)
+    plan, _ = _planned(ctx, binding, cut)
+    assert _apart(plan) == [f"BEVEL_JOIN_APART_BY_USER {strip.patch.id} chain:e20 FRAME_BARRIER"]
+    assert (binding.junctions[0].id, strip.patch.id) in [q.patch_ids for q in plan.topology.assembly.islands]
+    with pytest.raises(ValueError, match=f"^BEVEL_JOIN_DETACHED {strip.patch.id}$"):
+        check_bevel_joins(_without_the_word(plan.topology, cut), binding, notes=[])
+
+
+def test_a_strip_with_both_rails_cut_is_noted_with_the_seams_the_user_did_not_name():
+    ctx, binding = _corner(cuts=("e1", "e11"))
+    strip, = binding.strips
+    rail, other = _rails(strip)
+    first, *rest = sorted(rail)
+    plan, _ = _planned(ctx, binding, {first} | other)
+    assert len(rest) == 2 and _apart(plan) == [
+        " ".join((f"BEVEL_JOIN_APART_BY_USER {strip.patch.id}", *(f"{k} SPLIT" for k in rest)))]
+    # Either of the two cuts is enough for the note, none is not.
+    for words in ({first}, other):
+        check_bevel_joins(_without_the_word(plan.topology, words), binding, notes=[])
+    with pytest.raises(ValueError, match="^BEVEL_JOIN_DETACHED"):
+        check_bevel_joins(_without_the_word(plan.topology, {first} | other), binding, notes=[])
+
+
+@pytest.mark.parametrize("up, moves", [((0, 0, 1), True), ((1, 0, 0), False), ((0, 1, 0), True)])
+def test_a_cut_of_one_piece_cuts_the_whole_rail(up, moves):
+    ctx, binding = _corner(up, cuts=("e1", "e11"))
+    rail, other = _rails(binding.strips[0])
+    assert len(rail) == 3 and len(other) == 1
+    own = {d.chain_id: d for d in plan_bevel_joins(ctx, binding).filter_snapshot.directives}
+    for cut in (*({k} for k in rail), rail - {min(rail)}, rail):
+        _, decisions = _planned(ctx, binding, cut)
+        assert _sewn(decisions) & (rail | other) == other
+        for k in (rail | other) - cut:
+            said = decisions[k].directive
+            assert said.rule == "Join Bevels: beside the user's cut" if moves else said == own[k]
+
+
+def test_a_cut_on_the_cube_changes_only_what_is_beside_it():
+    ctx, binding = _cubed()
+    own, before = _planned(ctx, binding)
+    opening, = (o.cut for o in cycle_openings(own))
+    quilts = {frozenset(q.patch_ids) for q in own.topology.assembly.islands}
+    rails = {k for strip in binding.strips for rail in _rails(strip) for k in rail}
+    top = {p.patch_id for p in ctx.filter_snapshot.patch_classes if p.patch_class is PatchClass.HORIZONTAL}
+    upright = [top.isdisjoint(r.neighbor.id for r in s.rail_a + s.rail_b) for s in binding.strips]
+    contact = {(c.junction_index, c.strip_index): c.sides[0].use.chain_id for c in binding.contacts}
+    assert (len(rails), sum(upright), len(contact), len(quilts)) == (24, 4, 24, 3)
+    seen = Counter()
+    for i, strip in enumerate(binding.strips):
+        a, b = _rails(strip)
+        for cut, other in ((a, b), (b, a), (a | b, set())):
+            plan, after = _planned(ctx, binding, cut)
+            sewn = _sewn(before) & rails | other | ({opening} if upright[i] else set())  # the cut opens the ring
+            for node in range(8):
+                near = {j: k for (n, j), k in contact.items() if n == node}
+                if i in near and not upright[i] and cut & _sewn(before):
+                    # The strip off the top leaves it to the other one there. Beside a strip on its own no two share a
+                    # surface, and the upright one goes first, as without the user.
+                    sewn |= {k for j, k in near.items() if j != i and upright[j] == (not other)}
+                else:  # the common belt of the top keeps it
+                    sewn |= set(near.values()) & _sewn(before)
+            assert _sewn(after) == sewn - cut
+            assert _apart(plan) == ([] if other else [f"BEVEL_JOIN_APART_BY_USER {strip.patch.id}"])
+            now = {frozenset(q.patch_ids) for q in plan.topology.assembly.islands}
+            moves = {strip.patch.id, *(binding.junctions[n].id for n, j in contact if j == i)}
+            sides = moves.union(p for k in a | b for p in (before[k].first_patch_id, before[k].second_patch_id))
+            assert {q for q in quilts if not q & sides} <= now
+            assert all(any(q - moves <= quilt for quilt in now) for q in quilts)
+            changed = {k for k in before if after[k] != before[k]}
+            if not cut & _sewn(before) and not upright[i]:
+                assert changed == cut and plan.topology.assembly.islands == own.topology.assembly.islands
+            assert changed <= a | b | {opening} | {k for (n, j), k in contact.items() if (n, i) in contact}
+            seen[upright[i], len(cut & _sewn(before))] += 1
+    # The one rail of an upright strip that is cut already is the opening of the ring.
+    assert seen == {(True, 0): 1, (True, 1): 8, (True, 2): 3, (False, 0): 8, (False, 1): 16}
+
+
+BELT, NO_BELT = "common horizontal support", "junction fallback (no common belt)"
+NO_SECTOR = "junction fallback (no free sector)"
+UP_X, UP_Y, X_TOP, Y_TOP, X_WALL, Y_WALL = (  # the rails that end at the corner where x, y and z are positive
+    f"chain:e_v{a}_v{b}" for a, b in ((30, 70), (31, 71), (52, 72), (62, 72), (50, 70), (61, 71)))
+UP, X, Y = "chain:e_v70_v71", "chain:e_v70_v72", "chain:e_v71_v72"  # the ends of its three strips
+
+
+CORNER = [  # the cuts, the choice at a corner of the cube, the choice at the inner corner
+    ((), (Y, BELT), (UP, NO_SECTOR)),
+    ((UP_X,), (Y, BELT), (UP, NO_SECTOR)),
+    ((UP_Y,), (Y, BELT), (UP, NO_SECTOR)),
+    ((UP_X, UP_Y), (Y, BELT), (UP, NO_SECTOR)),
+    ((X_WALL,), (Y, BELT), (UP, NO_SECTOR)),  # cut already
+    ((X_TOP,), (Y, NO_BELT), (Y, NO_BELT)),
+    ((Y_TOP,), (X, NO_BELT), (X, NO_BELT)),
+    ((X_TOP, X_WALL), (UP, NO_BELT), (UP, NO_BELT)),
+    ((X_TOP, UP_X), (UP, NO_BELT), (UP, NO_BELT)),  # the strips x and up on two walls, y on the top: no two share
+    ((X_TOP, UP_Y), (UP, BELT), (Y, NO_SECTOR)),  # the strips x and up on one wall
+    ((Y_TOP, UP_X), (UP, BELT), (X, NO_SECTOR)),
+    ((X_TOP, Y_TOP), (UP, NO_BELT), (UP, NO_BELT)),  # the strip up shares a wall with either: the choice without the user
+]
+
+
+@pytest.mark.parametrize("cuts, convex, inner", CORNER)
+def test_the_junction_beside_a_cut_goes_to_a_strip_that_shares_no_surface(cuts, convex, inner):
+    for transform, (contact, reason) in ((None, convex), (_inner, inner)):
+        ctx, binding = _cubed(transform)
+        assert {ctx.geometry_facts.vertex_facts[f"vertex:v7{i}"].angle_defect > 0 for i in range(3)} == {transform is None}
+        last = len(binding.strips) - 1
+        backwards = replace(binding, strips=binding.strips[::-1], contacts=tuple(
+            replace(c, strip_index=last - c.strip_index) for c in binding.contacts))
+        plan, other = (plan_bevel_joins(_asked(ctx, cuts), b).filter_snapshot.directives for b in (binding, backwards))
+        winner, = (d for d in plan if d.chain_id in (UP, X, Y) and d.kind is SeamDirectiveKind.JOIN)
+        assert (winner.chain_id, winner.rule) == (contact, f"Join Bevels: {reason}") and other == plan
+
+
+@pytest.mark.parametrize("cuts, convex, inner", CORNER[:-1])
+def test_at_an_inner_corner_the_choice_without_the_user_would_overlap(cuts, convex, inner):
+    _planned(*_cubed(), cuts)
+    ctx, binding = _cubed(_inner)
+    plan, decisions = _planned(ctx, binding, cuts)
+    contact, _ = inner
+    kinds = {contact: SeamDirectiveKind.SPLIT, UP: SeamDirectiveKind.JOIN}
+    filters = plan.context.filter_snapshot
+    directives = tuple(replace(d, kind=kinds.get(d.chain_id, d.kind)) for d in filters.directives)
+    turned = build_islands(replace(plan.context, filter_snapshot=replace(filters, directives=directives)))
+    stitch, = (d for d in turned.decisions if d.chain_id == UP)
+    assert decisions[contact].overlap_checked and decisions[contact].accepted and stitch.overlap_checked
+    assert stitch.outcome is (StitchOutcome.TREE if contact == UP else StitchOutcome.OVERLAP)
+
+
+def _bent_corner(transform):
+    """The cube with the junction at one corner of three faces about a point off their plane."""
+    from scaffold_core.tests.fixtures.strip_patches import _mesh
+    source = _cubed(transform)[0].source_snapshot
+    points = {k: v.position for k, v in source.vertices.items()}
+    faces = {k: f.vertex_ids for k, f in source.faces.items()}
+    a, b, c = faces.pop("node7")
+    x, y, z = (sum(points[k][i] for k in (a, b, c)) / 3 for i in range(3))
+    points["peak"] = (x, y, z + .05)
+    faces.update({f"node7{p}": (p, q, "peak") for p, q in ((a, b), (b, c), (c, a))})
+    base = _context(_mesh("bent_corner", points, faces, [e.vertex_ids for e in source.edges.values()]))
+    binding = bind_bevels(base, strips=(), junctions=(), contacts=(), rails=(), infer_from_seams=True)
+    features = run_pass_2_features(replace(base, bound_bevel_roles=binding.feature_roles))
+    return run_pass_3_filters(features, FilterOptions((0, 0, 1))), binding
+
+
+@pytest.mark.parametrize("transform", [None, _inner])
+def test_a_bent_junction_goes_to_the_strip_on_its_own_too(transform):
+    """It carries no frame: none of its contacts is rigid, and Layer 5 sews any of them without a check for overlap."""
+    ctx, binding = _bent_corner(transform)
+    rigidity = seam_rigidity(ctx)
+    sides = [c.sides[0] for c in binding.contacts]
+    soft = {s.use.chain_id for s in sides
+            if not is_rigid_seam(rigidity, s.use.chain_id, s.use.patch_id, s.opposite.patch_id)}
+    assert len(sides) == 24 and soft == {UP, X, Y}
+    for cuts, contact in (((), UP), ((X_TOP,), Y), ((Y_TOP,), X)):
+        plan, decisions = _planned(ctx, binding, cuts)
+        assert soft & _sewn(decisions) == {contact} and not _apart(plan)
+        assert not decisions[contact].overlap_checked
+
+
+def test_a_junction_no_strip_can_take_lies_apart_by_name():
+    """The upright strip shares a wall with either of the two (DD-55), so it keeps the junction, and there it overlaps."""
+    cuts, _, (contact, _) = CORNER[-1]
+    assert _planned(*_cubed(), cuts)[1][contact].accepted
+    ctx, binding = _cubed(_inner)
+    plan, decisions = _planned(ctx, binding, cuts)
+    junction, = {c.sides[0].opposite.patch_id for c in binding.contacts if c.sides[0].use.chain_id == contact}
+    assert decisions[contact].outcome.value == "OVERLAP"
+    assert _apart(plan) == [f"BEVEL_JUNCTION_APART_BY_USER {junction}"]
+    assert (junction,) in [q.patch_ids for q in plan.topology.assembly.islands]
+    with pytest.raises(ValueError, match="^BEVEL_JOIN_JUNCTION"):
+        check_bevel_joins(_without_the_word(plan.topology, cuts), binding, notes=[])
+
+
+def test_a_junction_is_apart_only_beside_a_cut_and_never_sewn_twice():
+    ctx, binding = _cubed()
+    strip = binding.strips[0]
+    plan, decisions = _planned(ctx, binding, _rails(strip)[0])
+    beside = {end[0].opposite.patch_id for end in (strip.start, strip.end)}
+    contacts = {}
+    for c in binding.contacts:
+        contacts.setdefault(c.sides[0].opposite.patch_id, set()).add(c.sides[0].use.chain_id)
+    assert len(beside) == 2 and len(contacts) == 8 and not _apart(plan)
+    sewn = plan.topology.stitched_chain_ids
+    for junction, chains in contacts.items():
+        assert len(chains) == 3 and len(chains & sewn) == 1
+        none, two = (replace(plan.topology, stitched_chain_ids=s) for s in (sewn - chains, sewn | {min(chains - sewn)}))
+        notes = []
+        if junction in beside:
+            check_bevel_joins(none, binding, notes=notes)
+            assert notes == [f"BEVEL_JUNCTION_APART_BY_USER {junction}"]
+        else:
+            with pytest.raises(ValueError, match="^BEVEL_JOIN_JUNCTION"):
+                check_bevel_joins(none, binding, notes=notes)
+        with pytest.raises(ValueError, match="^BEVEL_JOIN_JUNCTION"):
+            check_bevel_joins(two, binding, notes=notes)
+
+
+@pytest.mark.parametrize("side", [-1, 1])
+@pytest.mark.parametrize("inner", [False, True])
+def test_a_cut_of_any_rail_beside_an_inclined_end_keeps_the_plan(side, inner):
+    """A strip cut off the floor or the top leaves its two junctions to bent strips on their own. Layer 5 does not sew
+    a flat junction to those. What the user cut off its other surface lies with the detached end."""
+    ctx, binding = _curved_input(side=side, inner=inner)
+    own = _planned(ctx, binding)[0].belt.members
+    names = {p.id: p.source_face_ids[0] for p in ctx.topology_snapshot.patches.values()}
+    assert {names[p] for p in own} == {"base01", "strip010", "strip011"}
+    belts, loose, more = 0, set(), set()
+    for strip in binding.strips:
+        ends = [end[0].opposite.patch_id for end in (strip.start, strip.end)]
+        for cut, rail in zip(_rails(strip), (strip.rail_a, strip.rail_b)):
+            plan, decisions = _planned(ctx, binding, cut)
+            if _apart(plan):
+                loose.add((names[strip.patch.id], names[rail[0].opposite.patch_id]))
+                assert sorted(_apart(plan)) == sorted(f"BEVEL_JUNCTION_APART_BY_USER {p}" for p in ends)
+                contacts = [c.sides[0].use.chain_id for c in binding.contacts if c.sides[0].opposite.patch_id in ends]
+                assert Counter(decisions[k].outcome.value for k in contacts) == {"SPLIT": 4, "FRAME_BARRIER": 2}
+            if plan.belt:
+                belts += 1
+                if plan.belt.members != own:
+                    more.add(names[strip.patch.id])
+                    assert plan.belt.members == own | {strip.patch.id}
+                    # The user's word moves the strip, not a split by another rule.
+                    split = plan_bevel_joins(_asked(ctx, cut), binding)
+                    said = tuple(replace(d, rule="user") if d.chain_id in cut else d
+                                 for d in split.filter_snapshot.directives)
+                    other = replace(split, filter_snapshot=replace(split.filter_snapshot, directives=said))
+                    for source, rides in ((split, {strip.patch.id}), (other, set())):
+                        proposal = bevel_joins.belt_proposal(source, binding, plan.belt.previous_cut)
+                        assert proposal.evidence.members == own | rides
+    assert loose == {("strip200", "base20"), ("strip201", "base20"), ("strip210", "base21"), ("strip211", "base21")}
+    assert belts == 16 and more == {"strip201", "strip211"}
+
+
+def test_without_a_change_of_side_the_junction_keeps_its_choice():
+    """Two strips on f0 and two on f2, one of them on both. The fourth shares no surface, but the first is chosen."""
+    ctx, binding = _cross()
+    filters = ctx.filter_snapshot
+    classes = tuple(replace(c, patch_class=PatchClass.VERTICAL if c.patch_id in ("patch:seed:f6", "patch:seed:f8")
+                            else PatchClass.HORIZONTAL) for c in filters.patch_classes)
+    ctx = replace(ctx, filter_snapshot=replace(filters, patch_classes=classes))
+    first, left, right, _ = (_rails(s) for s in binding.strips)
+    joined = {d.chain_id for d in plan_bevel_joins(ctx, binding).filter_snapshot.directives if d.kind is SeamDirectiveKind.JOIN}
+    already = [rail for rail in (*left, *right) if not rail & joined]
+    assert len(already) == 2 and set().union(*first) <= joined
+    for cut in (set(), *already, set().union(*already)):
+        assert _winner(_asked(ctx, cut), binding).chain_id == "chain:e6"
+    for cut in first:
+        assert _winner(_asked(ctx, cut), binding).chain_id == "chain:e14"
+
+
+def test_one_cut_at_every_upright_strip_of_the_cube():
+    ctx, binding = _cubed()
+    own, before = _planned(ctx, binding)
+    for wall in (0, 1):  # off the two walls x, off the two walls y
+        cut = {f"chain:e_v{i}{wall}_v{i + 4}{wall}" for i in range(4)}
+        plan, after = _planned(ctx, binding, cut)
+        opening, = (o.cut for o in cycle_openings(own))
+        assert _sewn(after) == (_sewn(before) | {opening}) - cut and not _apart(plan)
+        assert sorted(len(q.patch_ids) for q in plan.topology.assembly.islands) == [1, 1, 3, 3, 9, 9]
+
+
+@pytest.mark.parametrize("mesh", ["inner corner", "window"])
+def test_a_cut_at_every_upright_strip_is_planned(mesh):
+    """One rail of each strip between two walls: strip by strip, and all at once."""
+    if mesh == "window":
+        from scaffold_core.tests.test_belt_openings import _window
+        base, binding = _window(with_binding=True)
+        base = replace(base, bound_bevel_roles=binding.feature_roles)
+        ctx = run_pass_3_filters(run_pass_2_features(base), FilterOptions((0, 0, 1)))
+    else:
+        ctx, binding = _cubed(_inner)
+    walls = {p.patch_id for p in ctx.filter_snapshot.patch_classes if p.patch_class is PatchClass.VERTICAL}
+    upright = [_rails(s) for s in binding.strips if walls.issuperset(r.neighbor.id for r in s.rail_a + s.rail_b)]
+    assert len(upright) == 4
+    for side in (0, 1):
+        for cut in (*(rails[side] for rails in upright), set().union(*(rails[side] for rails in upright))):
+            plan, decisions = _planned(ctx, binding, cut)
+            others = set().union(*(rails[1 - side] for rails in upright if rails[side] <= cut))
+            assert others <= _sewn(decisions) and not _apart(plan)
+
+
+def test_a_cut_of_a_free_end_is_kept_and_a_cut_of_a_contact_or_by_another_rule_is_refused():
+    ctx, cross = _cross()
+    binding = BevelBinding((cross.strips[0],), (), ())
+    own, asked = (plan_bevel_joins(c, binding).filter_snapshot for c in (ctx, _asked(ctx, ["chain:e6"])))
+    assert [d.chain_id for d in asked.directives if d.by_user] == ["chain:e6"]
+    assert {d.seam: d.kind for d in asked.directives} == {d.seam: d.kind for d in own.directives}
+    assert {d for d in own.directives if d.chain_id != "chain:e6"} < set(asked.directives)
+    refused = Counter()
+    for ctx, binding in ((ctx, cross), _cubed()):
+        contacts = [c.sides[0].use.chain_id for c in binding.contacts]
+        rails = [k for strip in binding.strips for rail in _rails(strip) for k in rail]
+        for rule, k in [*product([RULE_USER_CUT], contacts), *product(["user"], contacts + rails)]:
+            with pytest.raises(ValueError, match=f"^BEVEL_JOIN_CONFLICT {k}$"):
+                plan_bevel_joins(_asked(ctx, [k], rule), binding)
+            refused[rule] += 1
+    assert refused == {RULE_USER_CUT: 4 + 24, "user": 12 + 48}
+
+
+def _orders(source):
+    """The mesh, its rows reversed and shuffled."""
+    yield source
+    for seed in (None, 0, 1, 2):
+        def mixed(keys):
+            keys = list(keys)[::-1]
+            if seed is not None:
+                Random(seed).shuffle(keys)
+            return keys
+
+        yield replace(source, selected_face_ids=tuple(mixed(source.selected_face_ids)), **{
+            kind: {k: getattr(source, kind)[k] for k in mixed(getattr(source, kind))} for kind in ("vertices", "edges", "faces")})
+
+
+def test_the_decisions_do_not_depend_on_order_names_turn_or_place():
+    from scaffold_core.tests.test_lattice_invariance import moved, turned
+    from scaffold_core.tests.test_layer_4_bevels import _permuted
+
+    placements = [(0., 0.), (37., 40.), (-71., -60.)]  # degrees with the up axis, metres
+
+    def place(still, *keys):
+        return frozenset(still.vertices[v].position for v in keys)
+
+    def by_place(still, ctx, binding, cuts):
+        """What the plan decides at every seam, by the places of its vertices in the mesh as built."""
+        def at(chain):
+            return place(still, *(v for e in ctx.topology_snapshot.chains[chain].source_edge_ids for v in still.edges[e].vertex_ids))
+
+        seams = {at(a.chain_id): a.chain_id for a in ctx.relation_snapshot.patch_adjacencies.values()}
+        plan = plan_quilts(_asked(ctx, [seams[key] for key in cuts]), binding)
+        found = {d.chain_id: (d.accepted, d.directive.kind, d.directive.by_user) for d in plan.topology.assembly.decisions}
+        for opening in cycle_openings(plan):  # which of the two rails of one strip opens a ring is a tie by source (DD-56)
+            pair, = (a | b for a, b in map(_rails, binding.strips) if opening.cut in a | b)
+            assert opening.default_by_source and {found.pop(k)[0] for k in pair} == {False, True}
+        return {at(k): said for k, said in found.items()}
+
+    source = make_corner_bevel_source(rows=3, marked=False)
+    a, b = (place(source, *(f"p{i}_{j}" for j in range(4))) for i in (1, 2))
+    for up, cuts in product(((0, 0, 1), (1, 0, 0), (0, 1, 0)), ([a], [b], [a, b])):
+        found = [by_place(still, *_corner(turned(up, degrees), source=moved(still, degrees, offset)), cuts)
+                 for (degrees, offset), still in product(placements, _orders(source))]
+        assert len(found[0]) == 2 and sum(user for *_, user in found[0].values()) == len(cuts)
+        assert len(found) == 15 and all(other == found[0] for other in found)
+
+    source = _cubed(_inner)[0].source_snapshot
+    meshes = []
+    for (degrees, offset), still in product(placements, [*_orders(source), *(_permuted(source, seed)[0] for seed in (3, 4))]):
+        ctx = _context(moved(still, degrees, offset))
+        binding = bind_bevels(ctx, strips=(), junctions=(), contacts=(), rails=(), infer_from_seams=True)
+        features = run_pass_2_features(replace(ctx, bound_bevel_roles=binding.feature_roles))
+        meshes.append((still, run_pass_3_filters(features, FilterOptions(turned((0, 0, 1), degrees))), binding))
+    ends = [place(source, *k.removeprefix("chain:e_").split("_")) for k in (UP_X, UP_Y, X_TOP, Y_TOP, X_WALL, Y_WALL)]
+    for cuts in ([], *([k] for k in ends), ends[:2], ends[1:3], ends[3:]):
+        found = [by_place(*mesh, cuts) for mesh in meshes]
+        assert len(found[0]) in (46, 48) and sum(user for *_, user in found[0].values()) == len(cuts)
+        assert len(found) == 21 and all(other == found[0] for other in found)
