@@ -55,7 +55,7 @@ ENVELOPE = 3000.  # R of the program: the farthest vertex from the origin over t
 UNREACHED = "UNREACHED"  # a line the partition never decided: no group and no conflict
 CLEAR = .3  # rule C promises invariance only for residuals at least 0.3 tau away from tau
 MICRON = 1.e-6
-RECORDS = ("shapes", "corners", "bridged", "links", "spines", "features", "inside", "pairs", "defects")
+RECORDS = ("shapes", "corners", "bridged", "links", "spines", "features", "inside", "pairs")
 
 
 def premise(condition, what):
@@ -186,16 +186,14 @@ def marks(context):
     shape: uses with a marked piece; corner: marked run pairs; link: marked use pairs; loop: uses of a
     marked four-sided loop; chain: uses of a marked hinge axis or coplanar adjacency; contact: uses of a
     marked contact; patch: patches of a marked profile or flatness; pair: run pairs of a marked lattice
-    relation, in a patch or at a node; defect: vertices of a marked angle defect; support and region: runs of
-    a support whose seed, or a region whose root, a marked length tier chose (LAT-4). Each set names what it
-    marks.
+    relation, in a patch or at a node; support: runs of a support whose seed a marked length tier chose (LAT-4).
+    Each set names what it marks.
     """
     relations, top = context.relation_snapshot, context.topology_snapshot
     loops = loop_sides(context)
     links = surface_links(context, loops)
     mesh = lattice_of(context, relations)
     paired = (*(r for p in mesh.patches for r in p.relations), *(r for rs in mesh.node_relations.values() for r in rs))
-    lattices = {p.patch_id: p for p in mesh.patches}
     found = {
         "shape": {s.patch_chain_id for s in relations.patch_chain_shape_relations if s.uncertain},
         "corner": {(c.first_directional_evidence_id, c.second_directional_evidence_id)
@@ -203,10 +201,7 @@ def marks(context):
         "link": {(link.before.id, link.after.id) for link in links if link.uncertain},
         "loop": {u.id for loop in loops if loop.uncertain for u in loop.uses},
         "pair": {(r.first_run_id, r.second_run_id) for r in paired if r.uncertain},
-        "defect": {d.source_vertex_id for d in mesh.defects if d.uncertain},
         "support": {run for p in mesh.patches for s in p.supports if s.uncertain for run in _support_runs(p, s)},
-        "region": {run for region in mesh.regions if region.uncertain for patch, i in region.supports
-                   for run in _support_runs(lattices[patch], lattices[patch].supports[i])},
         "chain": set(), "contact": set(), "patch": set(),
     }
     features = context.feature_snapshot.diagnostics if context.feature_snapshot else ()
@@ -238,10 +233,9 @@ def _excused(key, item, m):
 
     A run's shape comes from its use's pieces; corners and lines from runs; links and sides from loop sides;
     spines from links; L4 records from profiles, flatness, contacts and shapes.
-    The lattice also from its own relations: the groups of a patch and of the skeleton, the pairs inside a patch
-    and at a node and the rings from the marked pairs (pair), a defect from its own mark (defect); the seed and
-    the groups of a support from its tier (support), the root and the skeleton groups of a region from its tier
-    (region).
+    The lattice also from its own relations: the groups of a patch, the pairs inside a patch and at a node and
+    the steps of following from the marked pairs (pair), the seed and the groups of a support from its tier
+    (support).
     """
     use = m["run_use"].get
     corner_runs = {run for pair in m["corner"] for run in pair}
@@ -253,16 +247,12 @@ def _excused(key, item, m):
         return tuple(item[:2]) in m["corner"] or any(use(run) in m["shape"] for run in item[:2])
     if key == "lines":
         return any(run in corner_runs or use(run) in m["shape"] | m["chain"] for run in item)
-    if key in ("inside", "pairs"):  # inside a patch, or at the node item names first
-        pair = item[:2] if key == "inside" else item[1:3]
+    if key in ("inside", "pairs", "following"):  # inside a patch, at the node item names first, or a step
+        pair = item[1:3] if key == "pairs" else item[:2]
         return not m["pair"].isdisjoint((pair, pair[::-1])) or any(
             run in corner_runs or use(run) in m["shape"] | m["chain"] for run in pair)
-    if key in ("lattice", "skeleton", "rings", "regions", "supports"):
-        tiered = m["support"] if key in ("lattice", "supports") else m["region"] if key != "rings" else set()
-        return any(run in corner_runs | paired | tiered or use(run) in m["shape"] | m["chain"]
-                   for run in (item[0] if key == "regions" else item))
-    if key == "defects":
-        return item[0] in m["defect"]
+    if key in ("lattice", "supports"):
+        return any(run in corner_runs | paired | m["support"] or use(run) in m["shape"] | m["chain"] for run in item)
     if key == "links":
         return tuple(item[:2]) in m["link"] or any(u in shaped for u in item[:2])
     if key == "spines":
@@ -349,8 +339,8 @@ def _support_runs(lattice, support):
 
 def mesh_signature(mesh):
     """The lattice of a mesh beyond the lines of its patches, keyed by stable ids: the carrying relations inside
-    each patch, the seed of each support, the nodes, the relation of every pair at a node, the skeleton colouring,
-    its regions and rings, and the angle defects (by the corner tolerance)."""
+    each patch, the seed of each support, the nodes, the relation of every pair at a node, and the run each run
+    goes on into (following), with the hinge it crosses."""
     runs = {line.id: frozenset(line.run_ids) for lattice in mesh.patches for line in lattice.lines}
     return {
         "inside": tuple(sorted((*sorted((r.first_run_id, r.second_run_id)), r.kind.value)
@@ -362,18 +352,13 @@ def mesh_signature(mesh):
             (node, r.first_run_id, r.second_run_id, r.kind.value, r.angle_kind and r.angle_kind.value, r.carries,
              r.hinge_chain_id or "", r.dihedral_kind and r.dihedral_kind.value or "")
             for node, pairs in mesh.node_relations.items() for r in pairs)),
-        "skeleton": {runs[line]: group for line, group in mesh.group_by_line.items()},
-        "regions": tuple(sorted((tuple(sorted(runs[region.seed_line_id])), len(region.supports),
-                                 region.odd_cycle is not None) for region in mesh.regions)),
-        "rings": tuple(sorted(tuple(sorted(run for line in ring.line_ids for run in runs[line]))
-                              for ring in mesh.rings)),
-        "defects": tuple(sorted((d.source_vertex_id, d.node_id or "", d.present) for d in mesh.defects)),
+        "following": tuple(sorted((run, into, hinge or "") for run, (into, hinge) in mesh.following.items())),
     }
 
 
 def relation_signature(context):
     """Phase I: the relations, structures and L4 records of a mesh, keyed by stable ids; the lattice of the
-    mesh with its nodes, pair relations, skeleton, conflicts and defects (mesh_signature).
+    mesh with its nodes, pair relations, steps and conflicts (mesh_signature).
 
     Every record field is a sorted tuple that keeps duplicates: a record twice
     differs from a record once.

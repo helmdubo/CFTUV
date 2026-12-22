@@ -21,14 +21,13 @@ from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind as 
 from scaffold_core.layer_3_relations.model import PatchChainEndpointRole as Role, RunCornerKind
 from scaffold_core.layer_3_relations.run_corners import build_run_corner_relations
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
-from scaffold_core.pipeline.display.inspection import (
-    inspect_lattice, inspect_nodes, ring_holonomy,
-)
+from scaffold_core.pipeline.display.inspection import inspect_nodes
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.strip_patches import _mesh
 from scaffold_core.tests.test_lattice_invariance import (
     moved, premise, relations,
 )
+from scaffold_core.tests.test_mesh_lines import mesh_lines, step_relations
 
 TAU = 1e-4  # the structural tolerance, written out: the tests do not read it from the rule
 RIGHT, STRAIGHT = RunCornerKind.RIGHT, RunCornerKind.STRAIGHT
@@ -297,11 +296,18 @@ def test_a_corner_is_the_one_sector_between_a_run_and_the_next_one_of_its_loop(n
     assert len(found) == len(set(found.values())) == len(sheet.runs)
     turned = sum(pi - c.interior_angle_sum for c in rel.run_corner_relations)
     assert isclose(turned, 2. * pi * (2 - len(loops)), abs_tol=1e-9)
-    # All the lines are level or upright: two groups, no contradiction.
+    # All the lines are level or upright: the groups of the patch are two, no support holds a contradiction, and a
+    # pair at a node that carries has parity 0 exactly when its two runs are both level or both upright.
     mesh = rel.line_lattice
-    groups = {group: {round(abs(sin(_heading(sheet, sheet.runs[run])))) for run, g in mesh.group_by_run.items() if g == group}
-              for group in set(mesh.group_by_run.values())}
-    assert mesh.odd_cycles == () and groups in ({0: {0}, 1: {1}}, {0: {1}, 1: {0}})
+    upright = {run: round(abs(sin(_heading(sheet, e)))) for run, e in sheet.runs.items()}
+    patch, = mesh.patches
+    group_of = {run: line.group for line in patch.lines for run in line.run_ids}
+    groups = {group: {upright[run] for run, g in group_of.items() if g == group} for group in set(group_of.values())}
+    assert groups in ({0: {0}, 1: {1}}, {0: {1}, 1: {0}})
+    assert patch.supports and all(support.odd_cycle is None for support in patch.supports)
+    carrying = [r for found in mesh.node_relations.values() for r in found if r.carries]
+    assert {r.parity for r in carrying} == {0, 1}
+    assert all(r.parity == int(upright[r.first_run_id] != upright[r.second_run_id]) for r in carrying)
 
 
 @pytest.mark.parametrize("mirrored", (False, True))
@@ -545,40 +551,34 @@ def test_a_link_turns_by_the_closure_of_its_pair():
 def test_a_border_that_passes_a_vertex_twice_has_no_single_turn_there():
     flat = {f"{i}{j}": (float(i), float(j)) for i in range(3) for j in range(3)}
     sheet = _Sheet(flat, {"A": ("00", "10", "11", "01"), "B": ("11", "21", "22", "12")})
-    view = inspect_lattice(sheet.context, inspect_chain_structure(sheet.context))
-    turns = {m.source_vertex_id: m.turn for m in inspect_nodes(sheet.context, view)}
+    turns = {m.source_vertex_id: m.turn for m in inspect_nodes(sheet.context)}
     assert turns.pop("11") is None
     assert turns and all(isclose(turn, pi / 2, abs_tol=1e-9) for turn in turns.values())
 
 
-# =========================================================================== the holonomy of a ring
+# =========================================================================== the closure round a ring of walls
 
 
-def test_the_holonomy_of_a_tapered_ring_is_the_turn_of_its_flat_walls():
+def test_the_pairs_of_a_tapered_ring_close_by_the_turn_of_its_flat_walls():
     # Four walls on a 3 x 5 m plan, each leaning in by 8 mm over 2 m. Flat, a seam side meets the bottom of its wall
-    # at 90 degrees less lean: the bottom and the top line turn at each seam by twice that towards the apex, to the
-    # left of a walk around the plan seen from above. After the four seams a ring returns turned by 8 lean, and
-    # off its start by the sines of the headings its sides were walked at.
+    # at 90 degrees less lean: the bottom and the top line turn at each seam by twice that towards the apex. A walk
+    # of the following that returns to its first run (a ring) closes each step at pi less twice the lean where the
+    # plan is walked counter-clockwise seen from above, and at pi plus twice the lean where it is walked clockwise.
     inset, plan = .008, [(0., 0.), (3., 0.), (3., 5.), (0., 5.)]
     points = {f"b{i}": (x, y, 0.) for i, (x, y) in enumerate(plan)}
     points.update({f"t{i}": (x + (inset if x == 0. else -inset), y + (inset if y == 0. else -inset), 2.)
                    for i, (x, y) in enumerate(plan)})
     faces = {f"w{i}": (f"b{i}", f"b{(i + 1) % 4}", f"t{(i + 1) % 4}", f"t{i}") for i in range(4)}
     context = run_pass_1_relations(run_pass_0(_mesh("tapered", points, faces, [(f"b{i}", f"t{i}") for i in range(4)])))
-    view = inspect_lattice(context, inspect_chain_structure(context))
-    runs = {e.id: e for e in context.relation_snapshot.patch_chain_directional_evidence}
+    snapshot = context.relation_snapshot
+    runs = {e.id: e for e in snapshot.patch_chain_directional_evidence}
     lean = atan2(inset, dist((0., 0.), (2., inset)))
-    assert len(view.mesh.rings) == len(view.ring_holonomy) == 2
-    for ring, (rotation, drift) in zip(view.mesh.rings, view.ring_holonomy):
-        walls = [[int(runs[run].patch_id[-1]) for run in (r.first_run_id, r.second_run_id)] for r in ring.relations]
-        start, = set(walls[0]) & set(walls[-1])
-        ahead = 1 if set(walls[0]) == {start, (start + 1) % 4} else -1
-        top = runs[ring.relations[0].first_run_id].start_source_vertex_id.startswith("t")
-        sides = [(3., 5.)[(start + ahead * k) % 2] - 2. * inset * top for k in range(4)]
-        assert isclose(rotation, ahead * 8. * lean, rel_tol=1e-9)
-        assert isclose(drift, sum(size * sin(ahead * 2. * lean * k) for k, size in enumerate(sides)) / sum(sides),
-                       rel_tol=1e-9)
-    # A ring with a pair that is not closed has no holonomy to show.
-    ring = view.mesh.rings[0]
-    broken = replace(ring, relations=(*ring.relations[1:], replace(ring.relations[0], closure=None)))
-    assert ring_holonomy(context.relation_snapshot, replace(view.mesh, rings=(broken,))) == ((None, None),)
+    rings = [ids for ids, returns in mesh_lines(snapshot) if returns]
+    assert sorted(len(ring) for ring in rings) == [4, 4]
+    for ring in rings:
+        corners = [points[runs[run].start_source_vertex_id][:2] for run in ring]
+        area = sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(corners, corners[1:] + corners[:1]))
+        assert area != 0.
+        for arriving, leaving, step in zip(ring, ring[1:] + ring[:1], step_relations(snapshot, ring, True)):
+            assert runs[arriving].end_source_vertex_id == runs[leaving].start_source_vertex_id
+            assert isclose(step.closure.angle, pi - (2. if area > 0. else -2.) * lean, rel_tol=1e-9)

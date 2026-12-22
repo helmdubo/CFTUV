@@ -13,6 +13,7 @@ Rules:
 - No production logic here.
 """
 
+from collections import defaultdict
 from math import cos, fsum, pi, radians, sin
 
 import pytest
@@ -179,7 +180,6 @@ def test_every_right_corner_puts_its_two_lines_in_different_groups(name):
             # A support held by parallels alone is all of group 0; a corner gives it both groups.
             assert {groups[line] for line in support.line_ids} == ({0, 1} if turns else {0})
             assert {line.id for line in lattice.lines if line.support == index} == set(support.line_ids)
-        assert lattice.ungrouped_line_ids == tuple(line.id for line in lattice.lines if line.group is None)
 
 
 def test_three_perpendicular_lines_in_one_patch_name_a_conflict():
@@ -187,7 +187,7 @@ def test_three_perpendicular_lines_in_one_patch_name_a_conflict():
     lattice, = _lattices(context).values()
     support, = lattice.supports
     conflicts = [line for line in lattice.lines if line.group is None and line.support == 0]
-    assert conflicts and set(lattice.ungrouped_line_ids) >= {line.id for line in conflicts}
+    assert conflicts and all(line.id in support.line_ids for line in conflicts)
     groups = {line.id: line.group for line in lattice.lines}
     assert all(groups[a] != groups[b] for a, b in _corner_lines(context, lattice) if None not in (groups[a], groups[b]))
 
@@ -199,7 +199,7 @@ def test_a_patch_with_two_right_corner_components_gets_two_supports():
     assert [(s.seed_line_id, s.line_ids) for s in lattice.supports] == [
         (bottom, (bottom, right)), (diagonal, (diagonal, back))]
     assert [(line.group, line.support) for line in lattice.lines] == [(0, 0), (1, 0), (0, 1), (1, 1), (None, None)]
-    assert lattice.ungrouped_line_ids == (close,)
+    assert [line.id for line in lattice.lines if line.group is None] == [close]
     # Layer 5 lays only the component of its longest line; it agrees with the lattice there.
     plan, result = _solve(context)
     assert _divergences(plan.context, result) == (2, [])
@@ -207,7 +207,7 @@ def test_a_patch_with_two_right_corner_components_gets_two_supports():
     # lattice groups it. Both are shown; nothing compares them (LAT-6a: the divergence marks are gone).
     prepared, view = _view(_two_components())
     run = back.removeprefix("line:")
-    assert _piece_kinds(prepared)[run] == "SURFACE_CURVE" and view.mesh.group_by_run[run] is not None
+    assert _piece_kinds(prepared)[run] == "SURFACE_CURVE" and _groups(view)[run] is not None
 
 
 def test_no_chord_vetoes_a_right_corner_of_the_lattice():
@@ -219,7 +219,7 @@ def test_no_chord_vetoes_a_right_corner_of_the_lattice():
     assert all(c.kind is RunCornerKind.RIGHT for c in context.relation_snapshot.run_corner_relations)
     lattice, = _lattices(context).values()
     assert [line.group for line in lattice.lines] == [0, 1, 0, 1]
-    assert len(lattice.supports) == 1 and lattice.ungrouped_line_ids == ()
+    assert len(lattice.supports) == 1 and all(line.group is not None for line in lattice.lines)
 
 
 @pytest.mark.parametrize("name", sorted(FIXTURES))
@@ -227,6 +227,13 @@ def test_the_patch_lattice_agrees_with_the_layer_5_island_where_both_decide(name
     plan, result = _solve(_relations(FIXTURES[name]()))
     compared, divergent = _divergences(plan.context, result)
     assert compared and divergent == []
+
+
+def _groups(view):
+    """The group of the line each run lies on, in its patch."""
+    groups = {run: line.group for patch in view.mesh.patches for line in patch.lines for run in line.run_ids}
+    assert groups
+    return groups
 
 
 def _view(source):
@@ -240,14 +247,18 @@ def _view(source):
     (lambda: make_box_corner_source(seams=("a", "c")), {"0": pi / 2}),  # the Chain bends there: no corner of a loop
 ])
 def test_the_nodes_layer_marks_every_node_and_the_border_by_its_turn(make, inner):
-    # LAT-6a: every corner and bend is a marker. A node inside the mesh carries the defect the lattice shows
-    # (2 pi minus its face angles); a node on the border of the mesh carries the turn of the border, pi minus its
-    # face angles, where a corner of the open side had no star. On a disc the turns and the defects sum to 2 pi.
-    prepared, view = _view(make())
-    markers = {m.source_vertex_id: m for m in inspect_nodes(prepared.context, view)}
+    # LAT-6a: every corner and bend is a marker. A node on the border of the mesh carries the turn of the border,
+    # pi minus its face angles; a node inside carries none, and 2 pi minus its face angles is what inner expects.
+    # On a disc the turns and the missing angles of the inner nodes sum to 2 pi.
+    prepared, _ = _view(make())
+    markers = {m.source_vertex_id: m for m in inspect_nodes(prepared.context)}
     border = {v: m for v, m in markers.items() if m.kind == "BORDER"}
-    assert {v: m.defect for v, m in markers.items() if m.kind != "BORDER"} == pytest.approx(inner)
-    assert border and all(m.defect is None and m.turn is not None for m in border.values())
+    assert inner.keys() == markers.keys() - border.keys()
+    faces = defaultdict(list)
+    for fan in prepared.context.geometry_facts.local_face_fan_facts.values():
+        faces[fan.source_vertex_id].append(fan.interior_angle_sum)
+    assert {v: 2 * pi - fsum(faces[v]) for v in inner} == pytest.approx(inner)
+    assert border and all(m.turn is not None for m in border.values())
     assert all(m.turn is None for v, m in markers.items() if v not in border)
     assert fsum(m.turn for m in border.values()) + fsum(inner.values()) == pytest.approx(2 * pi, abs=1e-9)
     # The records of the lattice are the source: no corner or bend is missing.
@@ -273,8 +284,9 @@ def test_a_stepped_side_is_drawn_by_its_line_pieces_and_grouped():
                if e.patch_chain_id.endswith(":0:1")}
     assert len(stepped) == 6
     kinds = _piece_kinds(prepared)
-    assert all(kinds[run] == "SURFACE_LINE" and view.mesh.group_by_run[run] is not None for run in stepped)
-    assert all(lattice.ungrouped_line_ids == () for lattice in view.mesh.patches)
+    groups = _groups(view)
+    assert all(kinds[run] == "SURFACE_LINE" and groups[run] is not None for run in stepped)
+    assert all(line.group is not None for lattice in view.mesh.patches for line in lattice.lines)
 
 
 def test_a_spine_run_on_a_patch_without_supports_has_no_group():
@@ -283,8 +295,9 @@ def test_a_spine_run_on_a_patch_without_supports_has_no_group():
     # nothing compares them.
     prepared, view = _view(_spine_pair(top=1.6))
     runs = {e.id: e for e in prepared.context.relation_snapshot.patch_chain_directional_evidence}
+    groups = _groups(view)
     spine = {(runs[run].patch_id, runs[run].start_source_vertex_id, runs[run].end_source_vertex_id):
-             view.mesh.group_by_run.get(run) for path in surface_spines(prepared.context, prepared.structure) if len(path.uses) > 1
+             groups.get(run) for path in surface_spines(prepared.context, prepared.structure) if len(path.uses) > 1
              for _, span in path.portions() if span for run in span.directional_evidence_ids}
     assert spine == {("patch:seed:A", "a", "b"): 0, ("patch:seed:B", "b", "e"): None}
     lattices = {lattice.patch_id: lattice for lattice in view.mesh.patches}
@@ -300,8 +313,12 @@ def test_parallel_spines_are_grouped_by_their_parallel():
     bottom, side, top, seam = b.lines
     assert [(s.seed_line_id, s.line_ids) for s in b.supports] == [(bottom.id, (bottom.id, top.id)),
                                                                    (side.id, (side.id, seam.id))]
-    assert [(line.group, line.support, line.via) for line in b.lines] == [
-        (0, 0, None), (0, 1, None), (0, 0, PARALLEL), (0, 1, PARALLEL)]
+    assert [(line.group, line.support) for line in b.lines] == [(0, 0), (0, 1), (0, 0), (0, 1)]
+    # The parallels join bottom to top and side to seam, nothing else.
+    line_of = {run: line.id for line in b.lines for run in line.run_ids}
+    assert len(b.relations) == 2
+    assert {(r.kind, line_of[r.first_run_id], line_of[r.second_run_id]) for r in b.relations} == {
+        (PARALLEL, bottom.id, top.id), (PARALLEL, side.id, seam.id)}
 
 
 def _uncertain(source):

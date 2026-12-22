@@ -9,8 +9,8 @@ Rules:
 - Records are compared by their place in the source (rows of vertices, edges and faces), never by id. No mark
   excuses a difference here: both meshes have the same coordinates.
 - What a name must not choose is a tie: where a loop and a closed spine start, which of equal seams stays open,
-  the seed of a support, the rail and the end a sheet starts from, the cycle that witnesses a conflict. Every mesh
-  holds such ties; source order decides them (G0 DD-56).
+  the seed of a support, the rail and the end a sheet starts from. Every mesh holds such ties; source order
+  decides them (G0 DD-56).
 """
 
 from dataclasses import replace
@@ -33,6 +33,7 @@ from scaffold_core.tests.test_lattice_invariance import (
     plan_signature, premise, relation_signature, unmarked_differences,
 )
 from scaffold_core.tests.test_layer_5_runtime import DATA
+from scaffold_core.tests.test_mesh_lines import mesh_lines
 from scaffold_core.tests.test_mixed_bevels import _infer, _split
 from scaffold_core.tests.test_profile_rails import _ring
 from scaffold_core.user_filters.model import FilterOptions
@@ -108,21 +109,13 @@ def by_place(context, signature):
 
     again = {
         "supports": lambda value: {at(key): unordered(seed) for key, seed in value.items()},
-        "regions": lambda value: tuple((unordered(seed), *rest) for seed, *rest in value),
+        "following": lambda value: tuple(sorted(at(value), key=repr)),
         **dict.fromkeys(("corners", "inside"), lambda value: tuple(
             (unordered((a, b)), kind) for a, b, kind in value)),
         "pairs": lambda value: tuple((at(node), unordered((a, b)), *at(tuple(rest))) for node, a, b, *rest in value),
-        **dict.fromkeys(("lines", "rings"), lambda value: tuple(map(unordered, value))),
+        "lines": lambda value: tuple(map(unordered, value)),
     }
     return {key: again.get(key, at)(value) for key, value in signature.items()}
-
-
-def _cycles(context, place):
-    """The odd cycles and the rings of the lattice, each as its relations in the order the lattice names them."""
-    lattice = context.relation_snapshot.line_lattice
-    found = [s.odd_cycle for patch in lattice.patches for s in patch.supports]
-    found += [region.odd_cycle for region in lattice.regions] + list(lattice.rings)
-    return [[(place[r.first_run_id], place[r.second_run_id], r.kind) for r in cycle.relations] for cycle in found if cycle]
 
 
 def changed_fields(before, after):
@@ -131,13 +124,10 @@ def changed_fields(before, after):
         *(by_place(built[0], relation_signature(built[0])) for built in (before, after)), None)}
     plans = [by_place(built[0], plan_signature(*built)) for built in (before, after)]
     plan = {field for field in plans[0] if plans[0][field] != plans[1][field]}
-    pins, cycles = [], []
+    pins = []
     for context, _, result in (before, after):
         place = _places(context)
-        cycles.append(_cycles(context, place))
         pins.append({(place[v.patch_id], place[v.vertex_id]): v.uv for v in result.vertices if v.pinned})
-    if cycles[0] != cycles[1]:  # the witness of an odd cycle is the first in source order
-        relations.add("cycles")
     if any(dist(uv, pins[1][key]) > UV_ROUNDOFF for key, uv in pins[0].items() if key in pins[1]):
         plan.add("uv")
     return relations, plan
@@ -187,7 +177,7 @@ MESHES = {
     ("make_three_quad_non_manifold_source", "U"): _fixture,
     # Which end of the sheet is its origin.
     ("e_arch_s2_n20", "U"): _bevel_case,
-    ("make_box_corner_source", "U"): _fixture,  # and an odd cycle
+    ("make_box_corner_source", "U"): _fixture,
     ("make_l_fold_source", "U"): _fixture,
     # Which of equal island lines is the seed of the axes and of the orientation.
     ("b_ring_s1", "U"): _bevel_case,
@@ -205,10 +195,5 @@ def test_names_change_no_relation_no_plan_and_no_pin(name, mode):
 
 
 def test_the_meshes_hold_the_cycles_whose_order_a_name_could_change():
-    def named_cycles(name):
-        context, *_ = pressed(MESHES[name, "U"](name), "U")
-        lattice = context.relation_snapshot.line_lattice
-        return len(lattice.rings), sum(region.odd_cycle is not None for region in lattice.regions)
-
-    assert named_cycles("make_box_corner_source")[1] == 1
-    assert named_cycles("a_cube_s1")[0] > 1
+    context, *_ = pressed(MESHES["a_cube_s1", "U"]("a_cube_s1"), "U")
+    assert sum(returns for _, returns in mesh_lines(context.relation_snapshot)) > 1

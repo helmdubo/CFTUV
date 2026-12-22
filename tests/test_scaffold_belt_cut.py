@@ -145,8 +145,9 @@ def test_one_plan_one_solve_one_write(host, case, straighten, observe):
     h = host(case)
     capture = {} if observe else None
     h.build(straighten, capture)
-    from cftuv.scaffold_uv_operator import _MAP_MODES
+    from cftuv.scaffold_uv_operator import _MAP_MODES, inspection_mode
     assert list(h.mesh[_MAP_MODES].values()) == ["S" if straighten else "U"]
+    assert inspection_mode(h.mesh) is straighten
     api, plan = h.api, h.plan
     api.prepare_quilts.assert_called_once_with(h.raw, h.binding)
     api.assemble_quilts.assert_called_once_with(h.joined)
