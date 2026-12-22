@@ -17,14 +17,13 @@ file when a gate closes. A test holds it to 60 lines.
 
 - PR #68, E:/testscene.blend rounded_wall.001, button U: walls one piece, upright edges 0.0017° (main 9.33°), sloped end apart, Joints "panel cut off: second frame of the ring"; stretch 1.0109 on one face.
 - PR #80, Structure Overlay, layer Lattice: Seed, Ring, Odd cycle and the stars of defects are gone; a colour is the group of a line inside its support (`Along longest`, `Square to it`).
+- PR #82, Structure Overlay: a bevel guessed from the shape is not drawn any more (rounded_wall_noise_top.001, Horizontal_Seams, walls.002, walls.006). Button S straightens a bent strip whose end two triangles share.
 - PR #73, E:/testscene.blend Horizontal_Seams, button S: 12 pieces (main 6), 0 overlaps (main 15), 4 strips straight; wall 0.2957°, stretch 1.290 (main 1.194).
 
 ## Open, the user's word
 
-- Four policies of the user filter were chosen by an agent (G0 DD-55,
-  "policies the agent chose").
-- Wished for, not built: filters that pick bevels under a ceiling, at an outer
-  corner or at an inner corner (for decals).
+- Four policies of the user filter were chosen by an agent (G0 DD-55, "policies the agent chose").
+- Wished for, not built: filters that pick bevels under a ceiling, at an outer corner or at an inner corner (for decals).
 
 ## Known debts
 
@@ -37,6 +36,7 @@ file when a gate closes. A test holds it to 60 lines.
 - Not decided for rings of panels: a box of rigid panels, a ring with windows; building_walls cannot be rebuilt from its capture (BEVEL_JOIN_INVALID_DATA).
 - Button S, open: a hinge of two forms (`_stack(0,0,30,30)`) is refused NOT_TIED (xfail); there a rail run has two runs before it against G0 DD-56
   "one before it at most"; following across a form / non-form boundary has no test.
+- Slits: the mouth of a slit is two variables of the solve, so its banks part by the noise of the vertices. `pins._open_slits` hides it: without it a wall off by 1-10 µm is refused SLIT_CROSSED 70 times of 80 (gate slit-opening, closed by refusal). On main a slit in a sewn quilt is refused at 1 µm 11 times of 20, at 10 µm 20 of 20.
 - Limits of quilts: G0 DD-55 ("stated limits"); of strips and bevels: `docs/phases/G4a_strip_feature.md`; open questions: G0 OQ-11.
 
 ## Traps
