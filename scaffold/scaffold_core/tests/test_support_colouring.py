@@ -3,8 +3,7 @@ Layer: tests
 
 Rules:
 - Every graph of up to four lines, each pair unrelated or in one of the three carrying relations, from every seed.
-- The answer comes from the definition of DD-56 alone: a line is in the support when relations reach it, and a
-  colouring exists or an odd cycle is named.
+- The answer comes from the definition of DD-56 alone: a colouring exists or an odd cycle is named.
 - No decision of the product is repeated here.
 - Not checked: which odd cycle is named when there are several, and the groups themselves (test_patch_lattice).
 """

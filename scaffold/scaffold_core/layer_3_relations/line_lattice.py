@@ -941,18 +941,6 @@ def carries_a_direction(relation: LatticeRelation) -> bool:
     return relation.kind is not LatticeRelationKind.CORNER and relation.parity is not None
 
 
-def edge_sides(relations, geometry):
-    """The PatchChain sides of every source edge on a patch boundary (one on the border of the mesh or of the
-    selection) and its two source vertices."""
-    sides, ends = defaultdict(int), {}
-    for e in relations.patch_chain_directional_evidence:
-        segments = geometry.chain_facts[e.parent_chain_id].segments
-        for i in e.segment_indices:
-            sides[segments[i].source_edge_id] += 1
-            ends[segments[i].source_edge_id] = (segments[i].start_source_vertex_id, segments[i].end_source_vertex_id)
-    return sides, ends
-
-
 # =========================================================================== shared with the solver
 
 

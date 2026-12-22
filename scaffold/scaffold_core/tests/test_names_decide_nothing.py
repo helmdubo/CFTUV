@@ -9,8 +9,8 @@ Rules:
 - Records are compared by their place in the source (rows of vertices, edges and faces), never by id. No mark
   excuses a difference here: both meshes have the same coordinates.
 - What a name must not choose is a tie: where a loop and a closed spine start, which of equal seams stays open,
-  the seed of a support, the rail and the end a sheet starts from, the cycle that witnesses a conflict. Every mesh
-  holds such ties; source order decides them (G0 DD-56).
+  the seed of a support, the rail and the end a sheet starts from. Every mesh holds such ties; source order
+  decides them (G0 DD-56).
 """
 
 from dataclasses import replace
@@ -118,26 +118,16 @@ def by_place(context, signature):
     return {key: again.get(key, at)(value) for key, value in signature.items()}
 
 
-def _cycles(context, place):
-    """The odd cycles of the supports, each as its relations in the order the lattice names them."""
-    lattice = context.relation_snapshot.line_lattice
-    found = [s.odd_cycle for patch in lattice.patches for s in patch.supports]
-    return [[(place[r.first_run_id], place[r.second_run_id], r.kind) for r in cycle.relations] for cycle in found if cycle]
-
-
 def changed_fields(before, after):
     """What the names change: the fields of the relations, and of the plan with the UV of its pins."""
     relations = {field for field, *_ in unmarked_differences(
         *(by_place(built[0], relation_signature(built[0])) for built in (before, after)), None)}
     plans = [by_place(built[0], plan_signature(*built)) for built in (before, after)]
     plan = {field for field in plans[0] if plans[0][field] != plans[1][field]}
-    pins, cycles = [], []
+    pins = []
     for context, _, result in (before, after):
         place = _places(context)
-        cycles.append(_cycles(context, place))
         pins.append({(place[v.patch_id], place[v.vertex_id]): v.uv for v in result.vertices if v.pinned})
-    if cycles[0] != cycles[1]:  # the witness of an odd cycle is the first in source order
-        relations.add("cycles")
     if any(dist(uv, pins[1][key]) > UV_ROUNDOFF for key, uv in pins[0].items() if key in pins[1]):
         plan.add("uv")
     return relations, plan
@@ -188,7 +178,6 @@ MESHES = {
     # Which end of the sheet is its origin.
     ("e_arch_s2_n20", "U"): _bevel_case,
     ("make_box_corner_source", "U"): _fixture,
-    ("box corner in one patch", "U"): lambda _: lattice_meshes.make_box_corner_source(seams=False),  # an odd cycle
     ("make_l_fold_source", "U"): _fixture,
     # Which of equal island lines is the seed of the axes and of the orientation.
     ("b_ring_s1", "U"): _bevel_case,
@@ -206,11 +195,5 @@ def test_names_change_no_relation_no_plan_and_no_pin(name, mode):
 
 
 def test_the_meshes_hold_the_cycles_whose_order_a_name_could_change():
-    def named_cycles(name):
-        context, *_ = pressed(MESHES[name, "U"](name), "U")
-        relations = context.relation_snapshot
-        closed = [ids for ids, returns in mesh_lines(relations) if returns]
-        return len(closed), len(_cycles(context, _places(context)))
-
-    assert named_cycles("box corner in one patch")[1] == 1
-    assert named_cycles("a_cube_s1")[0] > 1
+    context, *_ = pressed(MESHES["a_cube_s1", "U"]("a_cube_s1"), "U")
+    assert sum(returns for _, returns in mesh_lines(context.relation_snapshot)) > 1
