@@ -39,6 +39,7 @@ from scaffold_core.tests.fixtures.bevel_patches import (
     MEDIUM,
     STRONG,
     WEAK,
+    _mesh,
     make_corner_bevel_source,
     make_quad_with_bevel_faces_on_both_readings_rails_source,
     make_single_quad_source,
@@ -479,6 +480,25 @@ def test_junction_contacts_follow_the_boundary_loop_and_lie_on_strip_ends() -> N
             differs_from_ids |= contacts != sorted(contacts)
             assert set(contacts) == {strip for strip, _end in _ends_met(context, junction)}
     assert differs_from_ids  # loop order is not id order on these meshes
+
+
+@pytest.mark.parametrize("fin", (None, "rail", "end"))
+def test_an_edge_of_several_faces_names_no_neighbour_and_joins_no_strip(fin) -> None:
+    """A marked strip between a floor and a wall with a junction at one end; a fin stands on its rail or on its end."""
+    points = {"a0": (2., 0., 0.), "a1": (2., 1., 0.), "b0": (.2, 0., 0.), "b1": (.2, 1., 0.), "c0": (0., 0., .2),
+              "c1": (0., 1., .2), "d0": (0., 0., 2.), "d1": (0., 1., 2.), "j": (.1, 1.3, 0.), "top": (1., .5, 1.)}
+    faces = [("b0", "b1", "a1", "a0"), ("c0", "c1", "b1", "b0"), ("d0", "d1", "c1", "c0"), ("b1", "c1", "j")]
+    seams = [("b0", "b1"), ("c0", "c1"), ("b1", "c1")]
+    edge = {"rail": ("b0", "b1"), "end": ("b1", "c1")}.get(fin)
+    if edge:
+        faces.append((*edge, "top"))
+    strengths = {0: STRONG, 1: MEDIUM, 2: STRONG, 3: WEAK, 4: STRONG}
+    records = {b.kind: b for b in _run(_mesh("fin", points, faces, tuple(seams), strengths)).feature_snapshot.bevels}
+    strip, junction = records[FeatureKind.BEVEL_STRIP], records[FeatureKind.BEVEL_JUNCTION]
+    assert strip.reading_index is not None
+    floor, wall = ("patch:seed:f0",), ("patch:seed:f2",)
+    assert {strip.rail_a_neighbour_patch_ids, strip.rail_b_neighbour_patch_ids} == {() if fin == "rail" else floor, wall}
+    assert [c.strip_patch_id for c in junction.joined_strips] == ([] if fin == "end" else [strip.patch_id])
 
 
 @pytest.mark.parametrize("name", ("a_cube_s3", "g_short", "u_rounded_wall_noise_top", "c_arch_s2"))
