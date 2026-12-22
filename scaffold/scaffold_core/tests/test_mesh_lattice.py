@@ -238,6 +238,15 @@ def test_the_witness_of_an_odd_cycle_does_not_depend_on_the_order_of_the_records
         (r.first_run_id, r.second_run_id, r.kind) for r in second.relations]
 
 
+@pytest.mark.parametrize("edge,corner", (("e_b_c", "cba"), ("e_a_f", "afe"), ("e_d_e", "edc")))
+def test_the_witness_of_an_odd_cycle_starts_at_the_first_corner_in_source_order_and_never_by_an_id(edge, corner):
+    source = make_box_corner_source(1., 1., 1., seams=False)
+    mesh = _Mesh(replace(source, edges={edge: source.edges[edge], **source.edges}))
+    support, = mesh.lattice.patches[0].supports
+    first = support.odd_cycle.relations[0]
+    assert [mesh.name(run)[1:] for run in (first.first_run_id, first.second_run_id)] == [tuple(corner[:2]), tuple(corner[1:])]
+
+
 # ------------------------------------------------------------------ the capped cylinder
 
 
