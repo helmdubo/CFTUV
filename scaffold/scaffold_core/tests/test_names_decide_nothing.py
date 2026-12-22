@@ -33,6 +33,7 @@ from scaffold_core.tests.test_lattice_invariance import (
     plan_signature, premise, relation_signature, unmarked_differences,
 )
 from scaffold_core.tests.test_layer_5_runtime import DATA
+from scaffold_core.tests.test_mesh_lines import mesh_lines
 from scaffold_core.tests.test_mixed_bevels import _infer, _split
 from scaffold_core.tests.test_profile_rails import _ring
 from scaffold_core.user_filters.model import FilterOptions
@@ -108,20 +109,19 @@ def by_place(context, signature):
 
     again = {
         "supports": lambda value: {at(key): unordered(seed) for key, seed in value.items()},
-        "regions": lambda value: tuple((unordered(seed), *rest) for seed, *rest in value),
+        "following": lambda value: tuple(sorted(at(value), key=repr)),
         **dict.fromkeys(("corners", "inside"), lambda value: tuple(
             (unordered((a, b)), kind) for a, b, kind in value)),
         "pairs": lambda value: tuple((at(node), unordered((a, b)), *at(tuple(rest))) for node, a, b, *rest in value),
-        **dict.fromkeys(("lines", "rings"), lambda value: tuple(map(unordered, value))),
+        "lines": lambda value: tuple(map(unordered, value)),
     }
     return {key: again.get(key, at)(value) for key, value in signature.items()}
 
 
 def _cycles(context, place):
-    """The odd cycles and the rings of the lattice, each as its relations in the order the lattice names them."""
+    """The odd cycles of the supports, each as its relations in the order the lattice names them."""
     lattice = context.relation_snapshot.line_lattice
     found = [s.odd_cycle for patch in lattice.patches for s in patch.supports]
-    found += [region.odd_cycle for region in lattice.regions] + list(lattice.rings)
     return [[(place[r.first_run_id], place[r.second_run_id], r.kind) for r in cycle.relations] for cycle in found if cycle]
 
 
@@ -187,7 +187,8 @@ MESHES = {
     ("make_three_quad_non_manifold_source", "U"): _fixture,
     # Which end of the sheet is its origin.
     ("e_arch_s2_n20", "U"): _bevel_case,
-    ("make_box_corner_source", "U"): _fixture,  # and an odd cycle
+    ("make_box_corner_source", "U"): _fixture,
+    ("box corner in one patch", "U"): lambda _: lattice_meshes.make_box_corner_source(seams=False),  # an odd cycle
     ("make_l_fold_source", "U"): _fixture,
     # Which of equal island lines is the seed of the axes and of the orientation.
     ("b_ring_s1", "U"): _bevel_case,
@@ -207,8 +208,9 @@ def test_names_change_no_relation_no_plan_and_no_pin(name, mode):
 def test_the_meshes_hold_the_cycles_whose_order_a_name_could_change():
     def named_cycles(name):
         context, *_ = pressed(MESHES[name, "U"](name), "U")
-        lattice = context.relation_snapshot.line_lattice
-        return len(lattice.rings), sum(region.odd_cycle is not None for region in lattice.regions)
+        relations = context.relation_snapshot
+        closed = [ids for ids, returns in mesh_lines(relations) if returns]
+        return len(closed), len(_cycles(context, _places(context)))
 
-    assert named_cycles("make_box_corner_source")[1] == 1
+    assert named_cycles("box corner in one patch")[1] == 1
     assert named_cycles("a_cube_s1")[0] > 1

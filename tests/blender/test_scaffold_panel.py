@@ -142,12 +142,6 @@ def _overlay_lattice(overlay, view, obj, base, graph):
     patches = lattice.mesh.patches
     assert len(patches) == 6 and lattice.mesh is base.relation_snapshot.line_lattice
     assert all(len(p.supports) == 1 and [line.group for line in p.lines].count(0) == 2 for p in patches)
-    # The six faces join across straight hinges into one skeleton region; each box corner is an odd cycle,
-    # the first is named, and the supports keep their own colourings.
-    region, = lattice.mesh.regions
-    assert len(region.supports) == 6 and region.odd_cycle is not None
-    assert lattice.mesh.group_by_run == {run: line.group for p in patches for line in p.lines
-                                         for run in line.run_ids}
     # One segment per run: two points. A style holds exactly the runs of the lines whose group it names.
     assert len(view.points["Group 0"]) == len(view.points["Group 1"]) == 24
     assert not view.points["No group"] and not view.points["Node pairs"]

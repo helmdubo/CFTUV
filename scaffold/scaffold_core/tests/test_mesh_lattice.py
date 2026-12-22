@@ -4,19 +4,18 @@ Layer: tests
 Rules:
 - G0 DD-56, slice LAT-2: the lattice of a mesh. Every pair of run ends at a node (a corner of a
   loop, or a bend of a Chain) has a relation: a corner of a patch, the two sides of one source edge (≡, of a Chain or of a
-  slit), a pair read across straight hinge runs, or a pair at the node only. The skeleton joins supports
-  across straight hinge runs; odd cycles and rings are named, not cut; every vertex on a patch boundary
-  inside the mesh has an angle defect, present by the corner tolerance alone (rule C).
+  slit), a pair read across straight hinge runs, or a pair at the node only. Which run a line goes on into
+  (following) is the straight pairs of the lattice; an odd cycle is named inside a patch, not cut.
 - Rule C (LAT-3): a tolerance decides each relation; its measurement error only marks it UNCERTAIN.
-- Every component of carrying relations is a support, a contradictory one too; its seed is its strongest
-  line (the longest tier, a tie by source order, never float noise). Parallels are measured in the patch.
+- Every component of carrying relations in a patch is a support, a contradictory one too; its seed is its
+  strongest line (the longest tier, a tie by source order, never float noise). Parallels are measured in the patch.
 - The lattice reads Layers 1-3 only: no plan, quilt, filter or solver frame.
 - No production logic here.
 """
 
 from collections import defaultdict
 from dataclasses import replace
-from math import degrees, isclose, pi
+from math import degrees, fsum, isclose, pi
 from pathlib import Path
 
 import pytest
@@ -26,7 +25,7 @@ from scaffold_core.layer_2_geometry.measures import angle_between, subtract
 from scaffold_core.layer_3_relations import line_lattice
 from scaffold_core.layer_3_relations.roundoff import ANGLE_TOLERANCE
 from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind as Kind
-from scaffold_core.layer_3_relations.line_lattice import NodeDefect, boundary_normals
+from scaffold_core.layer_3_relations.line_lattice import boundary_normals, carries_a_direction
 from scaffold_core.layer_3_relations.model import DihedralKind, RunCornerKind
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features
 from scaffold_core.tests.fixtures.capped_cylinder import make_capped_cylinder_source
@@ -47,6 +46,7 @@ from scaffold_core.tests.fixtures.lattice_meshes import (
 from scaffold_core.tests.test_lattice_invariance import (
     _exact_ring, damaged, lattice_of, moved, relation_signature,
 )
+from scaffold_core.tests.test_mesh_lines import mesh_lines, step_relations
 from scaffold_core.tests.test_surface_precision import _panels
 
 RIGHT, STRAIGHT, OTHER = RunCornerKind.RIGHT, RunCornerKind.STRAIGHT, RunCornerKind.OTHER
@@ -87,16 +87,18 @@ class _Mesh:
         assert len(found) == 1, (vertex, first, second, found)
         return found[0]
 
+    def length(self, line):
+        return fsum(self.runs[run].length for run in line.run_ids)
+
     def names(self, line_ids):
         lines = {line.id: line for p in self.lattice.patches for line in p.lines}
         return [self.name(lines[line].run_ids[0]) for line in line_ids]
 
     def named(self):
-        """Every line by its first run's name: its group, support, entry and skeleton group; the seeds."""
-        lines = {self.name(line.run_ids[0]): (line.group, line.support, line.via,
-                                              self.lattice.group_by_line.get(line.id))
+        """Every line by its first run's name: its group and support; the seeds of the supports."""
+        lines = {self.name(line.run_ids[0]): (line.group, line.support)
                  for p in self.lattice.patches for line in p.lines}
-        seeds = sorted(self.names([region.seed_line_id for region in self.lattice.regions]))
+        seeds = sorted(self.names([s.seed_line_id for p in self.lattice.patches for s in p.supports]))
         return lines, seeds
 
     def named_pairs(self):
@@ -111,12 +113,27 @@ def _right(relation, kind, carries=True):
     assert isclose(relation.angle, pi / 2, abs_tol=1e-6)
 
 
-def _present(mesh):
-    return {d.source_vertex_id: round(degrees(d.defect), 4) for d in mesh.lattice.defects if d.present}
-
-
 def _patch(mesh, patch_id):
     return next(p for p in mesh.lattice.patches if p.patch_id == patch_id)
+
+
+def _kinds_between(mesh, patch, these, those):
+    """The kinds of the relations of a patch between a line of one set and a line of the other."""
+    return {r.kind for r in patch.relations
+            if {mesh.line_of[r.first_run_id].id in these, mesh.line_of[r.second_run_id].id in those} == {True}
+            or {mesh.line_of[r.first_run_id].id in those, mesh.line_of[r.second_run_id].id in these} == {True}}
+
+
+def _assert_axes(mesh):
+    """Every pair at a node that ties a direction (a pair across a hinge or the two sides of an edge) has parity 0
+    exactly when its two runs are both along x or both along z; both parities occur, every line has a group and no
+    line comes round to itself."""
+    along_x = {run: abs(e.direction[0]) > .5 for run, e in mesh.runs.items()}
+    tied = [r for found in mesh.lattice.node_relations.values() for r in found if carries_a_direction(r)]
+    assert {r.parity for r in tied} == {0, 1}
+    assert all(r.parity == int(along_x[r.first_run_id] != along_x[r.second_run_id]) for r in tied)
+    assert all(line.group is not None for p in mesh.lattice.patches for line in p.lines)
+    assert not any(closed for _, closed in mesh_lines(mesh.context.relation_snapshot))
 
 
 def _rotate_face(source, face, k):
@@ -141,16 +158,9 @@ def test_three_perpendicular_lines_in_one_patch_are_one_support_with_a_named_odd
     assert len(cycle.line_ids) == 3 and set(cycle.line_ids) == set(support.line_ids)
     assert [r.kind for r in cycle.relations] == [Kind.CORNER] * 3 and sum(r.parity for r in cycle.relations) == 3
     assert any(line.group is None for line in patch.lines)
-    assert patch.ungrouped_line_ids == tuple(line.id for line in patch.lines if line.group is None)
     # The strongest line is the seed: the longest, a tie by source order.
-    longest = max(line.length for line in patch.lines)
-    assert support.seed_line_id == next(line.id for line in patch.lines if line.length == longest)
-    # The conflict is the patch's own: the skeleton adds none (its corners are not joins across a hinge).
-    region, = mesh.lattice.regions
-    assert region.odd_cycle is None and region.seed_line_id == support.seed_line_id
-    assert mesh.lattice.odd_cycles == (cycle,)
-    # Vertex 0 lies inside the patch, on no patch boundary: no defect is recorded there.
-    assert mesh.lattice.defects == ()
+    longest = max(mesh.length(line) for line in patch.lines)
+    assert support.seed_line_id == next(line.id for line in patch.lines if mesh.length(line) == longest)
 
 
 # ------------------------------------------------------------------ three patches at a box corner
@@ -174,20 +184,8 @@ def test_the_relations_at_a_box_corner_cut_into_three_patches():
     assert isclose(same.angle, pi / 2, abs_tol=1e-6) and same.parity == 0
     # Fifteen pairs of six run ends at 0; every one is read across a hinge or is a corner or a Chain.
     assert len(mesh.lattice.node_relations[mesh.node("0")]) == 15
-    # Three supports joined across three straight hinges: an odd cycle, named with its witness.
-    region, = mesh.lattice.regions
-    assert len(region.supports) == 3 and region.odd_cycle is not None
-    # The seed of the region is the seed of its strongest support: Y, whose lines are the longest (3 m, 2 m).
-    assert region.seed_line_id == mesh.line(*c3).id
-    cycle, = mesh.lattice.odd_cycles
-    assert {mesh.names(cycle.line_ids)[i][0] for i in range(3)} == {"X", "Y", "Z"}
-    assert all(r.carries and r.hinge_chain_id for r in cycle.relations)
-    # Each support keeps its own colouring.
-    assert all(mesh.lattice.group_by_line[line.id] == line.group for p in mesh.lattice.patches for line in p.lines)
-    # Every other vertex of the three seams lies on the border of the mesh: 0 alone has a defect.
-    defect, = mesh.lattice.defects
-    assert defect.node_id == mesh.node("0") and isclose(degrees(defect.defect), 90., abs_tol=1e-4)
-    assert defect.present and not defect.uncertain
+    # Each of the three patches is one support of its own, with both groups.
+    assert [(len(p.supports), {line.group for line in p.lines}) for p in mesh.lattice.patches] == [(1, {0, 1})] * 3
 
 
 def test_a_box_corner_whose_seam_bends_at_the_corner_has_a_node_there():
@@ -202,16 +200,10 @@ def test_a_box_corner_whose_seam_bends_at_the_corner_has_a_node_there():
         assert (same.kind, same.carries, same.dihedral_kind) == (Kind.SAME_CHAIN, True, DihedralKind.CONVEX)
         assert isclose(same.angle, pi / 2, abs_tol=1e-6)
     # a1 and b2 develop through two hinge runs: straight through 0-a, a right angle through 0-c. Two readings
-    # of one pair carry nothing (the record keeps the smallest); the curvature at 0 is its defect.
+    # of one pair carry nothing (the record keeps the smallest).
     split = mesh.relation("0", a1, b2)
     assert (split.kind, split.angle_kind, split.carries) == (Kind.ACROSS_HINGE, RIGHT, False)
     assert isclose(split.angle, pi / 2, abs_tol=1e-6)
-    region, = mesh.lattice.regions
-    assert len(region.supports) == 2 and region.odd_cycle is not None
-    assert {name[0] for name in mesh.names(region.odd_cycle.line_ids)} == {"X", "Y"}
-    defect, = mesh.lattice.defects
-    assert (defect.source_vertex_id, defect.node_id) == ("0", "run_endpoint_junction:source:0")
-    assert isclose(degrees(defect.defect), 90., abs_tol=1e-4) and defect.present
 
 
 def test_a_slit_is_two_sides_of_one_edge_inside_one_patch():
@@ -227,27 +219,23 @@ def test_a_slit_is_two_sides_of_one_edge_inside_one_patch():
     assert mesh.relation("a", down, up).kind is Kind.SAME_CHAIN
     # In the patch the two sides meet at a right corner (270 degrees), so their groups differ: an odd cycle.
     assert mesh.line(*down) != mesh.line(*up)
-    assert _present(mesh) == {"0": 90.}
-    # Where the slit opens, b-a is at a right angle to 0-a across it, yet one group holds both: a second odd cycle.
-    before, group = ("X", "b", "a"), mesh.lattice.group_by_line
-    assert mesh.relation("a", before, up).parity == 1 and group[mesh.line(*before).id] == group[mesh.line(*up).id]
-    # The witness is the first in source order (G0 DD-56): the edge a-b comes before 0-a, then 0-a before all.
-    source = mesh.context.source_snapshot
-    first = replace(source, edges={"e_0_a": source.edges["e_0_a"], **source.edges})
-    for found, witness in ((mesh, {before, up}), (_Mesh(first), {down, up})):
-        region, = found.lattice.regions
-        assert set(found.names(region.odd_cycle.line_ids)) == witness and len(region.odd_cycle.relations) == 1
+    # Where the slit opens, b-a is at a right angle to 0-a across it, yet one group holds both.
+    before = ("X", "b", "a")
+    assert mesh.relation("a", before, up).parity == 1 and mesh.line(*before).group == mesh.line(*up).group
 
 
-@pytest.mark.parametrize("seams", (False, ("a",), True))
-def test_the_witness_of_an_odd_cycle_does_not_depend_on_the_order_of_the_records(seams):
-    context = run_pass_1_relations(run_pass_0(make_box_corner_source(seams=seams)))
+def test_the_witness_of_an_odd_cycle_does_not_depend_on_the_order_of_the_records():
+    context = run_pass_1_relations(run_pass_0(make_box_corner_source(seams=False)))
     rel = context.relation_snapshot
     again = damaged(context, run_corner_relations=rel.run_corner_relations[::-1],
                     run_endpoint_junctions=rel.run_endpoint_junctions[::-1])
-    cycles = [[cycle.line_ids, [{r.first_run_id, r.second_run_id} for r in cycle.relations]]
-              for lattice in (rel.line_lattice, again.relation_snapshot.line_lattice) for cycle in lattice.odd_cycles]
-    assert len(cycles) == 2 and cycles[0] == cycles[1]
+    cycles = [[support.odd_cycle for patch in lattice.patches for support in patch.supports if support.odd_cycle]
+              for lattice in (rel.line_lattice, again.relation_snapshot.line_lattice)]
+    assert [len(found) for found in cycles] == [1, 1]
+    first, second = (found[0] for found in cycles)
+    assert first.line_ids == second.line_ids
+    assert [(r.first_run_id, r.second_run_id, r.kind) for r in first.relations] == [
+        (r.first_run_id, r.second_run_id, r.kind) for r in second.relations]
 
 
 # ------------------------------------------------------------------ the capped cylinder
@@ -267,14 +255,13 @@ def test_the_relations_of_a_capped_cylinder():
     # The quilts read patch adjacencies: none is made of the tube with itself.
     assert all(a.first_patch_id != a.second_patch_id
                for a in mesh.context.relation_snapshot.patch_adjacencies.values())
-    # t1 continues itself across the seam: one line, a ring. The lines are cut at the seam, never joined
-    # across it: its two sides are two lines, and the ring is closed by the continuation across it.
+    # t1 develops straight into itself across the seam, yet no line goes on through a seam of the tube with itself:
+    # the two sides of the seam are two lines, and no run goes on into t1 or on from its end.
     across = mesh.relation("t0", t1, t1_end)
     assert (across.kind, across.angle_kind, across.carries) == (Kind.ACROSS_HINGE, STRAIGHT, True)
-    assert mesh.line(*s1) != mesh.line(*s2) and not mesh.line(*t1).closed
-    rings = [mesh.names(ring.line_ids) for ring in mesh.lattice.rings]
-    assert [("s0", "t0", "t15")] in rings and len(rings) == 2
-    assert [len(ring.relations) for ring in mesh.lattice.rings] == [1, 1]
+    assert mesh.line(*s1) != mesh.line(*s2)
+    following = mesh.context.relation_snapshot.line_lattice.following
+    assert mesh.run_by_name[t1_end] not in following and mesh.run_by_name[t1] not in {into for into, _ in following.values()}
     # The rim carries nothing: one run on the tube, sixteen on the cap, not the same edges.
     rim = mesh.relation("t0", t1, t2)
     assert (rim.kind, rim.carries, rim.dihedral_kind) == (Kind.SAME_CHAIN, False, DihedralKind.CONVEX)
@@ -283,10 +270,7 @@ def test_the_relations_of_a_capped_cylinder():
                    if r.kind is Kind.SAME_CHAIN and r.hinge_chain_id != "chain:ev0")
     caps = {p.patch_id: p.supports for p in mesh.lattice.patches if not p.patch_id.endswith("s0")}
     assert caps == {"patch:seed:top": (), "patch:seed:bot": ()}
-    tube, = mesh.lattice.regions
-    assert tube.supports == (("patch:seed:s0", 0),) and tube.odd_cycle is None
-    # The whole of both rims: every vertex has 2 pi / 16, a bend of the cap's rim Chain is a node.
-    assert _present(mesh) == {f"{rim}{i}": 22.5 for rim in "tb" for i in range(16)}
+    # A bend of the cap's rim Chain is a node.
     assert mesh.node("t5") == "run_endpoint_junction:source:t5"
 
 
@@ -301,120 +285,85 @@ def test_a_closed_rim_side_starts_at_the_seam_node(cap_shift):
     assert relation_signature(mesh.context) == relation_signature(_Mesh(make_capped_cylinder_source()).context)
 
 
-def test_a_tube_without_a_seam_has_its_defect_on_the_whole_of_both_rims():
-    # No vertical seam: the tube is one patch with two closed rims and no corner on them. Every rim
-    # vertex has 2 pi / 12, whatever vertex the cap's face cycle starts at.
-    reference = _present(_Mesh(make_capped_cylinder_source(segments=12, seams=())))
-    assert reference == {f"{rim}{i}": 30. for rim in "tb" for i in range(12)}
-    for shift in (1, 7):
-        assert _present(_Mesh(make_capped_cylinder_source(segments=12, seams=(), cap_shift=shift))) == reference
-        assert _present(_Mesh(_rotate_face(make_capped_cylinder_source(segments=12, seams=()), "bot", shift))) \
-            == reference
-
-
-def test_a_tube_cut_by_two_seams_has_rings_of_two_lines():
+def test_a_tube_cut_by_two_seams_has_two_closed_lines_of_two_runs():
     mesh = _Mesh(make_capped_cylinder_source(seams=(0, 8)))
-    assert len(mesh.lattice.rings) == 2
-    for ring in mesh.lattice.rings:
-        # The witness is the whole cycle: the continuation on the tree path and the closing one.
-        assert len(ring.line_ids) == 2 and len(ring.relations) == 2
-        assert {name[0] for name in mesh.names(ring.line_ids)} == {"s0", "s8"}
-        assert all((r.kind, r.angle_kind, r.carries) == (Kind.ACROSS_HINGE, STRAIGHT, True) for r in ring.relations)
-    region, = mesh.lattice.regions
-    assert len(region.supports) == 2 and region.odd_cycle is None
+    rel = mesh.context.relation_snapshot
+    rings = [ids for ids, closed in mesh_lines(rel) if closed]
+    assert len(rings) == 2
+    for ids in rings:
+        assert {mesh.name(run)[0] for run in ids} == {"s0", "s8"}
+        steps = step_relations(rel, ids, True)
+        # The rim goes round the tube over two patches: it crosses a hinge twice, straight each time.
+        hinges = [r for r in steps if r.kind is Kind.ACROSS_HINGE]
+        assert len(hinges) == 2 and all((r.angle_kind, r.carries) == (STRAIGHT, True) for r in hinges)
+        assert all(r.kind is Kind.CORNER and r.angle_kind is STRAIGHT for r in steps if r not in hinges)
 
 
 # ------------------------------------------------------------------ walls, a wall cut by seams, a reveal
 
 
-def test_a_ring_of_walls_has_one_colouring_and_names_its_rings():
+def test_a_ring_of_walls_has_a_group_on_every_line_and_two_lines_that_go_round_it():
     mesh = _Mesh(_exact_ring())
-    region, = mesh.lattice.regions
-    assert len(region.supports) == 4 and region.odd_cycle is None and mesh.lattice.odd_cycles == ()
-    assert all(g is not None for g in mesh.lattice.group_by_line.values())
-    # The top and the bottom edges go round the building: two rings across the four corners.
-    assert len(mesh.lattice.rings) == 2
-    assert all(len(ring.line_ids) == len(ring.relations) == 4 and all(r.kind is Kind.ACROSS_HINGE
-                                                                      for r in ring.relations)
-               for ring in mesh.lattice.rings)
+    rel = mesh.context.relation_snapshot
+    assert len(mesh.lattice.patches) == 4
+    assert all(line.group is not None for p in mesh.lattice.patches for line in p.lines)
+    # The top and the bottom edges go round the building: two closed lines across the four corners.
+    rings = [ids for ids, closed in mesh_lines(rel) if closed]
+    assert len(rings) == 2
+    for ids in rings:
+        assert len(ids) == 4 and len({mesh.runs[run].patch_id for run in ids}) == 4
+        steps = step_relations(rel, ids, True)
+        assert all((r.kind, r.angle_kind, r.carries) == (Kind.ACROSS_HINGE, STRAIGHT, True) for r in steps)
 
 
-def test_a_flat_wall_cut_by_seams_has_one_colouring_and_no_conflict():
-    mesh = _Mesh(make_seamed_flat_wall_source())
-    region, = mesh.lattice.regions
-    assert len(region.supports) == 6 and region.odd_cycle is None
-    assert mesh.lattice.rings == () and mesh.lattice.odd_cycles == ()
-    horizontal = {mesh.lattice.group_by_line[mesh.line(*name).id]
-                  for name in (("q0_0", "0_0", "1_0"), ("q2_1", "3_2", "2_2"), ("q1_1", "1_1", "2_1"))}
-    vertical = {mesh.lattice.group_by_line[mesh.line(*name).id]
-                for name in (("q0_0", "0_1", "0_0"), ("q2_1", "3_1", "3_2"))}
-    assert len(horizontal) == len(vertical) == 1 and horizontal != vertical
-    # The two seam vertices inside the wall have a defect record, zero by the corner tolerance; vertices on
-    # the border have none.
-    assert {d.source_vertex_id for d in mesh.lattice.defects} == {"1_1", "2_1"}
-    assert _present(mesh) == {}
+def test_the_pairs_of_a_flat_wall_cut_by_seams_tie_the_directions_of_its_axes():
+    _assert_axes(_Mesh(make_seamed_flat_wall_source()))
 
 
 @pytest.mark.parametrize("placement", ("rotated", "noise 1", "noise 2", "noise 3"))
 def test_the_lattice_of_a_flat_wall_does_not_move_with_rotation_or_noise(placement):
-    # All 24 lines are 1 m: their lengths tie by the line tolerance, so float noise never picks a seed, and a
-    # seam vertex never gets a defect from 10 um of noise.
+    # All 24 lines are 1 m: their lengths tie by the line tolerance, so float noise never picks a seed.
     source = make_seamed_flat_wall_source()
     reference = _Mesh(moved(source))
     lines, _ = reference.named()
-    assert len(lines) == 24 and len({line.length for p in reference.lattice.patches for line in p.lines}) == 1
+    assert len(lines) == 24
+    assert len({round(reference.length(line), 9) for p in reference.lattice.patches for line in p.lines}) == 1
     placed = (moved(source, degrees=degrees(0.7)) if placement == "rotated"
               else moved(source, microns=10., seed=int(placement[-1])))
     mesh = _Mesh(placed)
     assert mesh.named() == reference.named()
-    assert _present(mesh) == {}
 
 
-def test_a_flat_wall_cut_by_bent_seams_is_one_region():
-    # The seams A|B and B|C bend; each of their straight runs carries the group across, run by run.
+def test_the_pairs_of_a_flat_wall_cut_by_bent_seams_tie_the_directions_of_its_axes():
+    # The seams A|B and B|C bend; each of their straight runs carries the direction across, run by run. The lines
+    # on the two sides of a bent seam overlap; continuing along them is no closed line.
     mesh = _Mesh(make_bent_seam_wall_source())
-    region, = mesh.lattice.regions
-    assert len(region.supports) == 3 and region.odd_cycle is None
-    # The lines on the two sides of a bent seam overlap; continuing along them is no ring.
-    assert mesh.lattice.rings == () and mesh.lattice.odd_cycles == ()
+    _assert_axes(mesh)
     bend = mesh.relation("1_1", ("q0_0", "2_1", "1_1"), ("q1_1", "1_1", "2_1"))
     assert (bend.kind, bend.carries, bend.dihedral_kind) == (Kind.SAME_CHAIN, True, DihedralKind.COPLANAR)
     assert mesh.node("1_1") == "run_endpoint_junction:source:1_1"
-    assert _present(mesh) == {}
 
 
-def test_a_window_reveal_corner_has_a_defect_of_minus_ninety_degrees():
-    mesh = _Mesh(make_window_reveal_source())
-    assert _present(mesh) == {vertex: -90. for vertex in ("w11", "w12", "w21", "w22")}
-    # Three directions meet at each rim corner, as at a box corner: the skeleton names an odd cycle.
-    region, = mesh.lattice.regions
-    assert region.odd_cycle is not None and len(region.supports) == 5
-
-
-def test_a_reveal_in_one_patch_has_its_defect_on_the_whole_rim():
+def test_each_rim_line_of_a_reveal_in_one_patch_returns_to_itself():
     # The reveal is one patch, its rim one closed Chain with a loop corner at one corner at most.
     mesh = _Mesh(make_window_reveal_source(corner_seams=False))
-    assert _present(mesh) == {vertex: -90. for vertex in ("w11", "w12", "w21", "w22")}
-    assert all(d.node_id for d in mesh.lattice.defects if d.present)
     reveal, = (p for p in mesh.lattice.patches if p.patch_id != "patch:seed:W00")
-    assert all(line.closed for line in reveal.lines)
+    following = mesh.context.relation_snapshot.line_lattice.following
+    assert reveal.lines
+    for line in reveal.lines:
+        assert following[line.run_ids[-1]] == (line.run_ids[0], None)
 
 
 # ------------------------------------------------------------------ an L fold, slabs with a hole, a saddle
 
 
-def test_an_l_fold_has_exact_groups_in_each_patch_and_one_colouring():
+def test_an_l_fold_has_exact_groups_in_each_patch():
     mesh = _Mesh(make_l_fold_source())
     floor, wall = mesh.lattice.patches
     assert [line.group for line in floor.lines] == [0, 1, 0, 1]
     assert [line.group for line in wall.lines] == [1, 0, 1, 0]
     assert floor.supports[0].seed_line_id == mesh.line("F", "a", "b").id
     assert wall.supports[0].seed_line_id == mesh.line("W", "a", "f").id
-    region, = mesh.lattice.regions
-    # The seed of the skeleton is its strongest support's seed: the 6 m wall line, group 0.
-    assert region.seed_line_id == mesh.line("W", "a", "f").id and region.odd_cycle is None
-    assert [mesh.lattice.group_by_line[line.id] for line in floor.lines] == [1, 0, 1, 0]
-    assert [mesh.lattice.group_by_line[line.id] for line in wall.lines] == [1, 0, 1, 0]
     hinge = mesh.relation("a", ("F", "a", "b"), ("W", "b", "a"))
     assert (hinge.kind, hinge.carries, hinge.parity, hinge.dihedral_kind) == (
         Kind.SAME_CHAIN, True, 0, DihedralKind.CONCAVE)
@@ -425,18 +374,19 @@ def test_a_slab_with_a_hole_is_one_support_without_rejected_corners(turn):
     mesh = _Mesh(make_slab_with_hole_source(turn))
     patch, = mesh.lattice.patches
     support, = patch.supports
-    assert patch.ungrouped_line_ids == () and support.odd_cycle is None and len(support.line_ids) == 8
+    assert all(line.group is not None for line in patch.lines) and support.odd_cycle is None
+    assert len(support.line_ids) == 8
     # Lines in source order (LAT-4: the smallest Layer 0 edge index), named by their runs: the outline from g00
     # (the seed, group 0) and the hole; opposite sides share a group.
     outline = [("g00", "g30"), ("g30", "g33"), ("g33", "g03"), ("g03", "g00")]
     hole = [("g11", "g12"), ("g12", "g22"), ("g22", "g21"), ("g21", "g11")]
     group = {line.id: line.group for line in patch.lines}
-    via = {line.id: line.via for line in patch.lines}
     assert [group[mesh.line("f00", *ends).id] for ends in outline] == [0, 1, 0, 1]
     assert [group[mesh.line("f00", *ends).id] for ends in hole] == [1, 0, 1, 0]
     assert support.seed_line_id == mesh.line("f00", "g00", "g30").id
     # The hole is reached by parallels alone: no corner joins it to the outline.
-    assert [via[mesh.line("f00", *ends).id] for ends in hole] == [Kind.PARALLEL] * 4
+    assert _kinds_between(mesh, patch, {mesh.line("f00", *ends).id for ends in hole},
+                          {mesh.line("f00", *ends).id for ends in outline}) == {Kind.PARALLEL}
 
 
 @pytest.mark.parametrize("far_quad", (None, (8., "a0"), (8., "zz"), (-2., "a0")))
@@ -448,7 +398,8 @@ def test_parallels_are_measured_in_their_patch_alone(far_quad):
     support, = slab.supports
     assert len(support.line_ids) == 8 and support.odd_cycle is None
     outline = {mesh.line("f0", f"o{i}", f"o{(i + 1) % 4}").id for i in range(4)}
-    assert {line.via for line in slab.lines if line.id not in outline} == {Kind.PARALLEL}
+    hole = {line.id for line in slab.lines if line.id not in outline}
+    assert hole and _kinds_between(mesh, slab, hole, outline) == {Kind.PARALLEL}
     assert len([r for r in slab.relations if r.kind is Kind.PARALLEL]) == 6
 
 
@@ -502,10 +453,6 @@ def test_a_saddle_carries_no_other_angle_across_its_hinges():
     other = [r for pairs in mesh.lattice.node_relations.values() for r in pairs
              if r.kind is Kind.ACROSS_HINGE and r.angle_kind is OTHER]
     assert other and not any(r.carries for r in other) and all(r.parity is None for r in other)
-    region, = mesh.lattice.regions
-    assert len(region.supports) == 4 and region.odd_cycle is None
-    defect, = (d for d in mesh.lattice.defects if d.present)
-    assert defect.source_vertex_id == "g1_1" and defect.defect < 0.
 
 
 def test_a_hinge_whose_sides_are_cut_into_different_runs_carries_nothing():
@@ -517,9 +464,6 @@ def test_a_hinge_whose_sides_are_cut_into_different_runs_carries_nothing():
         assert (same.kind, same.carries, same.parity) == (Kind.SAME_CHAIN, False, None)
     assert not any(r.carries for pairs in mesh.lattice.node_relations.values() for r in pairs
                    if r.kind is not Kind.CORNER)
-    assert len(mesh.lattice.regions) == 2
-    # The steps of the cap are vertices on the patch boundary inside the mesh, where the strip bends.
-    assert _present(mesh) == {"p1_0": -90., "p2_0": 90.}
     # The strip is folded: only its runs along the fold are tangent to all its faces, and they are its one
     # parallel class; the cross run is not compared with the far edge in the plane of one face.
     strip = _patch(mesh, "patch:seed:f_strip0")
@@ -566,28 +510,16 @@ def test_the_pairs_at_a_node_do_not_depend_on_the_order_of_face_vertices(name):
             assert _Mesh(_rotate_face(source, face, k)).named_pairs() == reference, (face, k)
 
 
-def test_a_corner_pair_at_a_node_joins_no_supports():
-    # The skeleton joins supports across hinges only: a corner of a patch is that patch's own relation.
-    first = line_lattice.LatticeLine("a", ("ra",), 1., 0, 0)
-    second = line_lattice.LatticeLine("b", ("rb",), 1., 0, 0)
-    patches = tuple(line_lattice.PatchLattice(patch, (line,), (line_lattice.LatticeSupport(line.id, (line.id,)),), ())
-                    for patch, line in (("P", first), ("Q", second)))
-    corner = line_lattice.LatticeRelation(Kind.CORNER, "ra", "rb", pi / 2, RIGHT, True, None, "n")
-    regions, groups = line_lattice._skeleton(patches, {"n": (corner,)}, {"ra": "a", "rb": "b"}, {"a": (0,), "b": (1,)},
-                                             {"ra": (0,), "rb": (1,)})
-    assert len(regions) == 2 and groups == {"a": 0, "b": 0}
+def test_a_corner_pair_at_a_node_ties_no_direction_across_lines_of_two_patches():
+    # A corner of a patch is that patch's own relation: it carries a parity, yet ties no direction across a hinge.
+    def pair(kind, angle_kind, carries=True):
+        return line_lattice.LatticeRelation(kind, "ra", "rb", pi / 2, angle_kind, carries, None, "n")
 
-
-def test_rule_c_decides_a_defect_by_the_corner_tolerance_and_the_error_only_marks_it():
-    tolerance = ANGLE_TOLERANCE
-    assert (NodeDefect("v", tolerance * 1.01, 0.).present, NodeDefect("v", -tolerance * 1.01, 0.).present) == (
-        True, True)
-    # An error larger than the defect neither makes it present nor removes it; it marks the vertex.
-    assert NodeDefect("v", tolerance / 2, tolerance).present is False
-    assert NodeDefect("v", tolerance / 2, tolerance).uncertain is True
-    assert NodeDefect("v", tolerance * (1. + 1e-9), 1e-6).present is True
-    assert NodeDefect("v", tolerance * (1. + 1e-9), 1e-6).uncertain is True
-    assert NodeDefect("v", 1e-10, 1e-14).uncertain is False and NodeDefect("v", 1e-10, 1e-14).present is False
+    corner = pair(Kind.CORNER, RIGHT)
+    assert corner.carries and corner.parity == 1 and not carries_a_direction(corner)
+    assert carries_a_direction(pair(Kind.ACROSS_HINGE, RIGHT)) and carries_a_direction(pair(Kind.ACROSS_HINGE, STRAIGHT))
+    assert carries_a_direction(pair(Kind.SAME_CHAIN, None))
+    assert not carries_a_direction(pair(Kind.ACROSS_HINGE, OTHER, False))
 
 
 def test_rule_c_marks_a_pair_whose_development_lies_within_its_error_of_the_corner_tolerance():

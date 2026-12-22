@@ -462,8 +462,7 @@ def test_flipping_every_mark_changes_nothing_but_the_marks(case):
             context = relations(source)
             corners = context.relation_snapshot.run_corner_relations
             assert corners and {c.uncertain for c in corners} == {mark}  # the flip reached the records
-            # And the lattice: every measured relation of a patch or a node, every ring that closes through
-            # relations, every defect.
+            # And the lattice: every measured relation of a patch or a node.
             mesh = lattice_of(context)
             paired = [r for p in mesh.patches for r in p.relations]
             paired += [r for rs in mesh.node_relations.values() for r in rs if r.angle is not None]
@@ -471,10 +470,8 @@ def test_flipping_every_mark_changes_nothing_but_the_marks(case):
             # The closures on the chords of the runs (LAT-6a), measured where the lattice decides them.
             closures = [r.closure for rs in mesh.node_relations.values() for r in rs if r.closure is not None]
             assert {c.uncertain for c in closures} <= {mark}
-            assert {r.uncertain for r in mesh.rings if r.relations} | {d.uncertain for d in mesh.defects} <= {mark}
-            # The length tiers: the seed of every support and the root of every region (LAT-4).
-            assert {s.uncertain for p in mesh.patches for s in p.supports} | {r.uncertain for r in mesh.regions} == {
-                mark}
+            # The length tiers: the seed of every support (LAT-4).
+            assert {s.uncertain for p in mesh.patches for s in p.supports} == {mark}
             counted = {d.evidence["kind"] for d in context.feature_snapshot.diagnostics
                        if d.code == roundoff.UNCERTAIN_CODE}
             assert REACHED.get(case, set()) <= counted if mark else not counted

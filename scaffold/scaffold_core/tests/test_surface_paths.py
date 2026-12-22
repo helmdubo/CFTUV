@@ -154,7 +154,6 @@ def _open_box():
 def test_a_spine_never_branches_and_closes_only_where_the_lattice_holds_its_uses_together(make, closed, opened):
     ctx = run_pass_1_relations(run_pass_0(make()))
     graph = inspect_chain_structure(ctx)
-    relations = ctx.relation_snapshot
     paths = [s for s in surface_spines(ctx, graph) if len(s.uses) > 1]
     assert [sum(s.status == status for s in paths) for status in ("CLOSED", "OPEN")] == [closed, opened]
     # Each step of a closed spine, the closing one too, is a straight pair that carries its group on: across a hinge,
