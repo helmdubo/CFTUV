@@ -242,10 +242,10 @@ def find_root(parents, item):
     return item
 
 
-def build_islands(context: Any, relations=None, *, transitions=(), openings=()) -> IslandAssembly:
+def build_islands(context: Any, relations=None, rigidity=None, *, transitions=(), openings=()) -> IslandAssembly:
     """Choose a transport tree, then prove its compatible closures without UVs.
 
-    relations: form_relations(context), read here unless given.
+    relations, rigidity: form_relations(context), seam_rigidity(context), each read here unless given.
     openings: the seams where the plan would open a ring. They are sewn last, so a ring cut elsewhere keeps them.
     """
 
@@ -259,7 +259,7 @@ def build_islands(context: Any, relations=None, *, transitions=(), openings=()) 
     parents = {str(patch_id): str(patch_id) for patch_id in topology.patches}
 
     decisions: list[StitchDecision] = []
-    rigidity = seam_rigidity(context)
+    rigidity = seam_rigidity(context) if rigidity is None else rigidity
     placements, invalid_transitions, refusals = _initial_placements(context, rigidity, transitions)
     directive_by_adjacency = _directives_by_adjacency(context, measured.patch_adjacencies.values())
     adjacencies, ties = _ordered_contacts(context, rigidity, directive_by_adjacency)

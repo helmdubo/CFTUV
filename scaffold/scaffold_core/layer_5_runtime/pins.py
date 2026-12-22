@@ -123,7 +123,7 @@ def run_skeleton_solve(context: Any, *, structural_rows: bool = False, developab
     """G5a entry point: islands -> selection-wide skeleton -> pinned UVs."""
 
     relations, rigidity = form_relations(context), seam_rigidity(context)
-    assembly = build_islands(context, relations)
+    assembly = build_islands(context, relations, rigidity)
     if developable_cut is not None and not structural_rows:
         proof = develop_strip(context, assembly, developable_cut)
         if proof is not None:
