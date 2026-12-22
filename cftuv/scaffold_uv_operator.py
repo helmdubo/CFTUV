@@ -29,9 +29,10 @@ def _drop_old_marks(mesh):
     """Old scenes carry hidden pairs of the UV marks the product had. Nothing reads them."""
     attrs = mesh.attributes
     active = attrs.active.name if attrs.active else ""
-    for ref in attrs.keys():
+    vectors = [a.name for a in attrs if (a.data_type, a.domain) == ("FLOAT_VECTOR", "CORNER")]
+    for ref in vectors:
         last = ref.replace("_ref_", "_last_")
-        if re.fullmatch(r"\.cftuv_ref_[0-9a-f]{24}", ref) and last in attrs:
+        if re.fullmatch(r"\.cftuv_ref_[0-9a-f]{24}", ref) and last in vectors:
             attrs.remove(attrs[ref])
             attrs.remove(attrs[last])
     if active in attrs:

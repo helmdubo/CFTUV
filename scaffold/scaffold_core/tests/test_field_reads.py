@@ -71,7 +71,7 @@ UNREAD = {
         "LatticeSupport": "line_ids odd_cycle seed_line_id",
         "PatchLattice": "relations",
     },
-    # Features. The height rules of user_filters read the neighbours of a bevel strip by mark, the manual unwrap;
+    # Features. The height rules of user_filters read the neighbours of a bevel strip by mark for Move Wall UV Cut;
     # the button reads no mark. The rest is for the overlay, the inspection and the UV graph.
     "FEATURES": {
         "BevelInstance": "corner_kind end_a_patch_chain_ids end_b_patch_chain_ids faces_per_column joined_strips "

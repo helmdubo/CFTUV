@@ -583,7 +583,10 @@ def _old_marks_are_taken_off():
     marks = {*unwrap._names("Lightmap", 1), *pair("0123456789abcdef01234567")}  # of a live map and of a deleted one
     others = {".cftuv_ref_" + "ab" * 12, ".cftuv_last_" + "cd" * 12,  # each without its partner
               *pair("abc123"), *pair("ab" * 13), *pair("g" * 24), *pair("AB" * 12)}
-    assert len(marks) == 4 and len(others) == 10
+    named_maps = {*pair("ef" * 12), ".cftuv_last_" + "ba" * 12}  # UV maps under the names of a pair
+    alien = {**dict.fromkeys(named_maps, ("FLOAT2", "CORNER")), **dict.fromkeys(pair("fe" * 12), ("FLOAT_VECTOR", "POINT"))}
+    others |= {".cftuv_ref_" + "ba" * 12, *alien}
+    assert len(marks) == 4 and len(others) == 16
     assert bpy.ops.mesh.primitive_cube_add() == {"FINISHED"}
     mesh = bpy.context.object.data
     for edge in mesh.edges:
@@ -600,8 +603,10 @@ def _old_marks_are_taken_off():
     def press(straighten, taken):
         for k, name in enumerate(sorted(marks | others)):
             if name not in mesh.attributes:
-                mesh.attributes.new(name, "FLOAT_VECTOR", "CORNER")
-            mesh.attributes[name].data.foreach_set("vector", [i % 7 + k + .5 for i in range(3 * len(mesh.loops))])
+                mesh.attributes.new(name, *alien.get(name, ("FLOAT_VECTOR", "CORNER")))
+            rows = mesh.attributes[name].data
+            rows.foreach_set("vector", [i % 7 + k + .5 for i in range(len(rows) * len(rows[0].vector))])
+        assert named_maps <= {layer.name for layer in mesh.uv_layers}
         mesh.attributes.active_index = mesh.attributes.find("UVMap")
         assert mesh.attributes.active_index > max(map(mesh.attributes.find, marks))  # the removal moves its index
         before, maps = state(), _maps(mesh)
