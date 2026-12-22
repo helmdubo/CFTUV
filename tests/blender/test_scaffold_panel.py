@@ -58,6 +58,7 @@ def _controls():
             assert {"hotspotuv.review_bevel", "hotspotuv.bevel_role"} <= ops
     assert ("hotspotuv.inspect_uv_graph" in ops) == (
         ctx.scene.hotspotuv_decal_mesh.uv_mapping_mode == "SCAFFOLD" and ctx.mode == "OBJECT")
+    assert ("keep_texel_density" in props) == (ctx.scene.hotspotuv_decal_mesh.uv_mapping_mode == "SCAFFOLD")
     if ctx.scene.hotspotuv_decal_mesh.uv_mapping_mode == "LEGACY":
         assert {"straighten_strips", "phase1_make_seams_by_sharp"} <= props
         assert ("uv_height_mode" in props) == edge_mode
@@ -490,10 +491,16 @@ def _overlay(mesh):
 
 def _run():
     uv = bpy.context.scene.hotspotuv_decal_mesh
-    assert uv.uv_mapping_mode == "LEGACY"
+    assert uv.uv_mapping_mode == "LEGACY" and uv.keep_texel_density is False  # the scale set by hand is kept
     _controls()
     prop = bpy.ops.hotspotuv.unwrap_scaffold.get_rna_type().properties["straighten_strips"]
     assert prop.is_hidden and prop.is_skip_save
+    # The button writes into the working map of its own and makes a new one otherwise: no label says "a new map" always.
+    button = bpy.ops.hotspotuv.unwrap_scaffold.get_rna_type()
+    mode = uv.bl_rna.properties["uv_mapping_mode"].enum_items["SCAFFOLD"]
+    for text in (button.name, button.description, mode.description):
+        assert "New Map" not in text and "new UV map" not in text and "a new map" not in text, text
+    assert "working map" in button.description and "working map" in mode.description
     uv.uv_mapping_mode = "SCAFFOLD"
     uv.uv_height_mode = "NEAREST"
     _controls()
@@ -636,7 +643,7 @@ def _buttons(mesh):
     uv.uv_height_mode = "OFF"
 
     def state():
-        return (uv.uv_mapping_mode, uv.uv_height_mode, settings.straighten_strips,
+        return (uv.uv_mapping_mode, uv.uv_height_mode, uv.keep_texel_density, settings.straighten_strips,
                 settings.target_texel_density, settings.texture_size, settings.uv_scale, settings.uv_range_limit,
                 [(edge.use_seam, edge.select) for edge in mesh.edges])
 
@@ -1224,6 +1231,70 @@ def _working_map():
     assert bpy.ops.ed.redo() == {"FINISHED"} and _whole(bpy.data.objects[name].data) == pressed
 
 
+def _texel_density_switch():
+    """A quilt halved by hand and a setting twice as large: the switch off keeps the hand, the switch on gives the setting."""
+    from math import dist, hypot
+
+    uv, settings = bpy.context.scene.hotspotuv_decal_mesh, bpy.context.scene.hotspotuv_settings
+    settings.target_texel_density, settings.texture_size, settings.uv_scale = 512, 2048, 1.
+    uv.uv_mapping_mode = "SCAFFOLD"
+    assert uv.keep_texel_density is False
+    wall = lambda mesh: [_uv(mesh)[i] for i in WALL]
+    diameter = lambda points: max(dist(a, b) for a in points for b in points)
+    middle = lambda points: [(min(p[k] for p in points) + max(p[k] for p in points)) / 2 for k in (0, 1)]
+    turn = lambda points: [(points[1][k] - points[0][k]) / hypot(points[1][0] - points[0][0], points[1][1] - points[0][1])
+                           for k in (0, 1)]
+    same = lambda a, b, step=1e-4: all(abs(x - y) < step for x, y in zip(a, b))
+
+    for keep in (False, True):
+        uv.keep_texel_density = keep
+        settings.uv_scale = 1.
+        mesh = _house()
+        _press()
+        first = wall(mesh)
+        _by_hand(mesh)
+        hand = wall(mesh)
+        assert abs(diameter(hand) - diameter(first) / 2) < 1e-4
+        for factor, kept in ((2., 1.), (1., .5)):  # the setting twice as large, and back
+            settings.uv_scale = factor
+            text, _ = _press()
+            now = wall(mesh)
+            # Off: the hand times the setting. On: the setting alone. The middle and the turn stay in both.
+            assert abs(diameter(now) - diameter(first) * (factor if keep else kept)) < 1e-4, (keep, factor)
+            assert same(middle(now), middle(hand)) and same(turn(now), turn(hand), 1e-5), (keep, factor)
+        if not keep:
+            assert same([c for p in now for c in p], [c for p in hand for c in p])  # x2 and x0.5 give the old place back
+            assert "scale ×0.5 on 1 placed islands" in text
+
+    # A quilt that was not moved stands as in a new map at the same scale, whichever the switch and the scale.
+    cuts = []
+    for keep in (False, True):
+        uv.keep_texel_density = keep
+        for scale in (1.3, 2.):
+            settings.uv_scale = scale
+            mesh = _house()
+            _press()
+            fresh = _uv(mesh)
+            text, _ = _press()
+            assert "scale ×" not in text, text  # a scale that is not a power of two is no change of scale
+            again = _uv(mesh)
+            for quilt in (range(0, 8), range(8, 16), range(16, 24), range(24, 28)):
+                if [again[i] for i in quilt] != [fresh[i] for i in quilt]:
+                    shift = [(again[i][0] - fresh[i][0], again[i][1] - fresh[i][1]) for i in quilt]
+                    assert all(s == shift[0] and shift[0][1] == 0 and abs(shift[0][0] * 1024 - round(shift[0][0] * 1024)) < 1e-3
+                               for s in shift), shift  # only the offset of a cut, as in the height layout
+                    cuts.append((keep, scale, quilt))
+            settings.uv_scale = 1.
+            _press()  # the scale of the setting changed under a quilt nobody moved
+            assert max(abs(a - scale * b) for p, q in zip(fresh, _uv(mesh)) for a, b in zip(p, q)) < 1e-6
+            settings.uv_scale = scale
+            text, _ = _press()
+            assert "scale ×" not in text and _uv(mesh) == fresh, text
+    settings.uv_scale = 1.
+    uv.keep_texel_density = False
+    print("TEXEL_DENSITY_SWITCH quilts that differ only by the offset 1/1024:", len(cuts), cuts)
+
+
 def _no_step_leaves_half_a_press():
     """An error, or an interrupt, at every line of the press leaves the map, the home and the mode as they were, and no
     map of its own. The mesh has grown, so the press without the error changes all of them."""
@@ -1345,6 +1416,7 @@ if __name__ == "__main__":
         _folded_face_keeps_its_scale()
         _up_is_the_vertical_of_the_scene()
         _working_map()
+        _texel_density_switch()
         _no_step_leaves_half_a_press()
         _undo_overlay()
     finally:

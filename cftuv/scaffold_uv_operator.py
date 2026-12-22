@@ -285,7 +285,7 @@ def _verify(api, mesh, plan, result, info, notes, trace):
             ("Overlapping face pairs across patches", between)) if count]
 
 
-def _placed(api, mesh, plan, result, info, name, working, scale):
+def _placed(api, mesh, plan, result, info, name, working, scale, density):
     """What the home and the map will hold, by attribute, and what the report says of the place. Writes nothing."""
     def rows(key, width):
         points = list(zip(*[iter(_read(mesh, key))] * width))
@@ -297,7 +297,7 @@ def _placed(api, mesh, plan, result, info, name, working, scale):
         placed, home, notes = api.place(
             plan.context.source_snapshot, result, {key: row["aligned"] for key, row in info["layout"]["charts"].items()},
             placed, rows(working, 2), rows(hidden, 3), {f"f{p.index}": p.area for p in mesh.polygons}, scale,
-            retained=[key for key, row in info["quality"].items() if row["verdict"] == "RETAINED"])
+            retained=[key for key, row in info["quality"].items() if row["verdict"] == "RETAINED"], density=density)
     elif hidden in mesh.attributes and hidden not in _homes(mesh):
         raise ValueError(f"SCAFFOLD_UV_HOME_NAME_TAKEN {hidden}")
     return {key: array("f", [x for p in mesh.polygons for point in table[f"f{p.index}"] for x in point])
@@ -367,6 +367,7 @@ def _unwrap(context, straighten_strips, trace):
     obj = context.active_object
     mesh = obj.data
     _, scale = bridge.height_settings(context)
+    density = context.scene.hotspotuv_decal_mesh.keep_texel_density
     api, prepared, bevel_status, binding, warnings = _prepare(context, straighten_strips, trace=trace)
     plan = api.assemble_quilts(prepared)
     if trace is not None:
@@ -405,7 +406,7 @@ def _unwrap(context, straighten_strips, trace):
         if curved:
             warnings.append(f"{len(curved)} strips not straightened: {', '.join(curved[:3])}")
         issues = _verify(api, mesh, plan, result, info, notes, trace)
-        written, (lines, scaled) = _placed(api, mesh, plan, result, info, name, working, scale)
+        written, (lines, scaled) = _placed(api, mesh, plan, result, info, name, working, scale, density)
         broken = _broken_lines(info["quality"])
         warnings[:0] = broken + lines
         warnings.extend(issues)
@@ -448,8 +449,9 @@ def _unwrap(context, straighten_strips, trace):
 
 class HOTSPOTUV_OT_UnwrapScaffold(bpy.types.Operator):
     bl_idname = "hotspotuv.unwrap_scaffold"
-    bl_label = "Scaffold UV (New Map)"
-    bl_description = "Unwrap the active mesh to a new UV map in Object Mode. Keep seams and allow tiling across islands"
+    bl_label = "Scaffold UV"
+    bl_description = ("Unwrap the active mesh in Object Mode into the working map the button made; another active map is left "
+                      "alone and a new one is created. Keep seams and allow tiling across islands")
     bl_options = {"UNDO"}
 
     straighten_strips: bpy.props.BoolProperty(options={"HIDDEN", "SKIP_SAVE"})

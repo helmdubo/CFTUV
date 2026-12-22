@@ -135,7 +135,7 @@ def host(monkeypatch):
     mesh.attributes = attrs = _Attributes(["sharp_face", REF, LAST, LONE, "color", *MAPS, "uv_b"], "color", layers)
     mesh.polygons = [NS(index=0, loop_start=0, loop_total=1, area=.5)]
     obj = NS(mode="OBJECT", library=None, matrix_world=matrix, data=mesh)
-    ctx = NS(active_object=obj)
+    ctx = NS(active_object=obj, scene=NS(hotspotuv_decal_mesh=NS(keep_texel_density=False)))
     monkeypatch.setattr(uv.bridge, "height_settings", lambda _: ("OFF", 1.))
     measure = uv.bridge._scaffold().quality
 
@@ -617,7 +617,7 @@ def test_a_press_on_the_working_map_writes_into_it(host, straighten):
     assert _verdicts(capture) == dict(plain="RETAINED", profile="ACCEPTED")
     args, options = h.api.place.call_args
     assert args == (h.raw.source_snapshot, h.result, dict(plain=False, profile=False), {"f0": [(7., 8.)]},
-                    {"f0": [(3., 4.)]}, {"f0": [(3., 3., 1.)]}, {"f0": .5}, 1.) and options == dict(retained=["plain"])
+                    {"f0": [(3., 4.)]}, {"f0": [(3., 3., 1.)]}, {"f0": .5}, 1.) and options == dict(retained=["plain"], density=False)
     assert h.layers.events == ["new", "write", "remove"]  # the answer is checked beside the map, never in it
     render, artist = h.layers
     assert (render.name, render.active_render, render.uv) == ("Render", True, (1., 2.))
@@ -625,6 +625,14 @@ def test_a_press_on_the_working_map_writes_into_it(host, straighten):
     assert h.attrs[_home("Artist")].uv == (9., 10., 2.) and h.attrs.active.name == "color"
     assert h.mesh[_MAP_MODES] == {_home("Artist"): "S" if straighten else "U", _home("Render"): "S"}
     assert inspection_mode(h.mesh) is straighten and message.startswith("Artist | ")
+
+
+@pytest.mark.parametrize("keep", [False, True])
+def test_the_switch_of_the_texel_density_reaches_the_place(host, keep):
+    h = host("plain", working=True)
+    h.ctx.scene.hotspotuv_decal_mesh.keep_texel_density = keep
+    h.build(False, None)
+    assert h.api.place.call_args.kwargs["density"] is keep
 
 
 @pytest.mark.parametrize("notes, level, line", [
