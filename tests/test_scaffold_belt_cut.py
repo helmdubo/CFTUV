@@ -152,8 +152,8 @@ def host(monkeypatch):
         else:
             monkeypatch.setattr(scaffold_bevel, "query", Mock(return_value=(binding, bevel and inferred)))
         source = NS(faces={"f0": object()})
-        raw = NS(source_snapshot=source, diagnostics=NS(has_blocking=False), filter_snapshot=NS(diagnostics=[]))
-        joined = NS(source_snapshot=source, diagnostics=raw.diagnostics, filter_snapshot=raw.filter_snapshot, joined=True)
+        raw = NS(source_snapshot=source, diagnostics=NS(has_blocking=False))
+        joined = NS(source_snapshot=source, diagnostics=raw.diagnostics, joined=True)
         read = Mock(side_effect=lambda ctx, api, roles, *_: (raw, "", roles))
         monkeypatch.setattr(uv, "_relations", read)
         belt = NS(anchors=(("p", "a", "b"),)) if case == "belt" else None
@@ -165,6 +165,7 @@ def host(monkeypatch):
         plan = NS(context=joined if binding else raw, binding=binding, belt=belt, route=route, axes=axes, walls=walls,
                   belt_cuts=(belt,) if belt else (), belt_anchors=belt.anchors if belt else (),
                   belt_islands=("main", "end") if belt else (), checked=frozenset(checked))
+        plan.context.filter_snapshot = NS(diagnostics=())
         constraints = (NS(island_id="profile", profile_rows=("row",) if case == "profile" else ()),)
         result = NS(form_outcomes=(), diagnostics=("PIN",), row_diagnostics=("ROW_ALIGNED",), patch_by_source_face={"f0": "p"},
                     constraints=constraints, line_outcomes=())

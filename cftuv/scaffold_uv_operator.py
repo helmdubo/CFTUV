@@ -291,28 +291,6 @@ def _verify(api, mesh, plan, result, info, notes, trace):
             ("Overlapping face pairs across patches", between)) if count]
 
 
-def _lines(api, mesh, plan, result, info, word):
-    """The straight lines as the temporary map has them, for the status and by name. An edge of the word on none is a refusal."""
-    read, lines, slopes, notes = api.read_lines(mesh, result, info) if result.line_outcomes else (), [], [], {}
-    named = [(d.code, d.entity_ids) for d in plan.context.filter_snapshot.diagnostics if d.code == "LINE_INNER_EDGE"]
-    named += [(" ".join((name, *about)), line.source_edge_ids) for line, name, about in read if name not in ("", "LINE_REPAIR_LOST")]
-    for line, name, lost in (row for row in read if row[1] in ("", "LINE_REPAIR_LOST")):
-        edges = {*line.source_edge_ids}  # the word on both sides of a sewn seam is one line
-        lines = [x for x in lines if not x & edges] + [edges.union(*(x for x in lines if x & edges))]
-        run = next(run for quilt in result.constraints for run in quilt.runs if run.run_id == line.run_ids[0])
-        slopes.append(degrees(atan2(*sorted((abs(run.end.a - run.start.a), abs(run.end.b - run.start.b))))))
-        named += (name, lost), ("Straight over", line.corner_vertex_ids)
-    wrong = {edge for edge in word if word[edge]}.difference(*lines)
-    ends = [v for line in lines for v in {f"v{v}" for edge in line.intersection(word) for v in mesh.edges[int(edge[1:])].vertices}]
-    for name, ids in (*named, ("LINE_CORNER", [v for v in ends if ends.count(v) > 1])):
-        notes.setdefault(name + " on one side" * any({*ids} <= x for x in lines), {}).update((x, None) for x in ids if x in wrong or not wrong)
-    notes = [f"{name} {', '.join([*ids][:5])}{f' +{len(ids) - 5} more' * (len(ids) > 5)}: "
-             + "; ".join(_LINE_NAMES[x] for x in name.split() if x in _LINE_NAMES) for name, ids in notes.items() if ids]
-    if wrong:
-        raise ValueError(" | ".join(notes))
-    return f" | {len(lines)} straight line{'s' * (len(lines) > 1)}, slope {max(slopes):.2f}°" if lines else "", notes
-
-
 def _placed(api, mesh, plan, result, info, name, working, scale, density):
     """What the home and the map will hold, by attribute, and what the report says of the place. Writes nothing."""
     def rows(key, width):
@@ -347,6 +325,28 @@ def _place_lines(notes):
     scales = [f"{detail:.3g}" for code, _, detail in notes if code == "PLACE_SCALED"]
     return lines, "".join(f" | scale ×{s} on {scales.count(s)} placed islands"  # Bevel and Inset blur the scale of the home
                           for s in dict.fromkeys(scales) if s != "1")
+
+
+def _lines(api, mesh, plan, result, info, word):
+    """The straight lines as the temporary map has them, for the status and by name. An edge of the word on none is a refusal."""
+    read, lines, slopes, notes = api.read_lines(mesh, result, info) if result.line_outcomes else (), [], [], {}
+    named = [(d.code, d.entity_ids) for d in plan.context.filter_snapshot.diagnostics if d.code == "LINE_INNER_EDGE"]
+    named += [(" ".join((name, *about)), line.source_edge_ids) for line, name, about in read if name not in ("", "LINE_REPAIR_LOST")]
+    for line, name, lost in (row for row in read if row[1] in ("", "LINE_REPAIR_LOST")):
+        edges = {*line.source_edge_ids}  # the word on both sides of a sewn seam is one line
+        lines = [x for x in lines if not x & edges] + [edges.union(*(x for x in lines if x & edges))]
+        run = next(run for quilt in result.constraints for run in quilt.runs if run.run_id == line.run_ids[0])
+        slopes.append(degrees(atan2(*sorted((abs(run.end.a - run.start.a), abs(run.end.b - run.start.b))))))
+        named += (name, lost), ("Straight over", line.corner_vertex_ids)
+    wrong = {edge for edge in word if word[edge]}.difference(*lines)
+    ends = [v for line in lines for v in {f"v{v}" for edge in line.intersection(word) for v in mesh.edges[int(edge[1:])].vertices}]
+    for name, ids in (*named, ("LINE_CORNER", [v for v in ends if ends.count(v) > 1])):
+        notes.setdefault(name + " on one side" * any({*ids} <= x for x in lines), {}).update((x, None) for x in ids if x in wrong or not wrong)
+    notes = [f"{name} {', '.join([*ids][:5])}{f' +{len(ids) - 5} more' * (len(ids) > 5)}: "
+             + "; ".join(_LINE_NAMES[x] for x in name.split() if x in _LINE_NAMES) for name, ids in notes.items() if ids]
+    if wrong:
+        raise ValueError(" | ".join(notes))
+    return f" | {len(lines)} straight line{'s' * (len(lines) > 1)}, slope {max(slopes):.2f}°" if lines else "", notes
 
 
 def _show(mesh, active, render, attribute):
