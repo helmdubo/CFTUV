@@ -246,6 +246,14 @@ def exactly_the_selected_edges():
     bpy.ops.object.mode_set(mode="OBJECT")
     assert said(mesh) == sorted(first) and " | 1 straight line, slope 5.71°" in text
     assert off(places(mesh, range(46, 55), (30,))) > WAVE
+    # Pressed right after the clicks: the mesh itself still has the selection from before Edit Mode.
+    pick(second)
+    bpy.ops.object.mode_set(mode="OBJECT")
+    chosen = pick(TOP[2:5])
+    assert {e.index for e in mesh.edges if e.select} == {*other}
+    assert bpy.ops.hotspotuv.scaffold_straight("EXEC_DEFAULT", False, clear=True) == {"FINISHED"}
+    bpy.ops.object.mode_set(mode="OBJECT")
+    assert said(mesh) == sorted({*first} - {*chosen})
     # Clear where nobody said anything is a plain unwrap, and leaves no attribute.
     mesh = mesh_of(walls()).data
     pick(TOP)
