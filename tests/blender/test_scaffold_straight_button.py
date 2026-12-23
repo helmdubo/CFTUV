@@ -254,12 +254,19 @@ def exactly_the_selected_edges():
     assert bpy.ops.hotspotuv.scaffold_straight("EXEC_DEFAULT", False, clear=True) == {"FINISHED"}
     bpy.ops.object.mode_set(mode="OBJECT")
     assert said(mesh) == sorted({*first} - {*chosen})
-    # Clear where nobody said anything is a plain unwrap, and leaves no attribute.
-    mesh = mesh_of(walls()).data
-    pick(TOP)
+    # Clear where nobody said anything takes nothing off, and so it presses nothing. Of a selection it takes the called edges.
+    pick(second)
+    with patch.object(op, "_build", side_effect=AssertionError("a press")):
+        press(clear=True, refused="LINE_NO_WORD no selected edge is called straight")
+    pick(second + TOP[:2])
     press(clear=True)
     bpy.ops.object.mode_set(mode="OBJECT")
-    assert said(mesh) is None and off(places(mesh, range(9), WALL)) > WAVE
+    assert said(mesh) == sorted({*first[2:]} - {*chosen})
+    mesh = mesh_of(walls()).data
+    pick(TOP)
+    press(clear=True, refused="LINE_NO_WORD no selected edge is called straight")
+    bpy.ops.object.mode_set(mode="OBJECT")
+    assert said(mesh) is None and not mesh.uv_layers
     # A hidden edge that is still flagged as selected: Edit Mode drops the flag, and the word does not see it.
     mesh = mesh_of(walls(), shell([(0., 5., 0.), (1., 5., 0.)], [])).data
     mesh.edges.add(1)
@@ -366,13 +373,13 @@ def refusals(straighten, worked):
     pick([])
     for clear in (False, True):
         press(clear, refused="LINE_NO_EDGES select edges of one mesh, and no other mesh object")
-    pick(TOP)
+    pick([*TOP, (44, 45)])
     bpy.ops.object.mode_set(mode="OBJECT")
     while len(mesh.uv_layers) < 8:
         mesh.uv_layers.new(name="Extra", do_init=False)
     bpy.ops.object.mode_set(mode="EDIT")
     for clear in (False, True):
-        press(clear, refused="SCAFFOLD_UV_NO_FREE_MAP")
+        press(clear, refused="LINE_NO_WORD no selected edge is called straight" if clear and not worked else "SCAFFOLD_UV_NO_FREE_MAP")
 
     mesh = started(walls(), disc(), sheet(), old=((56, 57), (57, 58)))
     rim = [(a + 44, b + 44) for a, b in RIM]
@@ -720,6 +727,16 @@ def the_move_names_every_line_that_it_did_not_lay():
     half = [(4 * i + 3, 4 * i + 7) for i in range(8, 12)]  # of the flat top of the second wall
     status, wave = move((65, 66), tops, range(24), half)
     assert wave > WAVE and " LINE_PARTIAL_RUN e" in status and "straight line" not in status, status
+    mesh = bpy.context.active_object.data
+    before = stored(mesh)
+    with patch.object(op, "_lines", side_effect=RuntimeError("STOPPED")):  # what is said is read before the map is written
+        try:
+            move((97, 98), tops, range(24), RING_TOP)
+            raise AssertionError("the move went through")
+        except RuntimeError as exc:
+            assert "STOPPED" in str(exc)
+    bpy.ops.object.mode_set(mode="OBJECT")
+    assert stored(mesh) == before
     status, wave = move((97, 98), tops, range(24), RING_TOP)
     assert wave < STRAIGHT and " | 1 straight line, slope 0.00\N{DEGREE SIGN}" in status and " LINE_PARTIAL_RUN e" in status, status
     mesh_of(tube())

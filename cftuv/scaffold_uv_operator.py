@@ -328,9 +328,9 @@ def _place_lines(notes):
                           for s in dict.fromkeys(scales) if s != "1")
 
 
-def _lines(api, mesh, plan, result, info, word):
-    """The straight lines as the temporary map has them, for the status and by name. An edge of the word on none is a refusal."""
-    read, lines, slopes, joint, notes = api.read_lines(mesh, result, info) if result.line_outcomes else (), [], [], 0., {}
+def _lines(read, mesh, plan, result, word):
+    """The straight lines as read from the map, for the status and by name. An edge of the word on none is a refusal."""
+    lines, slopes, joint, notes = [], [], 0., {}
     filters = plan.context.filter_snapshot
     named = [(d.code, d.entity_ids) for d in filters.diagnostics if d.code == "LINE_INNER_EDGE"]
     asked = {*word}.intersection(e for ids in (*(x.source_edge_ids for x in filters.lines), *(ids for _, ids in named)) for e in ids)
@@ -449,7 +449,8 @@ def _unwrap(context, straighten_strips, trace, word=()):
         if curved:
             warnings.append(f"{len(curved)} strips not straightened: {', '.join(curved[:3])}")
         issues = _verify(api, mesh, plan, result, info, notes, trace)
-        laid, named = _lines(api, mesh, plan, result, info, {edge for edge in word if word[edge]})
+        read = api.read_lines(mesh, result, info) if result.line_outcomes else ()
+        laid, named = _lines(read, mesh, plan, result, {edge for edge in word if word[edge]})
         written, (lines, scaled) = _placed(api, mesh, plan, result, info, name, working, scale, density,
                                            [edge for edge in word if not word[edge]])
         lines, scaled = lines + named, laid + scaled
@@ -540,7 +541,10 @@ class HOTSPOTUV_OT_ScaffoldStraight(bpy.types.Operator):
             edges = [i for i, edge in enumerate(bmesh.from_edit_mesh(context.active_object.data).edges) if edge.select]
             if len({*context.objects_in_mode, *(o for o in context.selected_objects if o.type == "MESH")}) != 1 or not edges:
                 raise ValueError("LINE_NO_EDGES select edges of one mesh, and no other mesh object")
-            status, level = press_word(context, bridge._scaffold(bands=True).straight, "BOOLEAN", "EDGE", dict.fromkeys(edges, not self.clear),
+            api = bridge._scaffold(bands=True)
+            if self.clear and not (edges := [*{*edges}.intersection(api.said_straight(context.active_object))]):
+                raise ValueError("LINE_NO_WORD no selected edge is called straight")
+            status, level = press_word(context, api.straight, "BOOLEAN", "EDGE", dict.fromkeys(edges, not self.clear),
                                        word={f"e{i}": not self.clear for i in edges})
         except Exception as exc:
             self.report({"ERROR"}, f"{'Clear' if self.clear else 'Straighten'} changed nothing. {str(exc) or type(exc).__name__}")

@@ -780,11 +780,11 @@ def test_the_status_of_the_lines(host, rows, inner, asked, laid, notes):
 
 
 def _read_lines(uv, rows, inner, word):
-    read = Mock(return_value=[(line, name, about) for (line, _), name, about in rows])
+    read = [(line, name, about) for (line, _), name, about in rows]
     result = NS(line_outcomes=[line for (line, _), _, _ in rows], constraints=[NS(runs=[run]) for (_, run), _, _ in rows])
     plan = NS(context=NS(filter_snapshot=NS(diagnostics=[NS(code="LINE_INNER_EDGE", entity_ids=inner), NS(code="ELSE", entity_ids=("e0",))],
                                             lines=result.line_outcomes)))
-    return uv._lines(NS(read_lines=read), ROAD, plan, result, "info", word)
+    return uv._lines(read, ROAD, plan, result, word)
 
 
 @pytest.mark.parametrize("rows, inner, asked, refusal", [

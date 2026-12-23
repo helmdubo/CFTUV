@@ -157,7 +157,7 @@ KEPT = {
     # height layer_5_runtime/relief_fill.py seed_levels; patch_id layer_5_runtime/relief_fill.py seed_levels; source
     # layer_5_runtime/quilt_fill.py _fit p.source; vertex_id layer_5_runtime/relief_fill.py seed_levels
     "LevelAnchor": "height patch_id source vertex_id",
-    # corner_vertex_ids cftuv/scaffold_uv_operator.py _lines; island_id layer_5_runtime/lines.py held_sites;
+    # corner_vertex_ids cftuv/scaffold_uv_operator.py _lines; island_id layer_5_runtime/uv_transfer.py read_lines;
     # joint_change_percent cftuv/scaffold_uv_operator.py _lines; reason layer_5_runtime/lines.py standing_lines; run_ids
     # layer_5_runtime/lines.py held_sites; source_edge_ids cftuv/scaffold_uv_operator.py _lines
     "LineOutcome": "corner_vertex_ids island_id joint_change_percent reason run_ids source_edge_ids",

@@ -40,7 +40,7 @@ def _scaffold(*, bevels=False, join_bevels=False, inspection=False, graph=False,
     """Keep optional Scaffold entry points behind one guarded loader."""
     inspection = inspection or graph
     try:
-        from scaffold_core.layer_0_source.blender_io import read_source_mesh_from_blender
+        from scaffold_core.layer_0_source.blender_io import read_source_mesh_from_blender, straight_edge_indices
         from scaffold_core.pipeline.structural_identity import build_structural_identity
         from scaffold_core.pipeline.wall_cut import plan_wall_cut
         from scaffold_core.pipeline import passes
@@ -60,7 +60,7 @@ def _scaffold(*, bevels=False, join_bevels=False, inspection=False, graph=False,
         from scaffold_core.layer_5_runtime.uv_transfer import measure_quilt_uvs, check_wall_uvs, read_self_seams, retain_quilt_uvs
         from scaffold_core.layer_5_runtime.uv_transfer import read_lines
         from scaffold_core.layer_0_source.marks import STRAIGHT_ATTRIBUTE
-        api.read_lines, api.straight = read_lines, STRAIGHT_ATTRIBUTE
+        api.read_lines, api.straight, api.said_straight = read_lines, STRAIGHT_ATTRIBUTE, straight_edge_indices
         api.retain, api.place = retain_quilt_uvs, place_quilts
         api.read_self_seams = read_self_seams
         api.prepare_quilts, api.assemble_quilts, api.solve_quilts = prepare_quilts, assemble_quilts, solve_quilts
@@ -363,6 +363,8 @@ def move(context, *, create_decal):
     plan, wall, identity = _plan(source, bm, indices, mode=mode, source=metric)
     result = plan.result
     layout = _scaffold().layout(metric, result, mode=mode, matrix_world=_IDENTITY, scale=scale)
+    # Nothing after the solve moves a pin of this map, so a line lies as solved.
+    laid, named = _lines([(line, line.reason, ()) for line in result.line_outcomes], source.data, plan, result, ())
     stage, info = _commit(context, source, bm, result, wall, identity, create_decal, layout)
 
     warnings = stage.warnings if stage else []
@@ -375,9 +377,6 @@ def move(context, *, create_decal):
         finally:
             controller.width_build = None
     status = f"Wall UV updated on {len(wall.faces)} faces, linked decals updated: {int(stage is not None)}"
-    # Nothing after the solve moves a pin of this map, so a line lies as solved.
-    solved = SimpleNamespace(read_lines=lambda *_: [(line, line.reason, ()) for line in result.line_outcomes])
-    laid, named = _lines(solved, source.data, plan, result, info, {})
     return status + laid + layout_status(info), warnings + named
 
 
