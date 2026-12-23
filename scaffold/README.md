@@ -21,7 +21,7 @@ scaffold_core/             # core implementation package
 
 - Layers 0–3 capture the mesh and derive topology, geometry and relations.
 - Layer 4 recognises strips and bevels. A strip to straighten reaches the solve as a `DeclaredForm`.
-- The `user_filters` stage runs between Layers 4 and 5 and emits `SeamDirective` records.
+- The `user_filters` stage runs between Layers 4 and 5 and emits `SeamDirective` and `LineDirective` records.
 - Layer 5 assembles quilts, solves the skeleton and writes UVs through `uv_transfer.py`.
 
 The debug add-on lives in `dev/tools/scaffold_graph_debug/`. The public API

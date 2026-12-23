@@ -54,11 +54,11 @@ outside explicit phase work.
 - **DD-11 - WorldOrientation is a deferred derived relation namespace.** SurfaceRole, WorldEdgeKind and WorldCornerKind are future derived semantics. The world vertical of the user-filter stage (DD-55) is a user option of that stage, not WorldOrientation, and creates none of these records.
 - **DD-12 - Base WorldOrientation does not depend on Runtime/Solve.** Solve output must not redefine world semantics. Still holds: the user-filter stage runs before Layer 5 and reads no solve output.
 - **DD-13 - Directions do not use WorldOrientation.** The lines and direction groups of the lattice come from patch-local directional evidence only. They must not use WORLD_UP vector bias, SurfaceRole labels or WorldOrientation labels. Still holds: the world vertical of the user-filter stage feeds nothing into Layers 1-4.
-- **DD-14 - Runtime solve consumes lower layers only.** Runtime solve must not discover or mutate topology, geometry or base relations. It also consumes the user-filter stage (DD-55), and only its SeamDirectives.
+- **DD-14 - Runtime solve consumes lower layers only.** Runtime solve must not discover or mutate topology, geometry or base relations. It also consumes the user-filter stage (DD-55), and only its SeamDirectives and LineDirectives.
 - **DD-15 - Feature recognition returns candidates, not decisions.** Rules produce FeatureCandidates; resolver produces FeatureInstances.
 - **DD-16 - Full rebuild is preferred in v1.** Correctness and debuggability beat incremental complexity.
 - **DD-17 - User overrides are inputs, not topology mutations.** Overrides affect rebuild interpretation.
-- **DD-18 - Skeleton solve supports optional declared forms.** A DeclaredForm and the records it gives (form.form_relations, no second lattice) are the Layer 4 to Layer 5 bridge. SeamDirectives of the user-filter stage (DD-55) are a separate input of Layer 5 island assembly; they carry no feature.
+- **DD-18 - Skeleton solve supports optional declared forms.** A DeclaredForm and the records it gives (form.form_relations, no second lattice) are the Layer 4 to Layer 5 bridge. SeamDirectives of the user-filter stage (DD-55) are a separate input of Layer 5 island assembly; LineDirectives (DD-57) are an input of the skeleton; neither carries a feature.
 - **DD-19 - Two-pass maximum in v1.** No iterative feature/solve convergence loop.
 - **DD-20 - Suppressed candidates are retained.** Suppressed/rejected/weak candidates are inspectable diagnostics.
 - **DD-21 - Detail generation is external.** Detail/decal/wear systems consume Scaffold APIs.
@@ -66,7 +66,7 @@ outside explicit phase work.
 - **DD-23 - Removed (CUT-4).** A patch may hold several supports, each with at most two direction groups (DD-56).
 - **DD-24 - Direction clustering is conservative in v1.** Straight-like PatchChains only, chord direction only, fixed tolerance.
 - **DD-25 - Layer 3 is frozen after Pass 1.** Pass 2 may consume Layer 3 but must not write to it.
-- **DD-26 - DeclaredForm is first-class.** It says that the two rails of a patch are straight and parallel, and it is the only channel from accepted features into solve. The user-filter stage (DD-55) is not a feature: it reaches the solve only through SeamDirectives.
+- **DD-26 - DeclaredForm is first-class.** It says that the two rails of a patch are straight and parallel, and it is the only channel from accepted features into solve. The user-filter stage (DD-55) is not a feature: it reaches the solve only through SeamDirectives and LineDirectives.
 - **DD-27 - G1 Patch segmentation is seam-only by default.** Patch flood fill is blocked by border, non-manifold selected edge, explicit Scaffold boundary mark, and Blender UV Seam. Blender Sharp is not a default boundary source.
 - **DD-28 - G1 Shell detection ignores Patch boundaries.** Shells are selected-face edge-connected components. Seams and explicit Patch boundaries may split Patches but do not split Shells. Vertex-only contact does not connect Shells.
 
@@ -166,9 +166,9 @@ Summary; `G0.md` DD-55 is the full text (plan Slice AH).
 - The stage `scaffold_core/user_filters/` runs once as pass 3, after Layer 4 and before Layer 5. It reads Layers 1-4 and writes nothing into them.
 - Option `FilterOptions(world_up=None, horizontal_angle_degrees=45.0)`. With `world_up` None the stage emits only the diagnostic FILTER_AXIS_AMBIGUOUS and every other output equals a run without it. `world_up` is a direction in the mesh's own space; the unwrap buttons give the vertical of the scene, and no stage reads an up axis from the shape of a mesh.
 - A patch is HORIZONTAL when the angle between its Layer 2 normal and the vertical, acos(|n . up|), is at most the option's angle, else VERTICAL; a patch with no usable normal (Layer 2 `area_vector_length` at most 1e-3 of its Layer 2 area) is VERTICAL with a diagnostic. A bevel by mark takes its class by rule (a strip from its neighbours that are not bevels, a junction from its strips; a tie is HORIZONTAL).
-- SeamDirective SPLIT between patches of different classes; JOIN between patches of one class when one of them is a bevel by mark. Layer 5 reads only the SeamDirectives: SPLIT is never stitched, JOIN is stitched without the angle gate and enters the tree after the other seams, longest 3D length first; equal lengths are settled by source order.
+- SeamDirective SPLIT between patches of different classes; JOIN between patches of one class when one of them is a bevel by mark. Layer 5 reads only the SeamDirectives and LineDirectives: SPLIT is never stitched, JOIN is stitched without the angle gate and enters the tree after the other seams, longest 3D length first; equal lengths are settled by source order.
 - The solve states the UV cut set: every seam the tree did not stitch, counted by edge sides, so a slit seam inside one patch and a SEAM_SELF Chain are cuts.
-- The vertical is not WorldOrientation: it lives only in this stage, feeds nothing into Layers 1-4 and reaches Layer 5 only as SeamDirectives. A guard test keeps it out of every other package.
+- The vertical is not WorldOrientation: it lives only in this stage, feeds nothing into Layers 1-4 and reaches Layer 5 only as SeamDirectives and LineDirectives. A guard test keeps it out of every other package.
 
 ## PatchChain directional evidence
 
