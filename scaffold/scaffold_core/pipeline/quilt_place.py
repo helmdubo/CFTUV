@@ -260,7 +260,8 @@ def place_quilts(source, result, aligned, fresh, uv, home, areas, scale, retaine
                 there = [p + drift for p in flat]
                 return (base, 0, flat) if _same(flat, there) else (base, drift, there)
 
-            base, drift, there = posed(1 if upright else _quarter(frame), aligned[key] and not moved)
+            # A sum of the turns, not a median: the way back gives its conjugate, so U and S in turns undo each other's quarter.
+            base, drift, there = posed(1 if upright else _quarter(sum(w * z / abs(z) for z, w in turns if z)), aligned[key] and not moved)
             as_it_lay = posed(_angle(turns, frame), False) if worded and frame else (base, drift, there)
             # Nearer than Blender tells apart it is the pose of the answer, and the word leaves no mark.
             if not all(_equal(abs(p - q)) for p, q in zip(there, as_it_lay[2])):
