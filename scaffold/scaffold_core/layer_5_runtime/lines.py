@@ -115,7 +115,7 @@ def _places(paths, quilt):
     cent. Two lines cross where their ends as solved say, and none is asked before all have crossed: no order decides."""
     at, runs, ends = quilt.at, quilt.runs, quilt.ends
     nodes = {path: (ends[path[0]][0], *(ends[run][1] for run in path)) for path in sorted(paths, key=len)}
-    names = defaultdict(set, {path: {"LINE_END_FREE"} for path, on in nodes.items() if not at.keys() >= {on[0], on[-1]}})
+    names = defaultdict(list, {path: ["LINE_END_FREE"] for path, on in nodes.items() if not at.keys() >= {on[0], on[-1]}})
     nodes = {path: on for path, on in nodes.items() if path not in names}
     places = {node: at[node] for on in nodes.values() for node in (on[0], on[-1])}
     over, sides, changes = defaultdict(list), defaultdict(list), {}
@@ -133,7 +133,7 @@ def _places(paths, quilt):
             # Nothing places the vertices inside a wavy run, so they would not go along: the end of that one stays.
             spots += [at[node] for run in beside if run in quilt.bent and not longest[run]]
             if any(spot is None or not same_place(spot, spots[0]) for spot in spots):
-                names[path].add("LINE_SIDE_BENDS")
+                names[path].append("LINE_SIDE_BENDS")
             elif spots:
                 places[node] = spots[0]
             sides[path] += [(tip, node) for run in beside for tip in own[run]
@@ -145,27 +145,27 @@ def _places(paths, quilt):
         spots = [places[on[i]] for i in fixed]
         (px, py), (qx, qy) = line = spots[0], spots[-1]
         if same_place(*line):
-            names[path] = {"LINE_ENDS_MEET"}  # no line, so nothing more to ask of it
+            names[path] = ["LINE_ENDS_MEET"]  # no line, so nothing more to ask of it
             continue
         shares = [_share(line, (line[0], spot)) for spot in spots]
         if any(after <= before for before, after in pairwise(shares)):
-            names[path].add("LINE_JOINTS_OUT_OF_ORDER")
+            names[path].append("LINE_JOINTS_OUT_OF_ORDER")
         slides = sorted(_share((at[tip], at[node]), (now[tip], now[node])) for tip, node in sides[path]) or [1.]
         changes[path] = 100. * (max(slides, key=lambda share: abs(share - 1.)) - 1.)
         if slides[0] <= 0.:
-            names[path].add("LINE_SIDE_BENDS")
+            names[path].append("LINE_SIDE_BENDS")
         if path not in names and not all(same_place(spot, (px + share * (qx - px), py + share * (qy - py)))
                                          for spot, share in zip(spots, shares)):
-            names[path].add("LINE_BRANCHES")  # it shares a stretch with a path that leaves it for another end
+            names[path].append("LINE_BRANCHES")  # it shares a stretch with a path that leaves it for another end
         patches = _beside([path], ends, runs)
         if any(runs[run].patch_id in patches or run in quilt.standing and {*on} & {*ends[run]} for run in free):
-            names[path].add("LINE_SIDE_FREE")
+            names[path].append("LINE_SIDE_FREE")
         walked = 0., *accumulate(runs[run].length for run in path)
         for (i, (ax, ay)), (j, (bx, by)) in pairwise(zip(fixed, spots)):
             for k in range(i + 1, j):
                 share = (walked[k] - walked[i]) / (walked[j] - walked[i])
                 places[on[k]] = ax + share * (bx - ax), ay + share * (by - ay)
-    return places, {path: " ".join(sorted(found)) for path, found in names.items()}, changes
+    return places, {path: " ".join(sorted(dict.fromkeys(found))) for path, found in names.items()}, changes
 
 
 def _crossing(side, line):

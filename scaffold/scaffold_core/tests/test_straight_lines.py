@@ -606,6 +606,12 @@ def test_a_path_that_several_things_stop_has_all_their_names():
                      ["b1", "b2", "t3", "t2"], ["b2", "b3", "t5", "t4", "t3"],
                      seams=[("a1", "b1"), ("a2", "b2"), ("b1", "t2"), ("b2", "t3"), *pairwise(["b0", "b1", "b2", "b3"])])
     _check_refused(source, [[f"t{i}" for i in range(6)]], "LINE_JOINTS_OUT_OF_ORDER LINE_SIDE_BENDS")
+    # A third joint, whose line meets that of the tops far outside: here the bend is found before the order is asked for.
+    points |= {"a3": (5., 0.), "a4": (7., 0.), "b3": (4.2, 2.35), "b4": (7., 1.), "t5": (5., 2.41), "t6": (6., 2.2), "t7": (7., 2.)}
+    source = _panels(points, *([f"a{i}", f"a{i + 1}", f"b{i + 1}", f"b{i}"] for i in range(4)), ["b0", "b1", "t2", "t1", "t0"],
+                     ["b1", "b2", "t3", "t2"], ["b2", "b3", "t5", "t4", "t3"], ["b3", "b4", "t7", "t6", "t5"],
+                     seams=[*((f"a{i}", f"b{i}") for i in (1, 2, 3)), ("b1", "t2"), ("b2", "t3"), ("b3", "t5"), *pairwise([f"b{i}" for i in range(5)])])
+    _check_refused(source, [[f"t{i}" for i in range(8)]], "LINE_JOINTS_OUT_OF_ORDER LINE_SIDE_BENDS")
 
 
 def test_no_order_chooses_the_name_or_the_path_that_is_refused():
