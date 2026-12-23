@@ -210,4 +210,9 @@ def place_quilts(source, result, aligned, fresh, uv, home, areas, scale, retaine
             waiting.append((key, rows, mirrored, back))
     for quilt in waiting:
         settle(*quilt, count())
+    for key, faces in quilts.items():
+        # Blender leaves a corner of a new face at 0. Elsewhere it was laid: by the user, a primitive or another object.
+        if laid := tuple(f for f in faces if _area(uv[f]) and not closed(placed[f], uv[f])
+                         and any(not s and any(p) for p, (_, _, s) in zip(uv[f], home[f]))):
+            notes.append(("PLACE_UNRECORDED", key, laid))
     return placed, written, tuple(notes)

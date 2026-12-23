@@ -638,6 +638,8 @@ def test_the_switch_of_the_texel_density_reaches_the_place(host, keep):
 @pytest.mark.parametrize("notes, level, line", [
     ((), "INFO", ""),
     ((("PLACE_NEW", "plain", None),), "INFO", ""),
+    ((("PLACE_NEW", "plain", None), ("PLACE_UNRECORDED", "plain", ("f7", "f12"))), "WARNING",
+     " | UVs that Scaffold did not write are replaced on faces f7, f12. Ctrl+Z restores them"),
     ((("PLACE_SCALED", "a", 1 + 2**-23),), "INFO", ""),
     ((("PLACE_SCALED", "plain", 2.), ("PLACE_SCALED", "b", 2.), ("PLACE_SCALED", "c", .5)), "INFO",
      " | scale ×2 on 2 placed islands | scale ×0.5 on 1 placed islands"),

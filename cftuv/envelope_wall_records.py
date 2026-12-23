@@ -155,8 +155,10 @@ def updated(records, wall, bm, ids, binding, token):
     return {**records, wall.key: row}
 
 
-def follow_unwrap(mesh, api, source):
-    """An accepted unwrap is no edit by hand: the row of a wall that is still the same takes the new map and its UVs."""
+def follow_unwrap(mesh, api, source, home):
+    """An accepted unwrap is no edit by hand: the row of a wall that is still the same takes the new map and its UVs.
+
+    Not where the map differs from its home: the wall stands by the hand of the user, and the next cut would undo that."""
     import bmesh
 
     bm = bmesh.new()
@@ -164,12 +166,15 @@ def follow_unwrap(mesh, api, source):
         bm.from_mesh(mesh)
         stamp = _stamp(mesh)
         rows, ids = read_records(mesh, stamp.namespace), stamp.ids.tolist()
+        layer, written = bm.loops.layers.uv.active, bm.loops.layers.float_vector[home]
+        bm.faces.ensure_lookup_table()
         index = api.identify(source, api.passes.run_pass_0(source).topology_snapshot, stamp.namespace, dict(zip(source.vertices, ids)))
         known = {_checksum(cycle): (int(fid[1:]), cycle) for fid, cycle in index.faces.items()}
         for key, row in rows.items():
             faces = dict(known[face] for face in row["faces"] if face in known)
             patches = sorted(patch for patch in index.patches.values() if not set(patch).isdisjoint(faces.values()))
-            if key == _checksum(patches) and {tuple(map(tuple, c)) for c in row["joints"]} <= {*index.chains.values()}:
+            if key == _checksum(patches) and {tuple(map(tuple, c)) for c in row["joints"]} <= {*index.chains.values()} and all(
+                    loop[layer].uv == loop[written].xy for fid in faces for loop in bm.faces[fid].loops):
                 row.update(layer=mesh.uv_layers.active.name, uv=uv_digest(bm, Wall(stamp.namespace, key, faces, (), (), (), {}), ids))
         mesh[RECORDS] = encoded(stamp.namespace, rows)
     bm.free()

@@ -310,9 +310,11 @@ def _place_lines(notes):
     for code, key, detail in notes:
         print("[CFTUV][Scaffold]", code, key, detail or "")
     lines = []
-    if faces := [f for code, _, detail in notes if code == "PLACE_RESHAPED" for f in detail]:
-        more = f" +{len(faces) - 5} more" if len(faces) > 5 else ""
-        lines.append(f"UV edits lost on faces {', '.join(faces[:5])}{more}: an island keeps its place, not its shape. Ctrl+Z restores them")
+    for lost, line in (("PLACE_RESHAPED", "UV edits lost on faces {}: an island keeps its place, not its shape"),
+                       ("PLACE_UNRECORDED", "UVs that Scaffold did not write are replaced on faces {}")):
+        if faces := [f for code, _, detail in notes if code == lost for f in detail]:
+            more = f" +{len(faces) - 5} more" if len(faces) > 5 else ""
+            lines.append(line.format(", ".join(faces[:5]) + more) + ". Ctrl+Z restores them")
     if far := sorted({key for code, key, _ in notes if code == "PLACE_ROUNDED"}):
         lines.append(f"Too far from 0,0 for fine detail: {', '.join(far)}. Move them closer and unwrap again. Ctrl+Z restores the old UVs")
     scales = [f"{detail:.3g}" for code, _, detail in notes if code == "PLACE_SCALED"]
@@ -397,14 +399,13 @@ def _unwrap(context, straighten_strips, trace):
         name = target.name
         maps.active = target
         with api.stage(context, result, preserve_flags=True, layout=layout, **fill_options) as info:
-            pass
+            info["previous_map"] = prior
         if maps.active is None or maps.active.name != name:
             raise ValueError("SCAFFOLD_UV_LAYER_CHANGED")
         if plan.binding:
             bevel_status += " | Bevels joined"
             if plan.belt_cuts:
                 bevel_status += ", inclined support separated"
-        info["previous_map"] = prior
         curved = [f"{o.patch_id} {o.reason}" for o in result.form_outcomes if o.status != "APPLIED"]
         if curved:
             warnings.append(f"{len(curved)} strips not straightened: {', '.join(curved[:3])}")
@@ -434,7 +435,7 @@ def _unwrap(context, straighten_strips, trace):
             attrs.remove(attrs[key])
         _show(mesh, target, render, attribute)
         if cuts is not None:  # A cut reads the seams of the mesh, without the virtual ones of bevels.
-            follow_unwrap(mesh, api, api.read(context, include_face_strength=False))
+            follow_unwrap(mesh, api, api.read(context, include_face_strength=False), hidden)
         return status, "WARNING" if warnings else "INFO"
     except BaseException:
         if obj.mode == "OBJECT":

@@ -267,6 +267,10 @@ def _editing(obj, bm, identity, faces):
     if fresh:
         mesh_identity._install(data, bm, namespace, column)
 
+    def write_home(scale):
+        for loop, _ in homes:
+            loop[home] = (*loop[layers.uv.active].uv, scale)
+
     def restore_selection():
         bm.select_history.clear()
         for group, index in history:
@@ -277,9 +281,7 @@ def _editing(obj, bm, identity, faces):
         bmesh.update_edit_mesh(data, destructive=False)
 
     try:
-        for loop, _ in homes:  # The cut has no scale of the setting: the next unwrap sets the wall by height again.
-            loop[home] = (0., 0., 0.)
-        yield restore_selection
+        yield restore_selection, write_home
     except BaseException:
         for loop, row in homes:
             loop[home] = row
@@ -315,7 +317,7 @@ def _commit(context, source, bm, result, wall, identity, create_decal, layout=No
     token = previous["token"] if previous else ""
     stage = None
     try:
-        with _editing(source, bm, identity, wall.faces) as restore_selection:
+        with _editing(source, bm, identity, wall.faces) as (restore_selection, write_home):
             binding = mesh_identity.capture(source, wall.cut, None)
             if existing or create_decal:
                 _check_destination(source, wall, existing, binding)
@@ -323,6 +325,7 @@ def _commit(context, source, bm, result, wall, identity, create_decal, layout=No
                 stage = prepare_wall_decal(context, source, wall.cut, existing, binding)
             with _scaffold().stage(context, result, preserve_flags=True, layout=layout) as info:
                 _verify_uv(bm, wall, check_border=layout is not None)
+                write_home(info["layout"]["scale"] if layout else 1.)  # As a button does. Without a height the wall has its own size.
                 if stage:
                     child = stage.publish()
                     if existing is None:
