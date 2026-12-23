@@ -344,7 +344,8 @@ def rounds_leave_the_quilt(straighten):
 
 
 def the_seam_of_a_line_goes(straighten):
-    """The line lay on the seam between a wall and the course above. Without the seam it is inside the patch, and its corners go back."""
+    """The line lay on the seam between a wall and the course above. Without the seam it is inside the patch, and its corners go
+    back. They vote, so the quilt may move, but once: no later press moves it on."""
     points = [(i / 4, 0., z) for i in range(17) for top in (2. + .3 * sin(pi * i / 16),) for z in (*(top * j / 6 for j in range(7)), 3.)]
     faces = [(8 * i + j, 8 * i + j + 8, 8 * i + j + 9, 8 * i + j + 1) for i in range(16) for j in range(7)]
     top = [(8 * i + 6, 8 * i + 14) for i in range(16)]
@@ -361,7 +362,11 @@ def the_seam_of_a_line_goes(straighten):
     for edge in edges_of(mesh, top):
         mesh.edges[edge].use_seam = False
     text, _ = unwrap(straighten)
-    assert "LINE_INNER_EDGE" in text and off(line()) > WAVE and foot() == before, (text, max(map(dist, foot(), before)))
+    after = foot()
+    assert "LINE_INNER_EDGE" in text and off(line()) > WAVE and max(map(dist, after, before)) < .02, (text, max(map(dist, after, before)))
+    for other in (straighten, not straighten, straighten):
+        unwrap(other)
+        assert foot() == after, max(map(dist, foot(), after))
 
 
 def undone(straighten, first):
