@@ -66,6 +66,15 @@ def button(attach=False, refused=None):
     return seen[0]
 
 
+def active_attribute(mesh):
+    """The one that Tab would show in Object Mode: a copy is there already. In Edit Mode the same number is another layer."""
+    bpy.context.active_object.update_from_editmode()
+    twin = mesh.copy()
+    name = twin.attributes.active and twin.attributes.active.name
+    bpy.data.meshes.remove(twin)
+    return name
+
+
 def state():
     """All that a refusal and Ctrl+Z give back, read in Edit Mode."""
     ctx, obj = bpy.context, bpy.context.active_object
@@ -76,7 +85,7 @@ def state():
                  [o.name for o in ctx.objects_in_mode], len(bpy.data.meshes)),
         names=sorted((a.name, a.data_type, a.domain) for a in mesh.attributes),
         shown=(mesh.uv_layers.active and mesh.uv_layers.active.name, [m.name for m in mesh.uv_layers if m.active_render],
-               mesh.attributes.active and mesh.attributes.active.name),
+               active_attribute(mesh)),
         maps={name: [(*loop[layer].uv, loop[layer].pin_uv) for loop in loops] for name, layer in bm.loops.layers.uv.items()},
         homes={name: [tuple(loop[layer]) for loop in loops] for name, layer in bm.loops.layers.float_vector.items()},
         word=[face[faces[NAME]] for face in bm.faces] if NAME in faces else None,
@@ -335,7 +344,7 @@ def refusals():
                 assert before["history"] and before["active"] == chosen and before["objects"][2:4] == (
                     sorted((obj.name, neighbour.name)), [obj.name])
                 for owner, name in ((op, "_build"), (op, "_working"), (op, "_verify"), (op, "_placed"), (op, "_drop_old_marks"),
-                                    (op, "inspection_mode")):
+                                    (op, "inspection_mode"), (op.bridge, "_include_mesh_record_in_undo")):
                     for error in (ValueError(FAULT), KeyboardInterrupt(FAULT)):
                         with fails(owner, name, error):
                             if isinstance(error, KeyboardInterrupt):
@@ -418,6 +427,41 @@ def any_word():
         leave()
         assert not names or [i for i, item in enumerate(obj.data.attributes["probe"].data) if item.value] == [3] * value
         edit(obj, [])
+    leave()
+
+
+def the_active_attribute():
+    """The one the artist chose in Object Mode is active there again, after a press and after a refusal."""
+    for name in ("Point", "Edge", "Face", "Artist", "Scaffold", "position", "sharp_face"):
+        for said, attach, fault in ((None, False, None), (None, False, FAULT), ({"b": 3}, False, None), ({"b": 3}, True, FAULT), ({"b": 3}, True, None)):
+            obj = walls(said)
+            press(obj)
+            mesh = obj.data
+            for own, domain in (("Point", "POINT"), ("Edge", "EDGE"), ("Face", "FACE"), ("Artist", "CORNER")):
+                mesh.attributes.new(own, "FLOAT", domain)
+            if name == "sharp_face":
+                mesh.polygons[0].use_smooth = False
+            mesh.attributes.active_index = mesh.attributes.find(name)
+            assert mesh.attributes.active.name == name
+            edit(obj, [min(of(obj, "b" if attach else "d"))])
+            with fails(op, "_verify", ValueError(FAULT)) if fault else contextlib.nullcontext():
+                button(attach, refused=fault) if fault else button(attach)
+            leave()
+            assert mesh.attributes.active.name == name, (name, said, attach, fault, mesh.attributes.active)
+
+
+def a_vertex_group_has_the_name():
+    """Blender makes no attribute under the name of a vertex group: the refusal says what to do."""
+    obj = walls()
+    press(obj)
+    obj.vertex_groups.new(name=NAME)
+    edit(obj, [min(of(obj, "c"))])
+    before = state()
+    button(refused=f"WORD_NAME_TAKEN {NAME} is a vertex group. Rename the group")
+    same(state(), before)
+    obj.vertex_groups[NAME].name = "mine"
+    button()
+    assert picked_faces() == of(obj, "c")
     leave()
 
 
@@ -561,6 +605,8 @@ def run():
     refusals()
     no_working_map()
     any_word()
+    the_active_attribute()
+    a_vertex_group_has_the_name()
     a_name_that_is_taken()
     refused_by_name()
     labels()
