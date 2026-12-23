@@ -7,7 +7,8 @@ from math import atan2, cos, degrees, dist, pi, sin
 from pathlib import Path
 import re
 import sys
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 import bmesh
 import bpy
@@ -707,6 +708,31 @@ def the_move_names_every_line_that_it_did_not_lay():
     assert wave > WAVE and " LINE_DEVELOPED_STRIP e" in status and "straight line" not in status, status
 
 
+def the_buttons_of_the_panel():
+    """Two buttons of one operator, grey outside Edit Mode. The search menu gives no Clear after a Clear."""
+    from cftuv import operators
+    mesh_of(walls())
+    settings, press = bpy.context.scene.hotspotuv_decal_mesh, bpy.ops.hotspotuv.scaffold_straight
+    before = settings.uv_mapping_mode
+    for mode, shown in (("SCAFFOLD", [("Straighten Edges", False), ("Clear", True)]), ("LEGACY", [])):
+        settings.uv_mapping_mode = mode
+        for place in ("OBJECT", "EDIT"):
+            bpy.ops.object.mode_set(mode=place)
+            buttons, ui = [], MagicMock()
+
+            def draw(idname, **options):
+                button = SimpleNamespace()
+                buttons.extend([(options["text"], button)] if idname == "hotspotuv.scaffold_straight" else ())
+                return button
+
+            ui.operator.side_effect = draw
+            ui.column.return_value = ui.row.return_value = ui.split.return_value = ui.box.return_value = ui
+            operators.HOTSPOTUV_PT_Panel.draw(SimpleNamespace(layout=ui), bpy.context)
+            assert [(text, button.clear) for text, button in buttons] == shown and press.poll() is (place == "EDIT")
+    settings.uv_mapping_mode = before
+    assert press.get_rna_type().properties["clear"].is_skip_save
+
+
 def run():
     assert bpy.app.background
     cftuv.register()
@@ -720,6 +746,7 @@ def run():
         the_cut_of_a_wall(straighten)
         a_neighbour_that_keeps_its_map(straighten)
     the_move_names_every_line_that_it_did_not_lay()
+    the_buttons_of_the_panel()
     exactly_the_selected_edges()
     an_edge_without_length()
     one_mesh_at_a_time()
