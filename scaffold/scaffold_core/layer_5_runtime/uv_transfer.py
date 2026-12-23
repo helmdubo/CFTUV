@@ -268,13 +268,14 @@ def read_lines(mesh, result, info):
     """Every line of the user by the UV as written: its outcome, a name, what the name is about. No name: straight.
 
     A path that was not laid keeps its reason. LINE_REPAIR_LOST, straight: the faces the slope repair of its quilt stood
-    for. LINE_NOT_STRAIGHT: the verdict of the quilt and the line of its fill; a BROKEN quilt has no good map for a line.
+    for. LINE_NOT_STRAIGHT: the verdict of the quilt and the line of its fill; a BROKEN quilt has no good map for a line,
+    and a RETAINED one was not solved with it, straight as its old map may be.
     """
     standing = set().union(*standing_lines(result, _corners(mesh, result)).values())
     lines = [(number in standing, line, info["quality"][line.island_id], info["lost_slopes"].get(line.island_id, ()))
              for number, line in enumerate(result.line_outcomes)]
     return [(line, line.reason, ()) if line.reason else
-            (line, "LINE_REPAIR_LOST" if lost else "", lost) if stands and quilt["verdict"] != "BROKEN" else
+            (line, "LINE_REPAIR_LOST" if lost else "", lost) if stands and quilt["verdict"] not in ("BROKEN", "RETAINED") else
             (line, "LINE_NOT_STRAIGHT", (quilt["verdict"], quilt["refinement"])) for stands, line, quilt, lost in lines]
 
 

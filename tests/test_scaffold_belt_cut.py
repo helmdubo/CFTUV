@@ -566,11 +566,11 @@ def test_every_bad_quilt_asks_the_previous_map_for_itself(host, capsys, failure)
     row = capture["meta"]["quality"]["fits"]
     reason = "QUILT_INVALID_UV" if failure == "flipped" else "SLIT_CROSSED e7 v3"
     assert row["previous_map"] == "Artist" and row["rejected"] == dict(
-        flipped=int(failure == "flipped"), collapsed=0, reason=reason)
+        face="f0", flipped=int(failure == "flipped"), collapsed=0, reason=reason)
     assert "reason" not in row and capture["meta"]["quality"]["torn"]["reason"] == reason
     layout = capture["meta"]["layout"]  # an old chart stands on no common height
     assert (layout["aligned"], layout["unsupported"]) == (3, 1)
-    assert level == "WARNING" and message.count("BROKEN") == 1 and "RETAINED_PREVIOUS_UV Artist ['fits']" in message
+    assert level == "WARNING" and message.count("BROKEN") == 1 and "RETAINED_PREVIOUS_UV Artist ['fits/f0']" in message
     note = "torn keeps its fill, its chart of Artist does not fit: BEVEL_JOIN_BROKEN_EDGE e3 f1 f2"
     assert note in capture["meta"]["guides"] and f"[CFTUV][Scaffold] {note}\n" in capsys.readouterr().out
     assert h.layers.events == ["new", "write"]

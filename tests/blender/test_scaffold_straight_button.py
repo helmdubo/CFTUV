@@ -624,6 +624,35 @@ def the_cut_of_a_wall(straighten):
     assert move(3) > WAVE and said(mesh) == []
 
 
+def blade():
+    """Two walls on one wavy top edge, never sewn: one goes down to the floor, the low one behind it folds over a straight top."""
+    points = [(float(i), y, top if z is None else z) for y, z in ((0., None), (0., 0.), (.3, 1.5)) for i, top in enumerate((2., 2.6, 1.6, 2.))]
+    faces = [(i + 4, i + 5, i + 1, i) for i in range(3)] + [(i, i + 1, i + 9, i + 8) for i in range(3)]
+    return shell(points, faces, TOP[:3])
+
+
+def a_neighbour_that_keeps_its_map(straighten):
+    """The line is straight on one side of the seam, and the quilt behind it cannot be solved: it keeps every bit it had. The
+    report names a face of it, and of a seam that the user had sewn by hand every edge that opens."""
+    for sewn in (False, True):
+        mesh = mesh_of(blade()).data
+        unwrap(straighten)
+        front, uv = dict(zip(range(4), places(mesh, range(4), range(3)))), mesh.uv_layers.active.uv
+        for i in [i for f in range(3, 6) for i in mesh.polygons[f].loop_indices] if sewn else ():
+            v = mesh.loops[i].vertex_index
+            uv[i].vector = front[v] if v in front else (front[v - 8][0], .9)
+        behind = places(mesh, [*range(4), *range(8, 12)], range(3, 6))
+        assert sewn == (behind[:4] == [*front.values()])
+        pick(TOP[:3])
+        text, level = press()
+        assert places(mesh, [*range(4), *range(8, 12)], range(3, 6)) == behind
+        row = places(mesh, range(4), range(3))
+        assert off(row) < STRAIGHT and [a == b for a, b in zip(row, front.values())] == [True, False, False, True]
+        named = ", ".join(f"e{i}" for i in sorted(edges_of(mesh, TOP[:3])))
+        assert level == "WARNING" and " | RETAINED_PREVIOUS_UV Scaffold ['island:1/f3']" in text, text
+        assert f" | LINE_NOT_STRAIGHT RETAINED STORED_QUALITY on one side {named}: the island cannot hold it | " in text, text
+
+
 def tube():
     """Eight strips of one quad round a pipe. Two pairs of them are curved walls, that only the unrolled strip holds together."""
     points = [(cos(k * pi / 4), sin(k * pi / 4), z) for k in range(8) for z in (0., {2: 3.3, 3: 2.8}.get(k, 3.))]
@@ -668,6 +697,7 @@ def run():
         for worked in MODES:
             refusals(straighten, worked)
         the_cut_of_a_wall(straighten)
+        a_neighbour_that_keeps_its_map(straighten)
     the_move_names_every_line_that_it_did_not_lay()
     exactly_the_selected_edges()
     an_edge_without_length()

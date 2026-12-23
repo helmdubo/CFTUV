@@ -18,7 +18,7 @@ from scaffold_core.pipeline.quilt_place import place_quilts
 from scaffold_core.tests.test_filter_switches import UP
 from scaffold_core.tests.test_names_decide_nothing import named
 from scaffold_core.tests.test_quilt_place import _loops, _Map, _near, _result, _row as _charts
-from scaffold_core.tests.test_straight_fill import IDENTITY, _press
+from scaffold_core.tests.test_straight_fill import IDENTITY, _names, _pair, _press, _under
 from scaffold_core.tests.test_straight_lines import _marked, _panels, _row, _solved, _three, _walls, _wave
 
 
@@ -158,3 +158,11 @@ def test_only_the_quilt_with_a_laid_line_is_asked_about_it(monkeypatch):
     corners = {(f, i): None for f in uv_transfer._lined_faces(result) for i in range(4)}
     assert uv_transfer._turned(result, corners, [*cells]) == [cell[::-1] if cell[0][0] in lined else cell for cell in cells]
     assert asked == [(corners, [cell for cell in cells if cell[0][0] in lined])]
+
+
+def test_a_quilt_that_kept_its_old_map_holds_no_line_also_where_that_map_is_straight():
+    # The press gave the user nothing there, and an accepted word would keep that quilt from every later solve.
+    _, line, _ = _pair(*_under())
+    assert _names(line) == [("", ())] * 2
+    line.info["quality"]["island:0"]["verdict"] = "RETAINED"
+    assert _names(line) == [("LINE_NOT_STRAIGHT", ("RETAINED", line.info["quality"]["island:0"]["refinement"]))] * 2

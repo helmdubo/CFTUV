@@ -240,7 +240,7 @@ def _verify(api, mesh, plan, result, info, notes, trace):
                 print(f"[CFTUV][Scaffold] {info['guide_notes'][-1]}")
                 continue
             bad.remove(key)
-            retained[key] = dict(flipped=fill.flipped, collapsed=fill.collapsed,
+            retained[key] = dict(face=_bad_face(result, key, fill), flipped=fill.flipped, collapsed=fill.collapsed,
                                  reason=errors.get(key, "QUILT_INVALID_UV"))
             charts[key] = dict(aligned=False, reason="RETAINED_PREVIOUS_UV")
         if retained and info.get("layout"):
@@ -278,7 +278,7 @@ def _verify(api, mesh, plan, result, info, notes, trace):
     info["self_seams"] = api.read_self_seams(mesh, result)
     issues = _quality_warnings(records, info["self_seams"])
     if retained:
-        issues.insert(0, f"Partial unwrap | RETAINED_PREVIOUS_UV {prior} {sorted(retained)}")
+        issues.insert(0, f"Partial unwrap | RETAINED_PREVIOUS_UV {prior} " + str([f"{key}/{row['face']}" for key, row in sorted(retained.items())]))
     if trace is not None:
         trace.measure(peak=max(q.stretch_max for q in quality.values()),
                       max_island_p95=max(q.stretch_p95 for q in quality.values()),
