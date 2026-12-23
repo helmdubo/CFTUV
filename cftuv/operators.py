@@ -1736,6 +1736,9 @@ class HOTSPOTUV_PT_Panel(bpy.types.Panel):
             col.operator(
                 "hotspotuv.unwrap_scaffold", text="Unwrap + Straighten Strips", icon="SNAP_EDGE"
             ).straighten_strips = True
+            row = col.row(align=True)  # both are grey outside Edit Mode, as Unwrap is in it
+            row.operator("hotspotuv.scaffold_straight", text="Straighten Edges", icon="IPO_LINEAR").clear = False
+            row.operator("hotspotuv.scaffold_straight", text="Clear", icon="X").clear = True
             if context.mode == "OBJECT":
                 col.operator("hotspotuv.inspect_uv_graph", icon="NODETREE")
             from .scaffold_overlay import draw_panel
