@@ -349,7 +349,7 @@ def refusals(straighten, worked):
     pick(rim)
     assert "LINE_CLOSED" in press(refused="a ring has no two ends")
     pick(rim[:6])
-    press(refused=r"LINE_END_FREE (e\d+, ){4}e\d+ \+1 more: an end has no fixed place in the island")
+    press(refused=r"LINE_END_FREE (e\d+, ){4}e\d+ \+1 more: an end has no fixed place")
 
     # The island cannot hold the line: with a map it would fall back to its wave, without one it is broken.
     mesh = started(kinked(), sheet(), old=((14, 15), (15, 16)))

@@ -15,11 +15,11 @@ from .envelope_wall_records import RECORDS, follow_unwrap
 
 
 _MAP_MODES = "_cftuv_scaffold_modes_v1"
-_LINE_NAMES = dict(LINE_INNER_EDGE="not on the border of a patch", LINE_PARTIAL_RUN="only a part of a straight side",
-    LINE_BRANCHES="the line forks", LINE_CLOSED="a ring has no two ends", LINE_ENDS_MEET="both ends lie at one place",
-    LINE_END_FREE="an end has no fixed place in the island", LINE_SIDE_FREE="it would bend a side that has no fixed place",
-    LINE_JOINTS_OUT_OF_ORDER="seams that end on it would change places", LINE_NOT_STRAIGHT="the island cannot hold it",
-    LINE_REPAIR_LOST="straight, but slopes lost their repair", LINE_CORNER="two lines meet", Straight="a turn as large as a corner")
+_LINE_NAMES = dict(LINE_SIDE_BENDS="a joint of two walls would turn", LINE_REPAIR_LOST="straight, but slopes lost their repair",
+    LINE_INNER_EDGE="not on the border of a patch", LINE_PARTIAL_RUN="a part of a straight side", LINE_BRANCHES="the line forks",
+    LINE_CLOSED="a ring has no two ends", LINE_ENDS_MEET="both ends lie at one place", LINE_END_FREE="an end has no fixed place",
+    LINE_SIDE_FREE="a side beside it has no fixed place", LINE_JOINTS_OUT_OF_ORDER="two joints on it would change places",
+    LINE_NOT_STRAIGHT="the island cannot hold it", LINE_CORNER="two lines meet", Straight="a turn as large as a corner")
 
 
 def home_name(name):
@@ -303,11 +303,11 @@ def _lines(api, mesh, plan, result, info, word):
         slopes.append(degrees(atan2(*sorted((abs(run.end.a - run.start.a), abs(run.end.b - run.start.b))))))
         named += (name, lost), ("Straight over", line.corner_vertex_ids)
     wrong = {edge for edge in word if word[edge]}.difference(*lines)
-    ends = [{f"v{v}" for edge in line.intersection(word) for v in mesh.edges[int(edge[1:])].vertices} for line in lines]
-    for name, ids in (*named, ("LINE_CORNER", [v for k, a in enumerate(ends) for b in ends[:k] for v in a & b])):
+    ends = [v for line in lines for v in {f"v{v}" for edge in line.intersection(word) for v in mesh.edges[int(edge[1:])].vertices}]
+    for name, ids in (*named, ("LINE_CORNER", [v for v in ends if ends.count(v) > 1])):
         notes.setdefault(name + " on one side" * any({*ids} <= x for x in lines), {}).update((x, None) for x in ids if x in wrong or not wrong)
-    notes = [f"{name} {', '.join([*ids][:5])}{f' +{len(ids) - 5} more' * (len(ids) > 5)}: {_LINE_NAMES[name.split()[0]]}"
-             for name, ids in notes.items() if ids]
+    notes = [f"{name} {', '.join([*ids][:5])}{f' +{len(ids) - 5} more' * (len(ids) > 5)}: "
+             + "; ".join(_LINE_NAMES[x] for x in name.split() if x in _LINE_NAMES) for name, ids in notes.items() if ids]
     if wrong:
         raise ValueError(" | ".join(notes))
     return f" | {len(lines)} straight line{'s' * (len(lines) > 1)}, slope {max(slopes):.2f}°" if lines else "", notes

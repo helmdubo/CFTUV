@@ -750,7 +750,7 @@ ROAD = NS(edges=[NS(vertices=(i, i + 1)) for i in range(9)])  # the edge e3 goes
      ["LINE_REPAIR_LOST f1, f2: straight, but slopes lost their repair", "Straight over v7: a turn as large as a corner"]),
     # Straight on one side of the seam, and no line on the other.
     (((_line(("e1",)), "", ()), (_line(("e1",)), "LINE_END_FREE", ())), (), "e1", " | 1 straight line, slope 5.71°",
-     ["LINE_END_FREE on one side e1: an end has no fixed place in the island"]),
+     ["LINE_END_FREE on one side e1: an end has no fixed place"]),
     # An old word is on the mesh, and no button of this press asked: all its names, and the press goes on.
     (((_line(("e1",)), "LINE_NOT_STRAIGHT", ("RETAINED", "SOURCE_CONTACT_MOVED")),), ("e8",), "", "",
      ["LINE_INNER_EDGE e8: not on the border of a patch", "LINE_NOT_STRAIGHT RETAINED SOURCE_CONTACT_MOVED e1: the island cannot hold it"]),
@@ -774,9 +774,12 @@ def _read_lines(uv, rows, inner, word):
     # One straight edge of two is not enough, and only the other one is named.
     (((_line(("e1",)), "", ()),), ("e7", "e8"), "e1 e8", "LINE_INNER_EDGE e8: not on the border of a patch"),
     (((_line(("e1",)), "", ()), (_line(("e4", "e5")), "LINE_SIDE_FREE", ())), (), "e1 e4 e5",
-     "LINE_SIDE_FREE e4, e5: it would bend a side that has no fixed place"),
+     "LINE_SIDE_FREE e4, e5: a side beside it has no fixed place"),
+    # Every reason of a line is said, in the order of the core.
+    (((_line(("e4",)), "LINE_END_FREE LINE_SIDE_BENDS", ()),), (), "e4",
+     "LINE_END_FREE LINE_SIDE_BENDS e4: an end has no fixed place; a joint of two walls would turn"),
     (((_line(("e1",)), "LINE_END_FREE", ()), (_line(("e4",)), "LINE_NOT_STRAIGHT", ("BROKEN", "ANCHOR_CONFLICT"))), (), "e1 e4",
-     "LINE_END_FREE e1: an end has no fixed place in the island | LINE_NOT_STRAIGHT BROKEN ANCHOR_CONFLICT e4: the island cannot hold it"),
+     "LINE_END_FREE e1: an end has no fixed place | LINE_NOT_STRAIGHT BROKEN ANCHOR_CONFLICT e4: the island cannot hold it"),
 ])
 def test_an_asked_edge_on_no_line_is_a_refusal_with_its_reason(host, rows, inner, asked, refusal):
     from cftuv import scaffold_uv_operator as uv
@@ -792,8 +795,8 @@ def test_every_name_of_the_core_has_its_words(host):
     import re
     from cftuv import scaffold_uv_operator as uv
     core = Path(__file__).parents[1] / "scaffold" / "scaffold_core"
-    names = {name for path in core.rglob("*.py") if "tests" not in path.parts
-             for name in re.findall(r'"(LINE_[A-Z_]+)', path.read_text("utf8"))}
+    names = {"LINE_SIDE_BENDS"} | {name for path in core.rglob("*.py") if "tests" not in path.parts  # until the merge with S2
+                                   for name in re.findall(r'"(LINE_[A-Z_]+)', path.read_text("utf8"))}
     # The reader says the first in full, and the second is of the surface lattice.
     assert names - uv._LINE_NAMES.keys() == {"LINE_ATTRIBUTE_TAKEN", "LINE_LATTICE_REQUIRES_SOURCE"}
     assert uv._LINE_NAMES.keys() - names == {"LINE_CORNER", "Straight"}  # said by the button itself
@@ -815,5 +818,5 @@ def test_the_lines_are_read_from_the_temporary_map_before_the_place(host, name):
     h.api.read_lines = Mock(side_effect=read)
     message, level = h.build(False, None)
     h.api.read_lines.assert_called_once()
-    assert (message, level) == (("Artist | 1 island | LINE_END_FREE e1: an end has no fixed place in the island", "WARNING") if name else
+    assert (message, level) == (("Artist | 1 island | LINE_END_FREE e1: an end has no fixed place", "WARNING") if name else
                                 ("Artist | 1 island | 1 straight line, slope 5.71°", "INFO"))
