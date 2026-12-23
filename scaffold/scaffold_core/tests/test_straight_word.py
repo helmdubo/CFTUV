@@ -9,7 +9,6 @@ Rules:
 - No production logic here.
 """
 
-import sys
 from collections import Counter
 from dataclasses import replace
 from itertools import product
@@ -49,38 +48,47 @@ LAID = "skeletons", "constraints", "vertices", "skeleton_vertices", "line_outcom
 # --------------------------------------------------------------------------- from the mesh to the marks
 
 
-def _scene(monkeypatch, mode, values, domain="EDGE", data_type="BOOLEAN"):
-    """The fake quad with the attribute. In Edit Mode only the edge layer of the BMesh holds values, as in Blender."""
-    class Edges(list):
-        layers = SimpleNamespace(bool={"scaffold_straight": "the layer"})
+def _scene(mode, values, domain="EDGE", data_type="BOOLEAN"):
+    """The fake quad with the attribute. In Edit Mode only the temporary copy of the object holds values, as in Blender."""
+    def attributes(data):
+        return {"scaffold_straight": SimpleNamespace(
+            domain=domain, data_type=data_type, data=[SimpleNamespace(value=v) for v in data])}
 
-    edit = mode == "EDIT"
-    context = _fake_context(mode=mode)
-    mesh = context.object.data
-    mesh.is_editmode = edit
-    mesh.attributes = {"scaffold_straight": SimpleNamespace(
-        domain=domain, data_type=data_type, data=[] if edit else [SimpleNamespace(value=v) for v in values])}
-    monkeypatch.setitem(sys.modules, "bmesh", SimpleNamespace(
-        from_edit_mesh=lambda _: SimpleNamespace(edges=Edges({"the layer": v} for v in values))))
+    context, held = _fake_context(mode=mode), []
+    context.object.data.is_editmode = mode == "EDIT"
+    context.object.data.attributes = attributes(() if mode == "EDIT" else values)
+    context.object.to_mesh = lambda: held.append(1) or SimpleNamespace(attributes=attributes(values))
+    context.object.to_mesh_clear, context.object.copies = held.clear, held
     return context
 
 
 @pytest.mark.parametrize("strength", [True, False])
 @pytest.mark.parametrize("mode", ["OBJECT", "EDIT"])
-def test_every_true_value_is_a_mark_in_both_modes(monkeypatch, mode, strength):
+def test_every_true_value_is_a_mark_in_both_modes(mode, strength):
     plain = read_source_mesh_from_blender(_fake_context(mode=mode))
     assert len(plain.marks) == 2 and STRAIGHT not in {m.kind for m in plain.marks}  # no attribute, no mark
     for values, edges in (((True, False, True, False), ("e0", "e2")), ((False,) * 4, ())):
-        source = read_source_mesh_from_blender(_scene(monkeypatch, mode, values), include_face_strength=strength)
+        context = _scene(mode, values)
+        source = read_source_mesh_from_blender(context, include_face_strength=strength)
+        assert not context.object.copies  # the temporary mesh is gone
         assert source == replace(plain, marks=(*plain.marks, *(SourceMark(STRAIGHT, e) for e in edges)))
 
 
 @pytest.mark.parametrize("mode", ["OBJECT", "EDIT"])
 @pytest.mark.parametrize("domain, data_type", [("POINT", "BOOLEAN"), ("CORNER", "BOOLEAN"), ("EDGE", "FLOAT"), ("FACE", "INT")])
-def test_another_attribute_of_that_name_is_refused(monkeypatch, mode, domain, data_type):
-    context = _scene(monkeypatch, mode, (True,) * 4, domain, data_type)
+def test_another_attribute_of_that_name_is_refused(mode, domain, data_type):
+    context = _scene(mode, (True,) * 4, domain, data_type)
     with pytest.raises(ValueError, match=f"^LINE_ATTRIBUTE_TAKEN scaffold_straight is {data_type} on {domain}, "):
         read_source_mesh_from_blender(context, include_face_strength=False)
+
+
+def test_the_temporary_mesh_goes_also_when_its_reading_fails():
+    context = _scene("EDIT", (True,) * 4)
+    held = context.object.copies
+    context.object.to_mesh = lambda: held.append(1) or SimpleNamespace(attributes={})
+    with pytest.raises(KeyError):
+        read_source_mesh_from_blender(context)
+    assert not held
 
 
 # --------------------------------------------------------------------------- from the marks to the sides

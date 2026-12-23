@@ -104,7 +104,7 @@ def read_source_mesh_from_blender(context: object, *, include_face_strength: boo
             marks.append(SourceMark(kind=SourceMarkKind.SEAM, target_id=edge_id))
         if getattr(edge, "use_edge_sharp", False):
             marks.append(SourceMark(kind=SourceMarkKind.SHARP, target_id=edge_id))
-    marks.extend(SourceMark(SourceMarkKind.STRAIGHT, SourceEdgeId(f"e{i}")) for i in _straight_edge_indices(mesh))
+    marks.extend(SourceMark(SourceMarkKind.STRAIGHT, SourceEdgeId(f"e{i}")) for i in _straight_edge_indices(active_object))
 
     mesh_name = getattr(mesh, "name", "mesh")
     object_name = getattr(active_object, "name", mesh_name)
@@ -142,19 +142,22 @@ def _face_strength_values(mesh: object) -> list[int] | None:
     return [int(item.value) for item in attribute.data]
 
 
-def _straight_edge_indices(mesh: object) -> list[int]:
+def _straight_edge_indices(active_object: object) -> list[int]:
     """The edges the user calls straight. Another attribute under that name is refused: the word would be lost."""
 
+    mesh = active_object.data
     attribute = getattr(mesh, "attributes", {}).get(STRAIGHT_ATTRIBUTE)
     if attribute is None:
         return []
     if (attribute.domain, attribute.data_type) != ("EDGE", "BOOLEAN"):
         raise ValueError(f"LINE_ATTRIBUTE_TAKEN {STRAIGHT_ATTRIBUTE} is {attribute.data_type} on {attribute.domain}, "
                          "not BOOLEAN on EDGE")
-    if getattr(mesh, "is_editmode", False):  # attribute.data is empty there, as for Face Strength
-        import bmesh
-
-        edges = bmesh.from_edit_mesh(mesh).edges
-        layer = edges.layers.bool.get(STRAIGHT_ATTRIBUTE)
-        return [index for index, edge in enumerate(edges) if edge[layer]]
-    return [index for index, item in enumerate(attribute.data) if item.value]
+    if not getattr(mesh, "is_editmode", False):
+        return [index for index, item in enumerate(attribute.data) if item.value]
+    # In Edit Mode attribute.data is empty, and before Blender 4.5 the edit BMesh shows no boolean layer. The temporary
+    # copy has the edges of the mesh itself: no modifier and no shape key changes them.
+    try:
+        copied = active_object.to_mesh().attributes[STRAIGHT_ATTRIBUTE]
+        return [index for index, item in enumerate(copied.data) if item.value]
+    finally:
+        active_object.to_mesh_clear()
