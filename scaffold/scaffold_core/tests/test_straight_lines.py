@@ -17,6 +17,7 @@ from math import atan2, cos, degrees, dist, pi, radians, sin, tan
 import pytest
 
 from scaffold_core.layer_0_source.marks import SourceMark, SourceMarkKind
+from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind
 from scaffold_core.layer_4_features.model import FeatureOptions
 from scaffold_core.layer_5_runtime import pins
 from scaffold_core.layer_5_runtime.constraints import RESIDUAL_TOLERANCE, run_transfer_status
@@ -612,6 +613,22 @@ def test_a_run_marked_in_part_is_refused():
     outcome, = _solved(_marked(source, ["t0", "t1"])).line_outcomes
     assert len(outcome.source_edge_ids) == len(outcome.run_ids) == 1
     assert _reasons(_solved(_marked(source, ["t0", "t1", "t2", "t3"]))) == [""]
+
+
+def test_a_face_without_a_normal_beside_the_path_is_no_corner_of_it():
+    # A triangle with no area stands between the two panels on the first edge of the wave. The dihedral over that edge
+    # is not known, and a turn that is not known does not end the path.
+    top = [(0., 2.), (1., 2.1), (2., 1.95), (3., 2.05), (4., 2.)]
+    points = {**_row("t", top), "m": (.5, 2.05), "a": (0., 0.), "b": (4., 0.), "c": (4., 4.), "d": (0., 4.)}
+    tops = [f"t{i}" for i in range(5)]
+    source = _marked(_panels(points, ["a", "b", *tops[::-1]], ["t0", "t1", "m"], ["t0", "m", *tops[1:], "c", "d"],
+                             seams=[*pairwise(tops)]), tops)
+    relations = _planned(source).relations
+    pairs = [pair for node in relations.run_endpoint_junctions for pair in relations.line_lattice.node_relations[node.id]
+             if pair.angle is None]
+    assert len(pairs) == 2 and {pair.kind for pair in pairs} == {LatticeRelationKind.SAME_CHAIN}
+    result = _solved(source)
+    assert [(outcome.reason, len(outcome.source_edge_ids)) for outcome in result.line_outcomes] == [("", 4)] * 2
 
 
 def test_a_path_that_forks_is_refused():

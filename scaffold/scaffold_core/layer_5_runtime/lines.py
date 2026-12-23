@@ -9,6 +9,8 @@ Rules:
 - A corner of the surface beside a run that stands in the solve ends the path. Where no run stands, a turn as large is a
   bend of the wave: the path goes on, and its outcome names the vertex.
 - The other sides of a patch with a line hold. What the solve left open takes its place from the rigid frame.
+- A line stands in a map if it is straight there within two steps of storage: the written map says what became of it.
+  A triangle that is flat on a standing line is taken over the other diagonal, in the fill and in the check alike.
 """
 
 from __future__ import annotations
@@ -16,13 +18,14 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
 from itertools import accumulate
-from math import pi
+from math import dist, pi
 
 from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind, walks
 from scaffold_core.layer_3_relations.model import RunCornerKind
 from scaffold_core.layer_3_relations.roundoff import is_surface_corner
 from scaffold_core.layer_5_runtime.axis_solve import component_roots
 from scaffold_core.layer_5_runtime.constraints import run_kind, same_place
+from scaffold_core.layer_5_runtime.uv_quality import storage_step
 
 
 @dataclass(frozen=True)
@@ -158,11 +161,17 @@ def _crossing(side, line):
     return (ax + slide * (bx - ax), ay + slide * (by - ay)) if turn else (px, py)
 
 
+def _beside(paths, ends, side):
+    """The patches with a run between two nodes of one path: those of the path, and one sewn along it."""
+    on = [{node for run in path for node in ends[run]} for path in paths]
+    return {side[run].patch_id for run, pair in ends.items() if any(nodes.issuperset(pair) for nodes in on)}
+
+
 def _with_lines(quilt, lines, places):
     """The skeleton with the lines, the other sides of their patches held. A run of the solve with a moved end takes
     its new vector and is recorded as released; the rows of a moved node go."""
     skeleton, runs, ends, at = quilt.skeleton, quilt.runs, quilt.ends, quilt.at
-    patches = {e.patch_id for run, e in runs.items() if places.keys() >= {*ends[run]}}
+    patches = _beside(lines, ends, runs)
     held = dict.fromkeys(node for run, e in runs.items() if e.patch_id in patches for node in ends[run])
     moved = {node: place for node, place in {**{node: at[node] for node in held if node in at}, **places}.items()
              if node not in quilt.solved or not same_place(place, at[node])}
@@ -187,3 +196,62 @@ def _with_lines(quilt, lines, places):
     ) for i, axis in enumerate((skeleton.axis_a, skeleton.axis_b)))
     return replace(skeleton, axis_role_by_run=roles, bridge_vector_by_run=vectors, released_kind_by_run=released,
                    fill_run_ids=skeleton.fill_run_ids - straight, axis_a=axis_a, axis_b=axis_b)
+
+
+def _sites(run):
+    return [site and (site.patch_id, site.vertex_id) for site in (run.start, *run.stations, run.end)]
+
+
+def held_sites(result):
+    """The sites, by patch and occurrence, that hold in the fill: of every side of the patches beside a laid path."""
+    held = set()
+    for quilt in result.constraints:
+        paths = [line.run_ids for line in result.line_outcomes if line.island_id == quilt.island_id and not line.reason]
+        patches = _beside(paths, {run.run_id: (run.start.node_id, run.end.node_id) for run in quilt.runs},
+                          {run.run_id: run.start for run in quilt.runs})
+        held.update(site for run in quilt.runs if run.start.patch_id in patches for site in _sites(run))
+    return held
+
+
+def standing_lines(result, corners):
+    """The numbers of the laid paths that stand in a map, at every corner on them, also of a face sewn to the path. corners:
+    the face, the vertex and the UV of each. The pins were stored too, often farther from zero: the coarser step counts."""
+    runs = {run.run_id: run for quilt in result.constraints for run in quilt.runs}
+    pins = {(pin.patch_id, pin.vertex_id): pin.uv for pin in result.vertices}
+    at, on = defaultdict(set), defaultdict(set)
+    for face, vertex, uv in corners.values():
+        at[result.patch_by_source_face[face], result.vertex_by_face_corner.get((face, f"v{vertex}"))].add((vertex, uv))
+    for number, line in enumerate(result.line_outcomes):
+        path = [site for run in line.run_ids for site in _sites(runs[run])]
+        if line.reason or not all(site in at and site in pins for site in path):
+            continue  # not laid, its pins replaced, or outside this map
+        places = set().union(*(at[site] for site in path))
+        (_, a), (_, b) = min(at[path[0]]), min(at[path[-1]])
+        dx, dy, span = b[0] - a[0], b[1] - a[1], dist(a, b)
+        step = max(storage_step(max(abs(x) for _, uv in places for x in uv)), storage_step(
+            max(abs(x) for site in path for x in pins[site])) * span / dist(pins[path[0]], pins[path[-1]]))
+        if span and all(abs((x - a[0]) * dy - (y - a[1]) * dx) <= 2 * step * span for _, (x, y) in places):
+            for place in places:
+                on[place].add(number)
+    return {key: on[vertex, uv] for key, (_, vertex, uv) in corners.items() if (vertex, uv) in on}
+
+
+def turn_diagonals(result, corners, cells):
+    """The triangles of a map, by their corners, each one flat on a standing line taken over the other diagonal of its
+    face, towards a corner off the line. Without such a diagonal the face is flat, and that is for the check to say."""
+    on, cells = standing_lines(result, corners), list(cells)
+    flat = {k for k, cell in enumerate(cells) if set.intersection(*(on.get(corner, set()) for corner in cell))}
+    beside = {edge: k for k, cell in enumerate(cells) for edge in zip(cell, cell[1:] + cell[:1])}
+    ready = [k for k in range(len(cells)) if k not in flat]
+    while flat and ready:
+        k = ready.pop()
+        for tip, a, b in (cells[k][i:] + cells[k][:i] for i in range(3)):
+            j = beside.get((b, a))
+            if j in flat:
+                c, = {*cells[j]} - {a, b}
+                cells[k], cells[j] = (c, b, tip), (c, tip, a)
+                beside |= {(c, b): k, (tip, c): k, (c, tip): j, (tip, a): j}
+                flat.remove(j)
+                ready += k, j
+                break
+    return cells

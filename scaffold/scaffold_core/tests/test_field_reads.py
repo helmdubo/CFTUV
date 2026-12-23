@@ -157,6 +157,9 @@ KEPT = {
     # height layer_5_runtime/relief_fill.py seed_levels; patch_id layer_5_runtime/relief_fill.py seed_levels; source
     # layer_5_runtime/quilt_fill.py _fit p.source; vertex_id layer_5_runtime/relief_fill.py seed_levels
     "LevelAnchor": "height patch_id source vertex_id",
+    # island_id layer_5_runtime/lines.py held_sites; reason layer_5_runtime/lines.py standing_lines; run_ids
+    # layer_5_runtime/lines.py held_sites: the fill and the check of the written UV
+    "LineOutcome": "island_id reason run_ids",
     # openings pipeline/seam_plan.py cycle_proposals
     "PanelRing": "openings",
     # reason: the JSON of the UV graph, pipeline/display/uv_graph.py build_uv_graph (asdict), decision of
@@ -201,11 +204,12 @@ KEPT = {
     "SlopeBand": "axis_source_edge_ids centre_patch_id patch_ids rail_paths released_chain_ids "
         "split_chain_ids split_source_edge_ids stitch_chain_ids stitch_source_edge_ids",
     # diagnostics layer_5_runtime/pins.py _open_slits; line_frame_conflicts layer_5_runtime/strip_development.py
-    # certified_pins; node_frame_mismatches layer_5_runtime/strip_development.py certified_pins;
+    # certified_pins; line_outcomes layer_5_runtime/lines.py standing_lines; node_frame_mismatches
+    # layer_5_runtime/strip_development.py certified_pins;
     # patch_by_source_face pipeline/height_layout.py uphill; residual_max layer_5_runtime/strip_development.py
     # certified_pins; row_diagnostics cftuv/envelope_wall_cut.py solve_rows; skeleton_issues layer_5_runtime/pins.py
     # _check_self_seam_pins; skeleton_vertices layer_5_runtime/pins.py _check_self_seam_pins
-    "SolveResult": "diagnostics line_frame_conflicts node_frame_mismatches patch_by_source_face "
+    "SolveResult": "diagnostics line_frame_conflicts line_outcomes node_frame_mismatches patch_by_source_face "
         "residual_max row_diagnostics skeleton_issues skeleton_vertices",
     # crossings pipeline/relief_stations.py add
     "StationPlan": "crossings",
@@ -240,17 +244,13 @@ UNREAD_TOP = {
         # signed_angle_radians: a copy of PatchAdjacency.signed_angle_radians, its only reader; both go together.
         "StitchDecision": "signed_angle_radians",
     },
-    # The outcome of every line of the user (G0 DD-57): the fill holds the laid ones, the button names the others.
-    "straighten-chain S3": {
-        "LineOutcome": "island_id patch_ids run_ids source_edge_ids",
-        "SolveResult": "line_outcomes",
-    },
+    # The outcome of every line of the user (G0 DD-57): the button names the patches, the edges and the corners of each.
     "straighten-chain S4": {
-        "LineOutcome": "corner_vertex_ids reason",
+        "LineOutcome": "corner_vertex_ids patch_ids source_edge_ids",
     },
 }
-UNREAD_TOP_COUNT = 14  # 130 fields the run and the display leave unread; 7 of them until straighten-chain S3 and S4
-KEPT_COUNT = 116  # of the 130
+UNREAD_TOP_COUNT = 10  # 130 fields the run and the display leave unread; 3 of them until straighten-chain S4
+KEPT_COUNT = 120  # of the 130
 
 
 def _records(layers=LAYERS):

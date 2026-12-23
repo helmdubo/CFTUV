@@ -1,0 +1,427 @@
+"""
+Layer: tests
+
+Rules:
+- A line of the user (G0 DD-57) read in the map as written, not on the pins: a press without Blender, from the solve
+  over a conformal unwrap between its pins to the fill and the check of the written UV.
+- The line is straight within two steps of float32, and it is a spring: every other side of the patches beside it keeps
+  its length within .2 % and its direction within .1 degrees of the press without the word.
+- What the fill cannot do has a name, and the name is read from the written map.
+"""
+
+from dataclasses import replace
+from itertools import pairwise
+from math import atan2, degrees, dist, hypot
+from types import SimpleNamespace as Record
+
+import pytest
+
+from scaffold_core.layer_2_geometry.measures import add, cross, dot
+from scaffold_core.layer_5_runtime import quilt_fill, uv_transfer
+from scaffold_core.layer_5_runtime.axis_solve import merge_sites
+from scaffold_core.layer_5_runtime.islands import _ear_clip, _plane_basis
+from scaffold_core.layer_5_runtime.uv_quality import storage_step, stored_uv
+from scaffold_core.pipeline.height_layout import make_height_layout
+from scaffold_core.pipeline.quilt_plan import solve_quilts
+from scaffold_core.tests.test_bevel_joins import _orders
+from scaffold_core.tests.test_filter_switches import UP
+from scaffold_core.tests.test_lattice_invariance import moved, turned
+from scaffold_core.tests.test_layer_4_bevels import _permuted
+from scaffold_core.tests.test_names_decide_nothing import named
+from scaffold_core.tests.test_straight_lines import (
+    _leaning_wall, _marked, _panels, _planned, _quarter, _room_corner, _row, _solved, _three, _walls, _wave,
+)
+
+np = pytest.importorskip("numpy")
+LENGTH, TURN = .002, .1  # the word of the owner: a line moves no other side
+STRETCH = 1.31
+IDENTITY = tuple(tuple(float(i == j) for j in range(4)) for i in range(4))
+
+
+# ------------------------------------------------------------------------------------------ a press without Blender
+
+
+class _Loop:
+    """A corner of a face in the BMesh, its UV stored as float32."""
+
+    def __init__(self, face, vert, item):
+        self.face, self.vert, self.item = face, vert, item
+
+    def __getitem__(self, layer):
+        return self
+
+    uv = property(lambda self: self.item.vector, lambda self, place: setattr(self.item, "vector", stored_uv(place)))
+
+
+class _Vertices(list):
+    def index_update(self):
+        pass
+
+
+def _mesh_of(source):
+    """The mesh of a source named by Blender, every polygon cut into ears."""
+    loops, polygons, cells = [], [], []
+    for face in source.faces.values():
+        ring, first = [source.vertices[v].position for v in face.vertex_ids], len(loops)
+        loops += [Record(vertex_index=int(v[1:]), edge_index=int(e[1:])) for v, e in zip(face.vertex_ids, face.edge_ids, strict=True)]
+        normal = (0., 0., 0.)
+        for p, q in pairwise([*ring, ring[0]]):
+            normal = add(normal, cross(p, q))
+        u, v = _plane_basis(tuple(x / hypot(*normal) for x in normal))
+        cells += [Record(polygon_index=len(polygons), loops=tuple(first + i for i in cell))
+                  for cell in _ear_clip([(dot(p, u), dot(p, v)) for p in ring])]
+        polygons.append(Record(index=len(polygons), loop_indices=range(first, len(loops))))
+    return Record(is_editmode=False, loops=loops, polygons=polygons, loop_triangles=cells, calc_loop_triangles=lambda: None,
+                  vertices=[Record(co=ref.position, index=i) for i, ref in enumerate(source.vertices.values())],
+                  uv_layers=Record(active=Record(name="Scaffold", uv=[Record(vector=(0., 0.)) for _ in loops])))
+
+
+def _bmesh_of(mesh):
+    corners, faces = {}, []
+    for polygon in mesh.polygons:
+        face = Record(index=polygon.index)
+        face.loops = [_Loop(face, mesh.vertices[mesh.loops[i].vertex_index], mesh.uv_layers.active.uv[i]) for i in polygon.loop_indices]
+        corners.update(zip(polygon.loop_indices, face.loops))
+        faces.append(face)
+    return Record(faces=faces, verts=_Vertices(mesh.vertices), loops=Record(layers=Record(uv=Record(active="uv"))),
+                  calc_loop_triangles=lambda: [tuple(corners[i] for i in cell.loops) for cell in mesh.loop_triangles])
+
+
+def _corner(mesh, polygon, i):
+    return f"f{polygon.index}", f"v{mesh.loops[i].vertex_index}"
+
+
+def _unwrap(mesh, result):
+    """The conformal map of every quilt between its pins, each triangle by the square root of its area, as in Blender."""
+    sides, pins = {}, {(pin.vertex_id, pin.patch_id): pin.uv for pin in result.vertices if pin.pinned}
+    for polygon in mesh.polygons:
+        ids = list(polygon.loop_indices)
+        for i, j in zip(ids, ids[1:] + ids[:1]):
+            sides.setdefault(mesh.loops[i].edge_index, []).append((i, j))
+    sewn = [pair for edge, both in sides.items() if len(both) == 2 and f"e{edge}" not in result.uv_cut_source_edge_ids
+            for pair in zip(both[0], both[1][::-1])]
+    root = merge_sites(range(len(mesh.loops)), sewn)
+    column = {site: i for i, site in enumerate(dict.fromkeys(root))}
+    fixed = {}
+    for polygon in mesh.polygons:
+        for i in polygon.loop_indices:
+            face, vertex = _corner(mesh, polygon, i)
+            place = pins.get((result.vertex_by_face_corner.get((face, vertex)), result.patch_by_source_face[face]))
+            if place is not None:
+                fixed[column[root[i]]] = complex(*stored_uv(place))
+    system = np.zeros((len(mesh.loop_triangles), len(column)), complex)
+    for row, cell in zip(system, mesh.loop_triangles):
+        a, b, c = (np.array(mesh.vertices[mesh.loops[i].vertex_index].co) for i in cell.loops)
+        base = (b - a) @ (b - a)
+        turn = complex((c - a) @ (b - a), np.linalg.norm(np.cross(b - a, c - a))) / base  # c - a over b - a
+        row[[column[root[i]] for i in cell.loops]] = np.array((turn - 1., -turn, 1.)) / np.sqrt(turn.imag)
+    known, free = list(fixed), [i for i in range(len(column)) if i not in fixed]
+    at = np.zeros(len(column), complex)
+    at[known] = list(fixed.values())
+    at[free] = np.linalg.lstsq(system[:, free], -system[:, known] @ at[known], rcond=None)[0]
+    for item, site in zip(mesh.uv_layers.active.uv, root, strict=True):
+        item.vector = stored_uv((at[column[site]].real, at[column[site]].imag))
+
+
+def _press(source, mode="U", up=UP, result=None, layout=None):
+    """U or S on a mesh with the names of Blender. The verdicts here know only a good map and a bad one."""
+    result = result or _solved(source, mode, mode == "S", up)
+    mesh, info = _mesh_of(source), {}
+    _unwrap(mesh, result)
+    uv_transfer._apply_layout(_bmesh_of(mesh), result, layout, constrained=True, strip_rows=mode == "S", summary=info)
+    press = Record(source=source, result=result, mesh=mesh, info=info)
+    press.quality, crossed = uv_transfer.measure_quilt_uvs(mesh, result, {island.id for island in result.assembly.islands})
+    assert not crossed
+    info["quality"] = {key: {"verdict": "ACCEPTED" if quality.valid else "BROKEN", "refinement": info["conformal"].get(key, "")}
+                       for key, quality in press.quality.items()}
+    return press
+
+
+def _pair(source, *paths, mode="U", up=UP):
+    """The press without the word, the one with it, and the paths, all by the names of Blender."""
+    name = dict(zip(source.vertices, named(source, "of Blender").vertices))
+    base, line = (_press(named(mesh, "of Blender"), mode, up) for mesh in (source, _marked(source, *paths)))
+    return base, line, [[name[vertex] for vertex in path] for path in paths]
+
+
+def _written(press):
+    return uv_transfer._corners(press.mesh, press.result.patch_by_source_face)
+
+
+def _names(press):
+    return [(name, about) for _, name, about in uv_transfer.read_lines(press.mesh, press.result, press.info)]
+
+
+def _places(press):
+    """Every place of a vertex in the written map, by its patch."""
+    places = {}
+    for polygon in press.mesh.polygons:
+        for i in polygon.loop_indices:
+            face, vertex = _corner(press.mesh, polygon, i)
+            places.setdefault((press.result.patch_by_source_face[face], vertex), set()).add(press.mesh.uv_layers.active.uv[i].vector)
+    return places
+
+
+def _beside(press, path):
+    """The patches with a face along the path."""
+    edges = {frozenset(pair) for pair in pairwise(path)}
+    return {press.result.patch_by_source_face[key] for key, face in press.source.faces.items()
+            if edges & {frozenset(press.source.edges[edge].vertex_ids) for edge in face.edge_ids}}
+
+
+def _off(press, path):
+    """The largest distance of the path from its chord in the map, in steps of its float32, over the patches beside it."""
+    places, steps = _places(press), []
+    for patch in _beside(press, path):
+        row = [places[patch, vertex] for vertex in path if (patch, vertex) in places]
+        (x, y), (u, v) = min(row[0]), min(row[-1])
+        off = max(abs((a - x) * (v - y) - (b - y) * (u - x)) for at in row for a, b in at) / dist((x, y), (u, v))
+        steps.append(off / storage_step(max(abs(c) for at in row for uv in at for c in uv)))
+    return max(steps)
+
+
+def _others(base, line, paths):
+    """The change of the length and of the direction of every other side of the patches beside the paths."""
+    before, after, changes = _places(base), _places(line), {}
+    patches = set().union(*(_beside(base, path) for path in paths))
+    for run in (run for quilt in base.result.constraints for run in quilt.runs if run.start.patch_id in patches):
+        ends = [(end.patch_id, end.source_vertex_id) for end in (run.start, run.end)]
+        if any({v for _, v in ends} <= {*path} or {v for _, v in ends} & {*path[1:-1]} for path in paths):
+            continue  # a side on the line, or a joint that ends inside it
+        ((a, b), (c, d)), ((e, f), (g, h)) = ([min(places[end]) for end in ends] for places in (before, after))
+        turn = atan2((c - a) * (h - f) - (d - b) * (g - e), (c - a) * (g - e) + (d - b) * (h - f))
+        changes[run.run_id] = dist((e, f), (g, h)) / dist((a, b), (c, d)) - 1., degrees(turn)
+    return changes
+
+
+def _check_spring(base, line, paths, count):
+    """The paths are straight, and none of so many other sides beside them has moved."""
+    assert all(_off(line, path) <= 2. for path in paths) and all(_off(base, path) > 1.e4 for path in paths)
+    changes = _others(base, line, paths)
+    assert len(changes) >= count, changes
+    assert all(abs(length) <= LENGTH and abs(turn) <= TURN for length, turn in changes.values()), changes
+
+
+def _stretch(press):
+    assert all(quality.valid for quality in press.quality.values()), press.quality
+    return max(quality.stretch_max for quality in press.quality.values())
+
+
+# ------------------------------------------------------------------------------------------ straight, and nobody pays
+
+
+@pytest.mark.parametrize("mode", "US")
+@pytest.mark.parametrize("percent", (0, 1, 5, 20, 50))
+def test_a_wavy_top_between_two_walls_is_straight_in_the_map(percent, mode):
+    low, high = 2., 2. * (1. + percent / 100.)
+    corners = (2., low), (6., high)
+    source, (_, top, _), _ = _walls([(x, (x, z)) for x, z in ((0., low), *corners, (8., high))],
+                                    [[(1., low)], _wave(*corners), [(7., high)]])
+    base, line, paths = _pair(source, top, mode=mode)
+    assert _names(line) == [("", ())]
+    _check_spring(base, line, paths, 3)
+    assert _stretch(line) <= STRETCH
+
+
+@pytest.mark.parametrize("mode", "US")
+@pytest.mark.parametrize("angle, shift", ((0., 0.), (0., 40.), (37., 40.), (-71., -40.)))
+def test_the_tops_of_three_walls_are_straight_in_the_map_wherever_they_stand(angle, shift, mode):
+    source, tops, _ = _three()
+    base, line, paths = _pair(moved(source, angle, shift), *tops, mode=mode, up=turned(UP, angle))
+    assert _names(line) == [("", ())]
+    path = [*paths[0], *paths[1][1:], *paths[2][1:]]
+    _check_spring(base, line, [path], 5)
+    # Steeper waves than those of the wall above, as high over 3, 2.5 and 4 m: 1.31 is for that one.
+    assert _stretch(line) <= 1.38
+
+
+@pytest.mark.parametrize("make, others, stretch", ((_leaning_wall, 7, 1.45), (_room_corner, 6, STRETCH)))
+def test_a_wall_of_one_polygon_gets_a_map_with_its_straight_top(make, others, stretch):
+    source, top = make()
+    base, line, paths = _pair(source, top, up=None)
+    corners = [{f"v{line.mesh.loops[i].vertex_index}" for i in cell.loops} for cell in line.mesh.loop_triangles]
+    assert sum(corner <= {*paths[0]} for corner in corners) > 1  # the ears of the wave: flat, once it is straight
+    assert _names(line) == [("", ())] * 2  # a line for either side of the seam that has the word
+    _check_spring(base, line, paths, others)
+    assert _stretch(line) <= stretch  # the leaning wall has the same wave under a shorter side
+    # The triangles change, the faces do not: each cell stays in its face, and the outline of a face goes the same way round.
+    flat = [tuple(cell.loops) for cell in line.mesh.loop_triangles]
+    owner = {i: polygon.index for polygon in line.mesh.polygons for i in polygon.loop_indices}
+    turned_cells = uv_transfer.turn_diagonals(line.result, _written(line), flat)
+    assert len({*turned_cells} - {*flat}) > 1 and [{owner[i]} for i, _, _ in flat] == [{owner[i] for i in cell} for cell in turned_cells]
+    outline = [{(i, j) for i, j in edges if (j, i) not in edges} for edges in (
+        {edge for cell in cells for edge in zip(cell, cell[1:] + cell[:1])} for cells in (flat, turned_cells))]
+    assert outline[0] == outline[1] and len(outline[0]) == len(owner)
+
+
+def test_triangles_with_nothing_off_the_line_beside_them_stay_flat_for_the_check():
+    source, top = _room_corner()
+    _, line, _ = _pair(source, top, up=None)
+    on = uv_transfer.standing_lines(line.result, _written(line))
+    flat = [cell for cell in (tuple(cell.loops) for cell in line.mesh.loop_triangles) if all(on.get(i) for i in cell)]
+    assert len(flat) > 1 and uv_transfer.turn_diagonals(line.result, _written(line), flat) == flat
+
+
+def _oblique():
+    """The leaning wall under another one, its right side b-s-t8 without a place in the solve and its top shorter than
+    the wave. Over them a panel whose level top has the vertex m 4 mm off its line: the fill lets go of that one."""
+    top = [(0., 2.), *_wave((0., 2.), (4., 1.5), 8), (4., 1.5)]
+    points = {**_row("t", top), "a": (0., 0.), "b": (5., -.7), "s": (4.5, .4), "e": (6., 1.5), "f": (6., 4.), "h": (0., 4.),
+              "k": (0., 5.), "m": (3., 5.004), "g": (6., 5.)}
+    tops = [f"t{i}" for i in range(9)]
+    return _panels(points, ["a", "b", "s", *tops[::-1]], [*tops, "e", "f", "h"], ["h", "f", "g", "m", "k"],
+                   seams=[*pairwise(tops), ("f", "h")]), tops
+
+
+@pytest.mark.parametrize("words", ((0,), (1,), (0, 1)))
+def test_an_oblique_side_and_the_sewn_neighbour_do_not_pay_for_a_line_that_is_shorter_than_its_wave(words):
+    source, top = _oblique()
+    base, line, paths = _pair(source, top, up=None)
+    if len(words) == 1:  # the word on one side of the seam only: the other one holds as well
+        plan = _planned(line.source, up=None)
+        snapshot = plan.context.filter_snapshot
+        directives = [snapshot.lines[i] for i in words]
+        assert len(snapshot.lines) == 2
+        context = replace(plan.context, filter_snapshot=replace(snapshot, lines=directives))
+        line = _press(line.source, result=solve_quilts(replace(plan, context=context), structural_rows=False)[0])
+    assert {"b", "s"}.isdisjoint(pin.source_vertex_id for pin in _solved(source, rows=False, up=None).vertices)
+    assert set(base.info["conformal"].values()) == set(line.info["conformal"].values()) == {"SLIDING_RELEASED 1"}
+    assert _names(line) == [("", ())] * len(words)
+    _check_spring(base, line, paths, 7)
+    assert _stretch(line) <= 1.45
+
+
+# ------------------------------------------------------------------------------------------ what the fill cannot do
+
+
+def _narrow(between):
+    """A wall with a wavy top, round its corner a wall 75 mm wide whose far side is 2.6 mm longer, a triangle on that one,
+    and a quarter of a cylinder: the quilt has no rigid frame, and the fill sees to the slope of the narrow top. between:
+    one more wall stands between the two, and half a metre up a step in it, so that no level row leads to the line."""
+    top = [(0., 2.), *_wave((0., 2.), (4., 2.), 8), (4., 2.)]
+    points = {name: (x, 0., z) for name, (x, z) in _row("t", top).items()} | {"a": (0., 0., 0.), "b": (4., 0., 0.)}
+    tops, curved = [f"t{i}" for i in range(9)], _quarter(points)
+    foot, head, middle, corner, far, up = "b", "t8", [], (4., 0.), (4., .075), 0.
+    if between:
+        foot, head, corner, far, up = "u5", "u6", (4., 3.), (3.925, 3.), .5
+        points |= _row("u", [(4., y, z) for y, z in ((0., 0.), (0., 2.), (1.5, 2.), (1.5, 0.), (1.5, .5), (3., .5), (3., 2.5), (1.5, 2.5))])
+        middle = [["b", "u3", "u4", "u5", "u6", "u7", "u2", "t8"]]
+        del points["u0"], points["u1"]
+    points |= {"c": (*far, up), "d": (*far, up + 2.0026), "x": (corner[0] + .05, corner[1] + .0375, up + 2.0526)}
+    return _panels(points, ["a", "b", *tops[::-1]], [foot, "c", "d", head], [head, "d", "x"], *middle, *curved,
+                   seams=[*dict.fromkeys((("b", "t8"), (foot, head))), (head, "d"), ("a", "t0")]), tops
+
+
+@pytest.mark.parametrize("mode", "US")
+def test_a_slope_repair_that_the_line_stops_is_named_with_the_faces_it_stood_for(mode):
+    source, top = _narrow(between=False)
+    base, line, paths = _pair(source, top, mode=mode)
+    assert base.info["conformal"] == {"island:0": "SLIDING_SLOPES 1"} and base.info["lost_slopes"] == {}
+    # The top of the narrow wall rises 2.6 mm over 75 mm: 1.985 degrees. The repair would take the end of the line along.
+    assert degrees(atan2(.0026, .075)) == pytest.approx(1.985, abs=1.e-3)
+    assert line.info["conformal"] == {"island:0": "ANCHOR_CONFLICT"}
+    assert _names(line) == [("LINE_REPAIR_LOST", ("f1", "f2"))]  # the narrow wall and the triangle on it
+    _check_spring(base, line, paths, 3)
+    assert _stretch(line) <= STRETCH
+
+
+def test_no_order_chooses_the_faces_that_are_named():
+    source, top = _narrow(between=False)
+    marked, count = _marked(source, top), 0
+    for mesh in (*_orders(marked), *(_permuted(marked, seed)[0] for seed in range(3))):
+        line = _press(named(mesh, "of Blender"))
+        (name, about), = _names(line)
+        faces = [{line.source.vertices[vertex].position for vertex in line.source.faces[face].vertex_ids} for face in about]
+        assert name == "LINE_REPAIR_LOST" and len(faces) == 2
+        for corners in ("bcd", "dx"):
+            assert sum({source.vertices[v].position for v in (*corners, "t8")} == face for face in faces) == 1
+        count += 1
+    assert count == 5 + 3
+
+
+@pytest.mark.parametrize("mode", "US")
+def test_a_slope_repair_that_passes_beside_a_line_is_not_named(mode):
+    source, top = _narrow(between=True)
+    base, line, paths = _pair(source, top, mode=mode)
+    assert base.info["conformal"] == line.info["conformal"] == {"island:0": "SLIDING_SLOPES 1"}
+    assert _names(line) == [("", ())] and line.info["lost_slopes"] == {}
+    _check_spring(base, line, paths, 3)
+
+
+def _under(kink=None):
+    """A wall with a wavy top, a panel on it. kink: the level top of the panel has a vertex so far off it."""
+    top = [(0., 2.), *_wave((0., 2.), (4., 2.2), 8), (4., 2.2)]
+    points = {**_row("t", top), "a": (0., 0.), "b": (4., 0.), "g": (4., 4.), "h": (0., 4.)} | ({"m": (2., 4. + kink)} if kink else {})
+    tops = [f"t{i}" for i in range(9)]
+    return _panels(points, ["a", "b", *tops[::-1]], [*tops, "g", *(["m"] if kink else []), "h"], seams=[*pairwise(tops)]), tops
+
+
+def test_a_repair_that_would_move_a_side_beside_the_line_is_refused_and_the_quilt_judged():
+    # The solve puts the vertex on the level, a triangle goes flat, and the fill lets go of it. Beside a line it holds.
+    base, line, paths = _pair(*_under(.004))
+    assert base.info["conformal"] == {"island:0": "SLIDING_RELEASED 1"} and base.quality["island:0"].valid
+    assert line.info["conformal"] == {"island:0": "SOURCE_CONTACT_MOVED"} and line.quality["island:0"].collapsed == 1
+    assert _off(line, paths[0]) <= 2.  # straight, but in no map one could keep
+    assert _names(line) == [("LINE_NOT_STRAIGHT", ("BROKEN", "SOURCE_CONTACT_MOVED"))] * 2
+
+
+# ------------------------------------------------------------------------------------------ read from the written map
+
+
+@pytest.mark.parametrize("steps, name", ((1, ""), (20, "LINE_NOT_STRAIGHT")))
+def test_the_name_is_of_the_map_as_written_and_not_of_the_solve(steps, name):
+    _, line, (path,) = _pair(*_under())
+    assert _names(line) == [("", ())] * 2
+    about = (("ACCEPTED", "") if name else ())
+    polygon = line.mesh.polygons[0]
+    i = next(i for i in polygon.loop_indices if f"v{line.mesh.loops[i].vertex_index}" == path[4])
+    ends = [min(_places(line)[line.result.patch_by_source_face["f0"], vertex]) for vertex in (path[0], path[-1])]
+    (a, b), (c, d) = ends
+    away = steps * storage_step(4.) / dist(*ends)  # across the line: the map reaches as far as 4
+    u, v = line.mesh.uv_layers.active.uv[i].vector
+    line.mesh.uv_layers.active.uv[i].vector = stored_uv((u + away * (b - d), v + away * (c - a)))
+    # One corner of one face: the line on its side is bent, the one on the other side of the seam is not.
+    assert _names(line) == [(name, about), ("", ())]
+
+
+def test_a_quilt_that_keeps_its_wave_is_named_and_measured_as_it_was():
+    base, line, _ = _pair(*_under())
+    for item, kept in zip(line.mesh.uv_layers.active.uv, base.mesh.uv_layers.active.uv, strict=True):
+        item.vector = kept.vector
+    line.info["quality"]["island:0"]["verdict"] = "RETAINED"
+    assert _names(line) == [("LINE_NOT_STRAIGHT", ("RETAINED", ""))] * 2
+    assert uv_transfer.measure_quilt_uvs(line.mesh, line.result, {"island:0"})[0] == base.quality
+
+
+def test_a_path_that_was_not_laid_keeps_its_reason_and_its_map():
+    source, top = _leaning_wall(curved=True)
+    base, line, _ = _pair(source, top, up=None)
+    assert _names(line) == [("LINE_SIDE_FREE", ())] * 2
+    assert [item.vector for item in line.mesh.uv_layers.active.uv] == [item.vector for item in base.mesh.uv_layers.active.uv]
+
+
+@pytest.mark.parametrize("lift", (50., 200.))
+def test_a_wall_far_from_zero_whose_map_lies_at_zero_is_straight_by_the_coarser_of_the_two_stores(lift):
+    corners = (2., 2.), (6., 2.1)
+    source, (_, top, _), _ = _walls([(x, (x, z)) for x, z in ((0., 2.), *corners, (8., 2.1))], [[(1., 2.)], _wave(*corners), [(7., 2.1)]])
+    marked = named(_marked(moved(source, offset=lift), top), "of Blender")
+    result = _solved(marked, rows=False)
+    line = _press(marked, result=result, layout=make_height_layout(marked, result, mode="NEAREST", matrix_world=IDENTITY))
+    name = dict(zip(source.vertices, marked.vertices))
+    # The pins stand at v = lift, with a step 16 or 64 times that of the map between 0 and 2.
+    assert max(pin.uv[1] for pin in result.vertices) > lift and max(uv[1] for _, _, uv in _written(line).values()) < 4.
+    assert 2. < _off(line, [name[vertex] for vertex in top]) < 2. * storage_step(lift) / storage_step(2.)
+    assert _names(line) == [("", ())]
+
+
+def test_without_the_word_the_fill_and_the_check_ask_no_line(monkeypatch):
+    def none(*args):
+        raise AssertionError("a line is asked for")
+
+    for module, name in ((quilt_fill, "held_sites"), (uv_transfer, "standing_lines"), (uv_transfer, "turn_diagonals")):
+        monkeypatch.setattr(module, name, none)
+    source, top = _under(.004)
+    base = _press(named(source, "of Blender"))
+    assert base.info["conformal"] == {"island:0": "SLIDING_RELEASED 1"}  # it ran to the end
+    with pytest.raises(AssertionError, match="a line is asked for"):
+        _press(named(_marked(source, top), "of Blender"))
