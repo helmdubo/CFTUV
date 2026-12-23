@@ -1,4 +1,6 @@
-"""Run in an empty background Blender. One bad quilt is written and named, or takes its chart of the previous map."""
+"""Run in an empty background Blender. One bad quilt is written and named, or takes its chart of the previous map.
+
+On the working map the previous map is the map itself: a bad quilt keeps its corners there, or is written where it lay."""
 
 from array import array
 from dataclasses import replace
@@ -301,6 +303,93 @@ def previous_chart(fill):
             assert _bits(new) == fill
 
 
+def _home(mesh):
+    """Three numbers in each corner, to the bit: what the working map was written from."""
+    data = mesh.attributes[op.home_name("Scaffold")].data
+    values = array("f", [0.]) * (3 * len(data))
+    data.foreach_get("vector", values)
+    return [values[i:i + 3].tobytes() for i in range(0, len(values), 3)]
+
+
+def _corners(mesh):
+    return [tuple(item.vector) for item in mesh.uv_layers["Scaffold"].uv]
+
+
+def _by_hand(mesh, corners):
+    uv = mesh.uv_layers["Scaffold"].uv
+    for i in corners:
+        u, v = uv[i].vector
+        uv[i].vector = 5. - v / 2, 7. + u / 2
+
+
+def _grown(mesh, before, by):
+    """The corners in by went so far from where they lay. No other corner moved."""
+    after = _corners(mesh)
+    assert len(after) == len(before) and by
+    for i, (a, b) in enumerate(zip(after, before)):
+        assert all(abs(x - y - d) < 1e-5 for x, y, d in zip(a, b, by.get(i, (0., 0.)))), (i, a, b, by.get(i))
+
+
+def on_the_working_map():
+    """A retained quilt keeps its corners and its home through the bad press, so the good press after it finds its place."""
+    mesh = _mesh(*(([(x, 0., 0.), (x + 1., 0., 0.), (x + 1., 0., 1.), (x, 0., 1.)], [(0, 1, 2, 3)], []) for x in (0., 4.)))
+    verify = op._verify
+
+    def fault(api, target, *args):
+        layer = target.uv_layers.active.uv
+        for i in range(4):
+            x, y = layer[i].vector
+            layer[i].vector = (-x, y)
+        return verify(api, target, *args)
+
+    unit = _press(mesh) and _corners(mesh)[1][0] - _corners(mesh)[0][0]
+    assert unit > 0
+    _by_hand(mesh, range(4))
+    for i in (5, 6):  # the outer edge of the second sheet
+        mesh.vertices[i].co.x += 1.
+    before, bits, home = _corners(mesh), _bits(mesh.uv_layers["Scaffold"], range(1)), _home(mesh)
+    with patch.object(op, "_verify", fault):
+        seen = _press(mesh)
+    assert [r["verdict"] for r in seen["records"].values()] == ["RETAINED", "ACCEPTED"] and len(mesh.uv_layers) == 1
+    assert "RETAINED_PREVIOUS_UV Scaffold" in seen["report"][0]
+    assert _bits(mesh.uv_layers["Scaffold"], range(1)) == bits and _home(mesh)[:4] == home[:4]
+    assert _home(mesh)[4:] != home[4:]
+    _grown(mesh, before, dict.fromkeys((5, 6), (unit, 0.)))
+    for i in (1, 2):  # the outer edge of the first sheet
+        mesh.vertices[i].co.x += 1.
+    before = _corners(mesh)
+    seen = _press(mesh)
+    assert [r["verdict"] for r in seen["records"].values()] == ["ACCEPTED", "ACCEPTED"]
+    _grown(mesh, before, dict.fromkeys((1, 2), (0., unit / 2)))
+
+    # A fold with no better chart to go back to is written again, where the user laid it, and named.
+    def reshape(mesh):
+        for j in range(4):  # the outer edge of the wall
+            mesh.vertices[5 * j + 4].co.x += 1.
+        for v in mesh.vertices[20:]:  # the box is half as deep
+            v.co.y /= 2
+
+    mesh = _mesh(_wall(), _box())
+    outer, folded = [i for i in range(4 * WALL) if mesh.loops[i].vertex_index % 5 == 4], range(4 * WALL, len(mesh.loops))
+    _broken(mesh, _press(mesh), "QUILT_INVALID_UV")
+    _by_hand(mesh, folded)
+    reshape(mesh)
+    before = _corners(mesh)
+    _broken(mesh, _press(mesh), "QUILT_INVALID_UV")
+    after = _corners(mesh)
+    assert len(outer) == 6 and len(mesh.uv_layers) == 1
+    _grown(mesh, before[:4 * WALL] + after[4 * WALL:], dict.fromkeys(outer, (unit, 0.)))
+    twin = _mesh(_wall(), _box())
+    reshape(twin)
+    _broken(twin, _press(twin), "QUILT_INVALID_UV")
+    _by_hand(twin, folded)
+    moves = [[a - b for a, b in zip(after[i], _corners(twin)[i])] for i in folded]
+    assert all(abs(a - b) < 1e-5 for move in moves for a, b in zip(move, moves[0])), "not the new fill as the user turned it"
+    for k in (0, 1):
+        steps = [abs(after[i][k] - before[i][k]) for i in folded]
+        assert min(steps) < 1e-6 < 1e-2 < max(steps)  # it changed, and there is a corner that stayed
+
+
 def lone_box():
     """Not one good quilt: the object is refused and keeps what it had."""
     for maps in (False, True):
@@ -349,6 +438,7 @@ def run():
     cftuv.register()
     injected()
     previous_chart(beside_a_good_wall())
+    on_the_working_map()
     lone_box()
     two_cuts_at_an_inner_corner()
     print("PARTIAL_OK")

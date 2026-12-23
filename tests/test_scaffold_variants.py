@@ -180,7 +180,7 @@ def test_failed_operator_still_captures_mesh_triangles_and_uv_before_rollback():
     def reject(*args):
         raise RuntimeError("QUILT_INVALID_UV")
 
-    operator = NS(_verify=reject)
+    operator = NS(_verify=reject, _working=lambda _: None)
 
     def unwrap(*, straighten_strips):
         assert straighten_strips is False

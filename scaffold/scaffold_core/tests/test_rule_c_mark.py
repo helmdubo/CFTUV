@@ -305,7 +305,6 @@ KNOWN_ERROR_DECISIONS = {
     ("pipeline/bevel_joins.py", "_rank_contacts"): (1, "LAT-6", "an error ties contact lengths"),
     ("pipeline/height_layout.py", "_band_placement"): (1, "LAT-6", "roundoff_match picks a band direction"),
     ("pipeline/height_layout.py", "_reverse_tied_supports"): (1, "LAT-6", "roundoff_match ties supports"),
-    ("pipeline/height_layout.py", "measure"): (1, "RESIDUAL", "a height residual, a diagnostic"),
     ("pipeline/display/patch_traits.py", "_profile"): (1, "LAT-6", "a fit error decides a profile trait"),
     ("pipeline/profile_rails.py", "_matches"): (1, "LAT-6", "errors separate rail points"),
 }
