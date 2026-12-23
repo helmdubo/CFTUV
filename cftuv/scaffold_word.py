@@ -16,9 +16,12 @@ def press_word(context, name, kind, domain, values, **options):
     active = attributes.active.name if attributes.active else ""
     try:
         bpy.ops.object.mode_set(mode="OBJECT")
-        before = [item.value for item in attributes[name].data] if name in attributes else None
+        found = attributes.get(name)
+        # Another attribute under this name is not touched: the press reads the mesh and refuses it by name.
+        taken = found is not None and (found.data_type, found.domain) != (kind, domain)
+        before = None if found is None or taken else [item.value for item in found.data]
         try:
-            if before is not None or any(values.values()):
+            if before is not None or not taken and any(values.values()):
                 data = (attributes.get(name) or attributes.new(name, kind, domain)).data
                 for index, value in values.items():
                     data[index].value = value
@@ -26,7 +29,7 @@ def press_word(context, name, kind, domain, values, **options):
         except BaseException:  # By name: a reference is stale once another attribute comes or goes.
             if before is not None:
                 attributes[name].data.foreach_set("value", before)
-            elif name in attributes:
+            elif not taken and name in attributes:
                 attributes.remove(attributes[name])
             raise
     finally:
