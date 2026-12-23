@@ -114,6 +114,11 @@ def _uv_mapping_changed(self, _context):
         close_structure_overlay()
 
 
+def _filter_changed(self, _context):
+    """The open Structure Overlay shows the seams of the old switch."""
+    close_structure_overlay()
+
+
 class HOTSPOTUV_DecalMeshSettings(bpy.types.PropertyGroup):
     uv_mapping_mode: EnumProperty(
         name="UV Mapping",
@@ -131,6 +136,20 @@ class HOTSPOTUV_DecalMeshSettings(bpy.types.PropertyGroup):
         description="On: every island is unwrapped at the scale of the settings, a scale set by hand is erased. "
                     "Off: a scale set by hand is kept",
         default=False,
+    )
+    walls_apart: BoolProperty(
+        name="Walls Apart",
+        description="On: a straight seam of a wall with a horizontal patch is a cut. "
+                    "Off: it may be sewn, a roof lies with its walls. Stored in the scene",
+        default=True,
+        update=_filter_changed,
+    )
+    cut_inner_corners: BoolProperty(
+        name="Cut Inner Corners",
+        description="On: every upright joint of two walls at an inner corner is a cut. "
+                    "Off: it may be sewn. Stored in the scene",
+        default=False,
+        update=_filter_changed,
     )
     uv_height_mode: EnumProperty(
         name="Height in V",

@@ -60,6 +60,12 @@ def _controls():
     assert ("hotspotuv.inspect_uv_graph" in ops) == (
         ctx.scene.hotspotuv_decal_mesh.uv_mapping_mode == "SCAFFOLD" and ctx.mode == "OBJECT")
     assert ("keep_texel_density" in props) == (ctx.scene.hotspotuv_decal_mesh.uv_mapping_mode == "SCAFFOLD")
+    shown = [call.args[1] for call in ui.prop.call_args_list]
+    assert all((name in props) == (ctx.scene.hotspotuv_decal_mesh.uv_mapping_mode == "SCAFFOLD") for name in SWITCH_NAMES)
+    if "keep_texel_density" in props:  # the two switches of the filters stand right after it, in the settings of the scene
+        assert shown[shown.index("keep_texel_density"):][:3] == ["keep_texel_density", *SWITCH_NAMES]
+        assert {call.args[0] for call in ui.prop.call_args_list if call.args[1] in SWITCH_NAMES} == {
+            ctx.scene.hotspotuv_decal_mesh}
     if ctx.scene.hotspotuv_decal_mesh.uv_mapping_mode == "LEGACY":
         assert {"straighten_strips", "phase1_make_seams_by_sharp"} <= props
         assert ("uv_height_mode" in props) == edge_mode
@@ -493,6 +499,10 @@ def _overlay(mesh):
 def _run():
     uv = bpy.context.scene.hotspotuv_decal_mesh
     assert uv.uv_mapping_mode == "LEGACY" and uv.keep_texel_density is False  # the scale set by hand is kept
+    assert (uv.walls_apart, uv.cut_inner_corners) == (True, False)
+    for name, default in zip(SWITCH_NAMES, (True, False)):
+        prop = uv.bl_rna.properties[name]
+        assert prop.default is default and "scene" in prop.description.lower() and prop.description.count("On: ") == 1
     _controls()
     prop = bpy.ops.hotspotuv.unwrap_scaffold.get_rna_type().properties["straighten_strips"]
     assert prop.is_hidden and prop.is_skip_save
@@ -1429,6 +1439,334 @@ def _undo_overlay():
         assert ctx.active_object.select_get() and not ctx.active_object.hide_get()
 
 
+# --------------------------------------------------------------------------- the switches of the filters
+
+L_PLAN = ((0., 0.), (6., 0.), (6., 3.), (3., 3.), (3., 6.), (0., 6.))
+# A court. The wall at its bottom comes first in the mesh, and an inner corner cuts it off the six others.
+U_PLAN = ((6., 3.), (3., 3.), (3., 6.), (0., 6.), (0., 0.), (9., 0.), (9., 6.), (6., 6.))
+SWITCHES = [(walls, corners) for walls in (True, False) for corners in (False, True)]
+SWITCH_NAMES = ("walls_apart", "cut_inner_corners")
+
+
+def _switch(walls=True, corners=False):
+    settings = bpy.context.scene.hotspotuv_decal_mesh
+    settings.walls_apart, settings.cut_inner_corners = walls, corners
+
+
+def _room(plan=L_PLAN):
+    """Five walls on an L-shaped plan, a floor and a roof, a seam on every edge. The wall that would close the plan is
+    left out: the walls are no ring, so no cut of a ring can hide the one inner corner of two walls."""
+    n = len(plan)
+    points = [(x, y, z) for z in (0., 3.) for x, y in plan]
+    faces = [(i, i + 1, n + i + 1, n + i) for i in range(n - 1)]
+    faces += [tuple(range(n - 1, -1, -1)), tuple(range(n, 2 * n))]
+    mesh = bpy.data.meshes.new("room")
+    mesh.from_pydata(points, [], faces)
+    obj = bpy.data.objects.new("room", mesh)
+    bpy.context.scene.collection.objects.link(obj)
+    _only(obj)
+    for edge in mesh.edges:
+        edge.use_seam = True
+    return mesh
+
+
+def _sides(mesh):
+    """The faces on each inner edge."""
+    sides = {}
+    for polygon in mesh.polygons:
+        for edge in {mesh.loops[i].edge_index for i in polygon.loop_indices}:
+            sides.setdefault(edge, []).append(polygon)
+    return {edge: faces for edge, faces in sides.items() if len(faces) == 2}
+
+
+def _joints(mesh):
+    """The seams of a wall with the floor or the roof, and the inner corners of two walls: read off the normals and
+    the places of the faces, never off the answer. A corner is inner where the other face lies in front of this one."""
+    apart, inner = set(), set()
+    for edge, (a, b) in _sides(mesh).items():
+        flat = [abs(face.normal.z) > .5 for face in (a, b)]
+        if flat[0] != flat[1]:
+            apart.add(edge)
+        elif not any(flat) and a.normal.dot(b.center - a.center) > 1e-6:
+            inner.add(edge)
+    return apart, inner
+
+
+def _opened(mesh):
+    """The inner edges where the UV of the two faces differ at an end: the map as it was written."""
+    uv = mesh.uv_layers.active.uv
+    ends = {}
+    for polygon in mesh.polygons:
+        ring = list(polygon.loop_indices)
+        for k, loop in enumerate(ring):
+            for i in (loop, ring[(k + 1) % len(ring)]):
+                ends.setdefault((mesh.loops[loop].edge_index, mesh.loops[i].vertex_index), []).append(uv[i].vector.copy())
+    return {edge for edge in _sides(mesh)
+            if any((a - b).length > 1e-6 for v in mesh.edges[edge].vertices for a, b in [ends[edge, v]])}
+
+
+def _quilts(mesh, opened):
+    """The faces sewn together by the edges that are not open."""
+    root = list(range(len(mesh.polygons)))
+
+    def find(i):
+        while root[i] != i:
+            i = root[i]
+        return i
+
+    for edge, (a, b) in _sides(mesh).items():
+        if edge not in opened:
+            root[find(a.index)] = find(b.index)
+    groups = {}
+    for i in range(len(root)):
+        groups.setdefault(find(i), set()).add(i)
+    return {frozenset(group) for group in groups.values()}
+
+
+def _graph_cuts(straighten):
+    """The record of Inspect UV Graph: the pairs of its chains in state CUT, by their source edges."""
+    from cftuv import scaffold_graph as graph
+
+    data = graph.snapshot(bpy.context, straighten)
+    chains = {n["id"]: n["attrs"]["source_edge_ids"] for n in data["nodes"] if n["kind"] == "pChain"}
+    return {int(e[1:]) for edge in data["lattice"]["edges"] if edge["state"] == "CUT" for e in chains[edge["id"]]}
+
+
+def _planned_cuts(straighten):
+    """The route of the Structure Overlay: `_prepare` with the api of the inspection, the cuts of the plan."""
+    from cftuv import envelope_wall_cut as bridge, scaffold_uv_operator as uv
+
+    api, prepared, *_ = uv._prepare(bpy.context, straighten, inspection_api=bridge._scaffold(inspection=True, graph=True))
+    return {int(e[1:]) for e in api.assemble_quilts(prepared).topology.uv_cut_source_edge_ids}
+
+
+def _switches_cut_the_same_everywhere():
+    """U, S, Inspect UV Graph and the plan of the overlay open one set of edges, for each of the four settings."""
+    bpy.context.scene.hotspotuv_decal_mesh.uv_mapping_mode = "SCAFFOLD"
+    found = {}
+    for walls, corners in SWITCHES:
+        _switch(walls, corners)
+        records = {}
+        for straighten in (False, True):
+            mesh = _room()
+            _press(straighten)
+            records["US"[straighten]] = _opened(mesh)
+        _room()
+        for straighten in (False, True):
+            records["graph " + "US"[straighten]] = _graph_cuts(straighten)
+            records["plan " + "US"[straighten]] = _planned_cuts(straighten)
+        got = records["U"]
+        assert all(record == got for record in records.values()), (walls, corners, records)
+        found[walls, corners] = got
+    mesh = _room()
+    apart, inner = _joints(mesh)
+    assert len(apart) == 10 and len(inner) == 1  # the five walls meet the floor and the roof; one inner corner
+    quilts = {key: _quilts(mesh, got) for key, got in found.items()}
+    # Walls apart: every seam of a wall with the floor or the roof is a cut, the joints of the walls are sewn.
+    assert found[True, False] == apart and len(quilts[True, False]) == 3  # the walls, the floor, the roof
+    assert found[True, True] == apart | inner and len(quilts[True, True]) == 4
+    # Not apart: a wall is sewn to the floor or the roof, no joint of the walls is open without the corner.
+    assert found[False, False] < apart and len(quilts[False, False]) < 3
+    assert inner <= found[False, True] and found[False, True] - inner < apart
+    assert len({frozenset(got) for got in found.values()}) == 4
+    _switch()
+
+
+def _map(mesh):
+    return _uv(mesh), [row[:2] for row in _home(mesh)]
+
+
+def _switch_back_gives_the_map_back():
+    """A switch on, a press, the switch off, a press. No quilt was moved. Cut Inner Corners: the map that was before, to
+    the bit. Walls Apart off sews the floor and the roof to the walls: the new floor and roof of the press that follows
+    keep the corners they shared (G0 2.2, Place), so each is the old one, whole, in another place; the walls are bitwise."""
+    from math import dist
+
+    for straighten in (False, True):
+        for change in ((True, True), (False, False), (False, True)):
+            _switch()
+            mesh = _room()
+            _press(straighten)
+            before = _map(mesh)
+            _switch(*change)
+            _press(straighten)
+            assert _map(mesh) != before, (straighten, change)  # the setting is read
+            _switch()
+            _press(straighten)
+            after = _map(mesh)
+            if change == (True, True):
+                assert after == before, (straighten, change)
+                continue
+            for quilt in _quilts(mesh, _opened(mesh)):
+                loops = _loops(mesh, quilt)
+                if len(quilt) == 5 and change == (False, False):  # the walls: sewn again as they were
+                    assert [after[0][i] for i in loops] == [before[0][i] for i in loops], (straighten, change)
+                    continue
+                # the other quilts: the same sheet, laid by the corners it shared, so another place and turn
+                spread = lambda uv: [dist(uv[i], uv[j]) for i in loops for j in loops]
+                assert all(abs(x - y) < 1e-4 for x, y in zip(spread(after[0]), spread(before[0]))), (straighten, change)
+
+
+def _ten_rounds_do_not_walk():
+    """A switch, a press, the switch back, a press, ten times, and no quilt moved by hand: after the first round both maps
+    are the same to the bit. A sewn quilt goes where its largest part lies: pushed off a smaller part at the cut, that
+    part made a place of the gap, and the quilt went on by 1/1024 every round."""
+    for plan in (L_PLAN, U_PLAN):
+        for straighten in (False, True):
+            for change in ((True, True), (False, False), (False, True)):
+                _switch()
+                mesh, rounds = _room(plan), []
+                _press(straighten)
+                before = _map(mesh)
+                for _ in range(10):
+                    for switches in (change, ()):
+                        _switch(*switches)
+                        _press(straighten)
+                        rounds.append(_map(mesh))
+                assert rounds == rounds[:2] * 10 and rounds[0] != rounds[1], (len(plan), straighten, change)
+                assert change != (True, True) or rounds[1] == before, (len(plan), straighten)
+
+
+def _hand(point):
+    """A quarter turn, half the scale and another place, as `_by_hand`."""
+    return 5. - point[1] / 2, 7. + point[0] / 2
+
+
+def _loops(mesh, faces):
+    return [i for f in sorted(faces) for i in mesh.polygons[f].loop_indices]
+
+
+PLACE_CASES = (  # (settings before, settings after, the faces of the part moved by hand)
+    ((True, False), (True, True), {0, 1, 2, 3, 4}),  # the walls, cut at their inner corner
+    ((True, True), (True, False), {0, 1, 2}),  # the two parts sewn: the larger part moved
+    ((True, True), (True, False), {3, 4}),  # the smaller part moved
+    ((True, False), (False, False), {5}),  # the floor moved, then sewn to the walls: it shares less area
+    ((True, False), (False, False), {0, 1, 2, 3, 4}),  # the walls moved, then sewn to the floor and the roof
+    ((False, False), (True, False), {0, 1, 2, 3, 4, 5, 6}),  # the one quilt moved, then split in three
+)
+
+
+def _quilts_keep_their_place():
+    """One quilt moved by hand, then a switch splits quilts or sews them: a new quilt takes the place of the old part it
+    shares most mesh area with (G0 2.2). The rule is worked out here on the faces and the corners of the mesh. The new
+    quilt is the answer of a press on a fresh room, set where its shared corners were in the old answer (home), then
+    moved by the hand if that part was moved. A fresh cut opens by 1/1024; a quilt nobody cut stays to the bit."""
+    for straighten in (False, True):
+        for first, second, moved in PLACE_CASES:
+            _switch(*first)
+            mesh = _room()
+            _press(straighten)
+            home = [row[:2] for row in _home(mesh)]
+            assert home == _uv(mesh)
+            old_parts = _quilts(mesh, _opened(mesh))
+            assert moved in old_parts
+            for i in _loops(mesh, moved):
+                mesh.uv_layers.active.uv[i].vector = _hand(home[i])
+            laid = _uv(mesh)
+            _switch(*second)
+            _press(straighten)
+            after = _uv(mesh)
+            fresh = _room()
+            _press(straighten)
+            answer = _uv(fresh)
+            new_parts = _quilts(mesh, _opened(mesh))
+            assert new_parts == _quilts(fresh, _opened(fresh)) and new_parts != old_parts
+            for new in new_parts:
+                share = {part: sum(mesh.polygons[f].area for f in new & part) for part in old_parts}
+                best = max(share, key=share.get)
+                ranked = sorted(share.values())
+                assert len(ranked) == 1 or ranked[-1] > ranked[-2], share  # no tie between two parts
+                loops = _loops(mesh, new)
+                if new in old_parts:
+                    assert [after[i] for i in loops] == [laid[i] for i in loops], (first, second, sorted(new))
+                    continue
+                shared = _loops(mesh, new & best)
+                shifts = {tuple(round(h - a, 4) for h, a in zip(home[i], answer[i])) for i in shared}
+                assert len(shifts) == 1, shifts  # the shapes agree: one shift puts the answer where the corners were
+                shift, = shifts
+                for i in loops:
+                    where = tuple(a + s for a, s in zip(answer[i], shift))
+                    expected = _hand(where) if best == moved else where
+                    assert max(abs(a - b) for a, b in zip(after[i], expected)) < 1 / 1024 + 2e-4, (
+                        straighten, first, second, sorted(new), i, after[i], expected)
+        _switch()
+    _switch()
+
+
+def _two_rooms():
+    """Two cubes with a seam on every edge, as the fixture of the wall cut."""
+    from mathutils import Matrix
+
+    bm = bmesh.new()
+    for x in (0, 5):
+        bmesh.ops.create_cube(bm, size=2.0, matrix=Matrix.Translation((x, 0, 0)), calc_uvs=False)
+    for edge in bm.edges:
+        edge.seam = True
+    mesh = bpy.data.meshes.new("Two rooms")
+    bm.to_mesh(mesh)
+    bm.free()
+    obj = bpy.data.objects.new("Rooms", mesh)
+    bpy.context.scene.collection.objects.link(obj)
+    _only(obj)
+    return obj
+
+
+def _cut_wall_at(obj, xy):
+    """Move Wall UV Cut to the vertical edge at this place, then back to Object Mode."""
+    from test_envelope_debug_bridge import _enter_edge_selection
+
+    _enter_edge_selection(obj, [])
+    bm = bmesh.from_edit_mesh(obj.data)
+    edge, = (e for e in bm.edges if tuple(e.verts[0].co.xy) == xy and e.verts[0].co.z != e.verts[1].co.z)
+    edge.select_set(True)
+    bm.select_history.add(edge)
+    bmesh.update_edit_mesh(obj.data, destructive=False)
+    assert bpy.ops.hotspotuv.move_wall_cut(confirmed=True) == {"FINISHED"}
+    assert bpy.ops.object.mode_set(mode="OBJECT") == {"FINISHED"}
+
+
+def _the_wall_cut_has_its_own_options():
+    """Move Wall UV Cut builds its own options: every setting of the switches gives the same map, to the bit. The map
+    it cuts into was made with the defaults, so the one thing that differs between the runs is the switches."""
+    bpy.context.scene.hotspotuv_decal_mesh.uv_mapping_mode = "SCAFFOLD"
+    maps = []
+    for walls, corners in SWITCHES:
+        _switch()
+        obj = _two_rooms()
+        _press()
+        before = _uv(obj.data)
+        _switch(walls, corners)
+        _cut_wall_at(obj, (4., 1.))
+        mesh = obj.data
+        maps.append((_uv(mesh), _home(mesh), mesh[MODES].to_dict()))
+        assert maps[-1][0] != before and len(before) == 48  # the cut changed the map
+    assert all(each == maps[0] for each in maps), [i for i, each in enumerate(maps) if each != maps[0]]
+    _switch()
+
+
+def _a_switch_closes_the_overlay():
+    """The overlay shows the seams of the old setting: a change closes it. With none open the change is no error."""
+    from cftuv import scaffold_overlay as overlay
+
+    ctx = bpy.context
+    ctx.scene.hotspotuv_decal_mesh.uv_mapping_mode = "SCAFFOLD"
+    _room()
+    obj = ctx.active_object
+    assert overlay._active is None
+    for name in SWITCH_NAMES:
+        settings = ctx.scene.hotspotuv_decal_mesh
+        setattr(settings, name, getattr(settings, name))  # nothing open
+        assert overlay._active is None
+        assert bpy.ops.hotspotuv.structure_overlay() == {"FINISHED"}
+        assert overlay._active and obj.hide_get()
+        setattr(settings, name, not getattr(settings, name))
+        assert overlay._active is None and overlay._MASK not in ctx.view_layer
+        assert obj.select_get() and not obj.hide_get()
+        setattr(settings, name, not getattr(settings, name))  # back to the default, nothing open
+        assert overlay._active is None
+    _switch()
+
+
 if __name__ == "__main__":
     assert bpy.app.background and "--factory-startup" in sys.argv and not bpy.data.filepath
     cftuv.register()
@@ -1439,6 +1777,12 @@ if __name__ == "__main__":
         _up_is_the_vertical_of_the_scene()
         _working_map()
         _texel_density_switch()
+        _switches_cut_the_same_everywhere()
+        _switch_back_gives_the_map_back()
+        _ten_rounds_do_not_walk()
+        _quilts_keep_their_place()
+        _a_switch_closes_the_overlay()
+        _the_wall_cut_has_its_own_options()
         _no_step_leaves_half_a_press()
         _undo_overlay()
     finally:

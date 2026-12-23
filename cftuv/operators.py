@@ -1730,6 +1730,8 @@ class HOTSPOTUV_PT_Panel(bpy.types.Panel):
                 height.prop(uv, "uv_height_mode", text="")
         else:
             col.prop(uv, "keep_texel_density")
+            col.prop(uv, "walls_apart")
+            col.prop(uv, "cut_inner_corners")
             col.operator("hotspotuv.unwrap_scaffold", text="Unwrap", icon="UV").straighten_strips = False
             col.operator(
                 "hotspotuv.unwrap_scaffold", text="Unwrap + Straighten Strips", icon="SNAP_EDGE"

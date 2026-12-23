@@ -374,7 +374,10 @@ def _prepare(context, straighten_strips, *, trace=None, inspection_api=None):
         base, status, binding = _relations(context, api, roles, warnings, review, original)
         features = api.features(straighten_strips=straighten_strips)
         second = _checked(api.passes.run_pass_2_features(base, features))
-        pipeline = _checked(api.passes.run_pass_3_filters(second, api.filters(world_up=tuple(up.normalized()))))
+        switches = context.scene.hotspotuv_decal_mesh
+        options = api.filters(world_up=tuple(up.normalized()), walls_apart=switches.walls_apart,
+                              cut_inner_corners=switches.cut_inner_corners)
+        pipeline = _checked(api.passes.run_pass_3_filters(second, options))
         if review and binding.strips:
             prepared = review.prepare_quilts(api, pipeline, binding)
         else:

@@ -9,7 +9,7 @@ Rules:
 """
 
 import cmath
-from itertools import product
+from itertools import accumulate, product
 from math import cos, hypot, radians, sin
 from struct import pack, unpack
 from types import SimpleNamespace
@@ -376,6 +376,128 @@ def test_three_faces_at_one_edge_make_one_part_of_those_that_are_sewn():
     kept = {f: m.rows[f] for f in ("f1", "f2")}
     assert m.press(quilt, chart) == (("PLACE_RESHAPED", "q", ("f0",)),)
     assert {f: m.rows[f] for f in ("f1", "f2")} == kept and m.rows == _moved(_stored(chart), 90, 1., 3 + 1j)
+
+
+# ---------------------------------------------------------------------------------------- cut and sewn again, no hand
+
+LAST_FIRST = {"f0": (4, 6, 7, 5), "f1": (0, 2, 3, 1), "f2": (2, 4, 5, 3)}  # the last of the row comes first
+APART = {"y": ("f0",), "x": ("f1", "f2")}
+CIRCLES = {  # the mesh, its walls, their areas, the quilts before and with the switch, the walls that never move
+    "the larger part comes last": (_loops(3), _row(0, .75, 1, 2), (3, 1, 4), ONE, {"a": ("f0",), "b": ("f1", "f2")},
+                                   ("f1", "f2")),
+    "the larger part is sewn to another wall": (_loops(3), _row(0, .5, 1.5, 2), (1, 2, 1), APART,
+                                                {"a": ("f0", "f1"), "b": ("f2",)}, ("f1",)),
+    # What counts is the wall that places the quilt, 2 against 3, not the 3.5 of the quilt.
+    "the smaller part is sewn to another wall": (_loops(3), _row(0, .75, 1.75, 3.25), (1.5, 2, 3), APART,
+                                                 {"a": ("f0", "f1"), "b": ("f2",)}, ("f2",)),
+    "three parts": (_loops(3), _row(0, .5, 1.5, 1.75), (2, 4, 1), ONE, SPLIT, ("f1",)),
+    "two equal parts": (_loops(3), _row(0, .5, 1.5, 2.5), (1, 2, 2), APART, SPLIT, ("f1",)),
+    "of two equal parts the quilt of the second comes first": (
+        LAST_FIRST, dict(zip(("f1", "f2", "f0"), _row(0, 1, 2, 2.5).values())), (1, 2, 2), APART,
+        {"a": ("f0", "f2"), "b": ("f1",)}, ("f1",)),
+    # The middle quilt makes room for the first wall. The last wall gives way to it, or the two push each other in turn.
+    "the smaller part waits for the larger one": (_loops(4), _row(0, 1, 2, 3, 3.5), (2, 2, 2, 1), {
+        "x": ("f0", "f1"), "y": ("f2", "f3")}, {"a": ("f0",), "b": ("f1", "f2"), "c": ("f3",)}, ("f0",)),
+    # Equal is no chain: the first wall is equal to the second one only, and the last is the largest.
+    "equal to the largest": (_loops(3), _row(0, 1, 2, 3), (1 - 1.8e-4, 1 - .9e-4, 1), ONE, SPLIT, ("f1",)),
+}
+
+
+def _laid(quilts, walls):
+    """The layout gives every quilt a place of its own."""
+    return {f: tuple((u - min(p[0] for g in faces for p in walls[g]) + 8 * k, v) for u, v in walls[f])
+            for k, faces in enumerate(quilts.values()) for f in faces}
+
+
+def _circles(loops, walls, areas, off, on, hand):
+    """The map before, and ten rounds of "the switch, a press, the switch back, a press"."""
+    m, rounds = _Map(loops, off, _laid(off, walls), areas=areas), []
+    m.rows = first = _moved(m.rows, **hand)
+    for _ in range(10):
+        assert m.press(on, _laid(on, walls), areas=areas) == ()
+        cut = m.rows
+        assert m.press(off, _laid(off, walls), areas=areas) == ()
+        rounds.append((cut, m.rows))
+    return first, rounds
+
+
+@pytest.mark.parametrize("hand", (dict(), dict(angle=90, shift=5 + 1j), dict(shift=-8j, mirrored=True),
+                                  dict(angle=37, size=.7, shift=3.3 + 1.7j)), ids=str)
+@pytest.mark.parametrize("name", CIRCLES)
+def test_a_quilt_cut_and_sewn_again_does_not_walk_by_the_gap(name, hand):
+    # The sewn quilt goes where its largest part lies. Pushed off a smaller one, that part made a place of the gap.
+    loops, walls, areas, off, on, still = CIRCLES[name]
+    first, rounds = _circles(loops, walls, dict(zip(loops, areas)), off, on, hand)
+    # No map holds an oblique turn exactly: there a rounding error is left, and it does not add up.
+    alike = _near if "size" in hand else lambda a, b, faces=None: all(_bits(a)[f] == _bits(b)[f] for f in faces or a)
+    # The first cut finds the quilts where the layout put them, the second one where the first round left them.
+    assert all(alike(cut, rounds[1][0]) and alike(rows, rounds[0][1]) for cut, rows in rounds[1:])
+    assert all(alike(rows, first, still) for rows in rounds[0])
+    assert still not in on.values() or all(_bits(rounds[0][0])[f] == _bits(first)[f] for f in still)
+    assert rounds[0][0] != rounds[0][1] and alike(rounds[0][1], first, off.get("x"))
+
+
+def test_two_equal_parts_turned_and_forty_metres_away_are_cut_like_the_ones_at_zero():
+    # The rounding of the mesh makes the second wall the larger one there. Neither the cut nor the seam may follow it.
+    found = []
+    for angle, east in ((0., 0.), (37., 40.)):
+        at = [v.position for v in _street(angle, east, (0., 1., 4., 7.)).vertices.values()]  # bottom and top by turns
+        wide = [hypot(*(x - y for x, y in zip(at[k], at[k + 2]))) for k in (0, 2, 4)]
+        areas = {f"f{k}": unpack("f", pack("f", 4. * w))[0] for k, w in enumerate(wide)}
+        walls = _row(0, *accumulate(w / 4 for w in wide))
+        found.append((areas, *_circles(_loops(3), walls, areas, APART, SPLIT, {})))
+    (here, first, rounds), (there, _, far) = found
+    assert here["f1"] == here["f2"] and 0 < there["f2"] - there["f1"] < 1e-5 * there["f2"]
+    for one, other in zip(rounds, far):
+        assert one == rounds[0] and other == far[0]
+        assert one[0]["f1"] == first["f1"] and one[1] == first
+        for rows, turned in zip(one, other):
+            assert all(p == pytest.approx(q, abs=5e-6) for f in rows for p, q in zip(rows[f], turned[f]))
+
+
+def test_of_three_parts_that_meet_the_largest_keeps_its_bits_and_the_next_one_makes_room_first():
+    # A roof of three triangles: each has an edge with both others. In the mesh the smallest comes first.
+    chart = {"f0": ((0., 0.), (4., 0.), (1., .5)), "f1": ((4., -0.), (0., 4.), (1., .5)),
+             "f2": ((0., 4.), (0., 0.), (1., .5))}
+    m = _Map({"f0": (0, 1, 3), "f1": (1, 2, 3), "f2": (2, 0, 3)}, ONE, chart)
+    m.press(SPLIT, {f: tuple((u + 0., v + 0.) for u, v in row) for f, row in chart.items()})
+    assert _bits(m.rows)["f1"] == _bits(chart)["f1"]  # the zero of the user too
+    assert m.rows["f2"] == _moved(chart, shift=1 / 1024)["f2"] and m.rows["f0"] == _moved(chart, shift=2 / 1024)["f0"]
+
+
+def test_a_quilt_that_nobody_cut_stays_though_a_larger_part_grew_onto_its_bank():
+    # The wall f1 grows to the left, up to the bank of f0, while the seam before f3 opens.
+    walls = _row(0, .5, 1.5, 2.5, 2.75)
+    m = _Map(_loops(4), {"w": ("f0",), "x": ("f1", "f2", "f3")}, {f: walls[f] if f == "f0" else tuple(
+        (u + .25, v) for u, v in walls[f]) for f in walls})
+    before = m.rows
+    grown = _row(0, .5, 1.75, 2.75, 3.)
+    m.press({"w": ("f0",), "a": ("f1", "f2"), "b": ("f3",)}, grown)
+    assert m.rows["f0"] == before["f0"]
+    assert m.rows["f1"] == _moved(_stored(grown), shift=1 / 1024)["f1"]
+
+
+def test_a_new_quilt_that_lands_on_a_part_of_a_cut_one_gives_way():
+    walls = _stored(_row(0, 1, 3, 4))
+    m = _Map(_loops(3), {"x": ("f0", "f1"), "n": ("f2",)}, walls)
+    m.rows, m.home = {**walls, "f2": ((0., 0.),) * 4}, {**m.home, "f2": ((0., 0., 0.),) * 4}
+    assert m.press(SPLIT, walls) == (("PLACE_NEW", "c", None),)
+    assert m.rows == {**_moved(walls, shift=1 / 1024), "f1": walls["f1"]}  # the larger part stays, both others make room
+
+
+@pytest.mark.parametrize("columns, off, bare, on, gives_way", (
+    ((0, 1, 3, 4, 5), {"x": ("f0", "f1"), "w": ("f2", "f3")}, "f2",
+     {"a": ("f0",), "b": ("f1",), "w": ("f2", "f3")}, "b"),
+    ((0, 2, 3, 4), {"x": ("f0", "f1"), "n": ("f2",)}, "f2", {"a": ("f0",), "b": ("f1", "f2")}, "b"),
+    ((0, .5, 1.5, 3.5), {"y": ("f0",), "x": ("f1", "f2")}, None, {"a": ("f0", "f1"), "b": ("f2",)}, "a"),
+), ids=("a wall without a home is no loss", "nor does it make up for a lost one", "nor does a whole old quilt"))
+def test_a_cut_quilt_is_one_that_lost_a_wall_whatever_it_took(columns, off, bare, on, gives_way):
+    # The user laid the walls edge to edge and the answer is that very row. The uncut quilt or the larger part stays.
+    walls = _stored(_row(*columns))
+    m = _Map(_loops(len(walls)), off, _laid(off, walls))
+    m.rows, m.home = walls, {f: ((0., 0., 0.),) * 4 if f == bare else row for f, row in m.home.items()}
+    m.press(on, walls)
+    assert m.rows == _moved(walls, shift=1 / 1024, only=on[gives_way])
 
 
 # ---------------------------------------------------------------------------------------------- the frame, the scale
