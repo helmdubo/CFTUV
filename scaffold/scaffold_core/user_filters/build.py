@@ -332,7 +332,7 @@ def with_line_directives(filters: FilterSnapshot, source, topology) -> FilterSna
         edges = tuple(e for e in topology.chains[chain_id].source_edge_ids if e in marked)
         on_chains.update(edges)
         wall = [use for use in sides if use.patch_id in walls]
-        if len(sides) == 2 and len(wall) == 1:
+        if len(sides) == 2 and wall:
             sides = wall
         lines += [LineDirective(use.id, edges) for use in sides if edges]
     notes = filters.diagnostics
