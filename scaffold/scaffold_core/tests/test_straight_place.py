@@ -221,9 +221,8 @@ def test_a_line_moves_corners_in_its_quilt_only_and_not_the_foot(monkeypatch):
     # The height of a quilt is read from the map of this press, and there a refused line moved nothing.
     asked = []
     monkeypatch.setattr(height_layout, "moved_corners", lambda *args: asked.append(args[2:]) or set())
-    press = _laid(source, "U", UP)
-    laid, = (outcome for outcome in press.result.line_outcomes if not outcome.reason)
-    assert asked == [(laid.source_edge_ids, {laid.island_id})]
+    make_height_layout(source, result, mode="NEAREST", matrix_world=IDENTITY, up=UP)
+    assert asked == [(line.source_edge_ids, {line.island_id})]
 
 
 def test_only_the_quilt_with_a_laid_line_is_asked_about_it(monkeypatch):
