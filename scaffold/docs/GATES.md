@@ -28,7 +28,7 @@
   пустая проверка в `test_a_form_between_two_measured_lengths_is_refused_by_name`; переходы от фаски по метке (`frame_transitions`); MEDIUM вместе с немечеными гранями; `ordered=` и `_improved` в `quilt_fill._profile`;
   в `_verify` пояса в `coupled` и квилт вне плана в `unmeasured`; в `retain_quilt_uvs` `source_degenerate`; `RELIEF_STATION_MOVED`;
 - отчёт нажатия называет каждую отдельную фаску, без предела длины строки (`BEVEL_JOIN_APART_BY_USER`);
-- Move Wall UV Cut отказывает у стены, которую сдвинули руками (`WALL_CUT_UV_EDITED`): мог бы сохранять место (раздел 2.2, Place);
+- Move Wall UV Cut отказывает у стены с записью разреза, которую сдвинули руками (`WALL_CUT_UV_EDITED`): мог бы сохранять место (раздел 2.2, Place);
 - слой 1: ребро грани с чужой вершиной даёт безымянный `KeyError` (из Blender такой вход не приходит);
 - квилт только с `reference_rows` связан с семьёй по высоте, но может взять прежнюю карту (`_verify`, `coupled`);
 - `tools/blender_scaffold_facade.py` и `blender_scaffold_variants.py`: KeyError на квилте из плоских граней.
