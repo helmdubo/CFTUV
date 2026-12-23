@@ -642,7 +642,7 @@ def test_a_press_on_the_working_map_writes_into_it(host, straighten):
     assert _verdicts(capture) == dict(plain="RETAINED", profile="ACCEPTED")
     args, options = h.api.place.call_args
     assert args == (h.raw.source_snapshot, h.result, dict(plain=False, profile=False), {"f0": [(7., 8.)]},
-                    {"f0": [(3., 4.)]}, {"f0": [(3., 3., 1.)]}, {"f0": .5}, 1.) and options == dict(retained=["plain"], density=False)
+                    {"f0": [(3., 4.)]}, {"f0": [(3., 3., 1.)]}, {"f0": .5}, 1.) and options == dict(retained=["plain"], density=False, said=())
     assert h.layers.events == ["new", "write", "remove"]  # the answer is checked beside the map, never in it
     render, artist = h.layers
     assert (render.name, render.active_render, render.uv) == ("Render", True, (1., 2.))
@@ -670,6 +670,17 @@ def test_the_switch_of_the_texel_density_reaches_the_place(host, keep):
     h.ctx.scene.hotspotuv_decal_mesh.keep_texel_density = keep
     h.build(False, None)
     assert h.api.place.call_args.kwargs["density"] is keep
+
+
+@pytest.mark.parametrize("straighten", [False, True])
+def test_the_faces_whose_word_changed_reach_the_place(host, straighten):
+    from cftuv import scaffold_uv_operator as uv
+
+    h = host("plain", working=True)
+    uv._build(h.ctx, straighten, said=["f0"])
+    assert h.api.place.call_args.kwargs["said"] == ["f0"]
+    uv._build(h.ctx, straighten)  # Unwrap itself changes no word
+    assert h.api.place.call_args.kwargs["said"] == ()
 
 
 @pytest.mark.parametrize("notes, level, line", [

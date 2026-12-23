@@ -93,7 +93,7 @@ def _relations(context, api, roles, warnings, review=None, source=None):
     return base, scaffold_bevel.status(binding, roles, added), binding
 
 
-def _build(context, straighten_strips, *, capture=None):
+def _build(context, straighten_strips, *, capture=None, said=()):
     from .envelope_production_operator import _session
 
     obj = context.active_object
@@ -107,7 +107,7 @@ def _build(context, straighten_strips, *, capture=None):
     if capture is not None:
         from .scaffold_bevel import UVTrace
         trace = UVTrace(capture)
-    return _unwrap(context, straighten_strips, trace)
+    return _unwrap(context, straighten_strips, trace, said)
 
 
 def with_bevel_roles(context, action, *, trace=None):
@@ -306,7 +306,7 @@ def _apart_lines(notes, patches):
     return lines
 
 
-def _placed(api, mesh, plan, result, info, name, working, scale, density):
+def _placed(api, mesh, plan, result, info, name, working, scale, density, said):
     """What the home and the map will hold, by attribute, and what the report says of the place. Writes nothing."""
     def rows(key, width):
         points = list(zip(*[iter(_read(mesh, key))] * width))
@@ -318,7 +318,7 @@ def _placed(api, mesh, plan, result, info, name, working, scale, density):
         placed, home, notes = api.place(
             plan.context.source_snapshot, result, {key: row["aligned"] for key, row in info["layout"]["charts"].items()},
             placed, rows(working, 2), rows(hidden, 3), {f"f{p.index}": p.area for p in mesh.polygons}, scale,
-            retained=[key for key, row in info["quality"].items() if row["verdict"] == "RETAINED"], density=density)
+            retained=[key for key, row in info["quality"].items() if row["verdict"] == "RETAINED"], density=density, said=said)
     elif hidden in mesh.attributes and hidden not in _homes(mesh):
         raise ValueError(f"SCAFFOLD_UV_HOME_NAME_TAKEN {hidden}")
     return {key: array("f", [x for p in mesh.polygons for point in table[f"f{p.index}"] for x in point])
@@ -391,7 +391,7 @@ def _prepare(context, straighten_strips, *, trace=None, inspection_api=None):
     return with_bevel_roles(context, read, trace=trace)
 
 
-def _unwrap(context, straighten_strips, trace):
+def _unwrap(context, straighten_strips, trace, said):
     obj = context.active_object
     mesh = obj.data
     _, scale = bridge.height_settings(context)
@@ -436,7 +436,7 @@ def _unwrap(context, straighten_strips, trace):
         if curved:
             warnings.append(f"{len(curved)} strips not straightened: {', '.join(curved[:3])}")
         issues = _verify(api, mesh, plan, result, info, notes, trace)
-        written, (lines, scaled) = _placed(api, mesh, plan, result, info, name, working, scale, density)
+        written, (lines, scaled) = _placed(api, mesh, plan, result, info, name, working, scale, density, said)
         broken = _broken_lines(info["quality"])
         warnings[:0] = broken + lines
         warnings.extend(issues)
