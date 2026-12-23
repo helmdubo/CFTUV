@@ -244,11 +244,11 @@ def read_self_seams(mesh, result):
                                   measure_self_seams(result, coords), strict=True)]
 
 
-def _corners(mesh, faces):
-    """The face, the vertex and the UV of every loop of these faces in the active map."""
+def _corners(mesh, result):
+    """The face, the vertex and the UV of every loop of the quilts in the active map."""
     uv = mesh.uv_layers.active.uv
     return {i: (f, mesh.loops[i].vertex_index, tuple(uv[i].vector))
-            for f in faces for i in mesh.polygons[_polygon_index(f)].loop_indices}
+            for f in result.patch_by_source_face for i in mesh.polygons[_polygon_index(f)].loop_indices}
 
 
 def read_lines(mesh, result, info):
@@ -257,7 +257,7 @@ def read_lines(mesh, result, info):
     A path that was not laid keeps its reason. LINE_REPAIR_LOST, straight: the faces the slope repair of its quilt stood
     for. LINE_NOT_STRAIGHT: the verdict of the quilt and the line of its fill; a BROKEN quilt has no good map for a line.
     """
-    standing = set().union(*standing_lines(result, _corners(mesh, result.patch_by_source_face)).values())
+    standing = set().union(*standing_lines(result, _corners(mesh, result)).values())
     lines = [(number in standing, line, info["quality"][line.island_id], info["lost_slopes"].get(line.island_id, ()))
              for number, line in enumerate(result.line_outcomes)]
     return [(line, line.reason, ()) if line.reason else
@@ -363,7 +363,7 @@ def _measure_charts(mesh, result, island_ids, *, fill=None):
         raw = []
         cells = [tuple(tri.loops) for tri in mesh.loop_triangles]
         if getattr(result, "line_outcomes", ()):
-            cells = turn_diagonals(result, _corners(mesh, faces), cells)
+            cells = turn_diagonals(result, _corners(mesh, result), cells)
 
         def triangles():
             for index, (tri, loops) in enumerate(zip(mesh.loop_triangles, cells)):

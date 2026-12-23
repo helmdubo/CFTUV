@@ -8,9 +8,8 @@ Rules:
   slides along its own line; every other node divides the path by measured length.
 - A corner of the surface beside a run that stands in the solve ends the path. Where no run stands, a turn as large is a
   bend of the wave: the path goes on, and its outcome names the vertex.
-- The other sides of a patch with a line hold. What the solve left open takes its place from the rigid frame.
-- A line stands in a map if it is straight there within two steps of storage: the written map says what became of it.
-  A triangle that is flat on a standing line is taken over the other diagonal, in the fill and in the check alike.
+- The other sides of a patch with a line hold, where the solve or else the rigid frame puts them. One with no place refuses.
+- A line stands in a map if it is straight there within two steps of storage. A triangle flat on it takes the other diagonal.
 """
 
 from __future__ import annotations
@@ -129,6 +128,7 @@ def _places(paths, quilt):
             if side:
                 places[node] = _crossing(side, chords[path])
     known = at.keys() | {node for on in nodes.values() for node in on}
+    free = [run for run, pair in ends.items() if not known >= {*pair}]
     for path, on in nodes.items():
         p, q = places[on[0]], places[on[-1]]
         dx, dy = q[0] - p[0], q[1] - p[1]
@@ -145,9 +145,8 @@ def _places(paths, quilt):
                 places[on[k]] = ax + share * (bx - ax), ay + share * (by - ay)
         if not all(same_place((x, y), _crossing(((x, y), (x - dy, y + dx)), (p, q))) for x, y in map(places.get, on)):
             names.setdefault(path, "LINE_BRANCHES")  # it shares a stretch with a path that leaves it for another end
-        patches = {runs[run].patch_id for node in on for run in quilt.beside[node] if {*on} >= {*ends[run]}}
-        if any((runs[run].patch_id in patches or run in quilt.standing) and not known >= {*ends[run]}
-               for node in on for run in quilt.beside[node]):
+        patches = _beside([path], ends, runs)
+        if any(runs[run].patch_id in patches or run in quilt.standing and {*on} & {*ends[run]} for run in free):
             names.setdefault(path, "LINE_SIDE_FREE")
     return places, names
 
@@ -175,10 +174,10 @@ def _with_lines(quilt, lines, places):
     held = dict.fromkeys(node for run, e in runs.items() if e.patch_id in patches for node in ends[run])
     moved = {node: place for node, place in {**{node: at[node] for node in held if node in at}, **places}.items()
              if node not in quilt.solved or not same_place(place, at[node])}
-    on_line, framed = {run for path in lines for run in path}, skeleton.frame_coordinates.get("AXIS_A", {}).keys()
+    on_line = {run for path in lines for run in path}
     released = {run: kind for run, kind in quilt.standing.items() if moved.keys() & ends[run]}
     straight = {run for run in ends if run in on_line and run not in quilt.standing
-                or run in quilt.oblique and runs[run].patch_id in patches and framed >= {*ends[run]}}
+                or run in quilt.oblique and runs[run].patch_id in patches}
     roles, vectors, at, new = {**skeleton.axis_role_by_run}, {**skeleton.bridge_vector_by_run}, at | moved, {}
     for run in [run for run in ends if run in released or run in straight]:
         (x, y), (u, v) = map(at.get, ends[run])
@@ -204,13 +203,11 @@ def _sites(run):
 
 def held_sites(result):
     """The sites, by patch and occurrence, that hold in the fill: of every side of the patches beside a laid path."""
-    held = set()
-    for quilt in result.constraints:
-        paths = [line.run_ids for line in result.line_outcomes if line.island_id == quilt.island_id and not line.reason]
-        patches = _beside(paths, {run.run_id: (run.start.node_id, run.end.node_id) for run in quilt.runs},
-                          {run.run_id: run.start for run in quilt.runs})
-        held.update(site for run in quilt.runs if run.start.patch_id in patches for site in _sites(run))
-    return held
+    runs = {run.run_id: run for quilt in result.constraints for run in quilt.runs}
+    patches = _beside([line.run_ids for line in result.line_outcomes if not line.reason],
+                      {key: (run.start.node_id, run.end.node_id) for key, run in runs.items()},
+                      {key: run.start for key, run in runs.items()})
+    return {site for run in runs.values() if run.start.patch_id in patches for site in _sites(run)}
 
 
 def standing_lines(result, corners):
@@ -237,8 +234,7 @@ def standing_lines(result, corners):
 
 
 def turn_diagonals(result, corners, cells):
-    """The triangles of a map, by their corners, each one flat on a standing line taken over the other diagonal of its
-    face, towards a corner off the line. Without such a diagonal the face is flat, and that is for the check to say."""
+    """The triangles of a map by their corners, each one flat on a standing line taken over its other diagonal, off the line."""
     on, cells = standing_lines(result, corners), list(cells)
     flat = {k for k, cell in enumerate(cells) if set.intersection(*(on.get(corner, set()) for corner in cell))}
     beside = {edge: k for k, cell in enumerate(cells) for edge in zip(cell, cell[1:] + cell[:1])}
@@ -250,7 +246,6 @@ def turn_diagonals(result, corners, cells):
             if j in flat:
                 c, = {*cells[j]} - {a, b}
                 cells[k], cells[j] = (c, b, tip), (c, tip, a)
-                beside |= {(c, b): k, (tip, c): k, (c, tip): j, (tip, a): j}
                 flat.remove(j)
                 ready += k, j
                 break

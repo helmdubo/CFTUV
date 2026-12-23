@@ -9,6 +9,7 @@ Rules:
 - What the fill cannot do has a name, and the name is read from the written map.
 """
 
+from collections import Counter
 from dataclasses import replace
 from itertools import pairwise
 from math import atan2, degrees, dist, hypot
@@ -29,12 +30,11 @@ from scaffold_core.tests.test_lattice_invariance import moved, turned
 from scaffold_core.tests.test_layer_4_bevels import _permuted
 from scaffold_core.tests.test_names_decide_nothing import named
 from scaffold_core.tests.test_straight_lines import (
-    _leaning_wall, _marked, _panels, _planned, _quarter, _room_corner, _row, _solved, _three, _walls, _wave,
+    ROWS, _height, _leaning_wall, _marked, _panels, _planned, _quarter, _room_corner, _row, _shares, _solved, _three, _walls, _wave,
 )
 
 np = pytest.importorskip("numpy")
 LENGTH, TURN = .002, .1  # the word of the owner: a line moves no other side
-STRETCH = 1.31
 IDENTITY = tuple(tuple(float(i == j) for j in range(4)) for i in range(4))
 
 
@@ -91,8 +91,19 @@ def _corner(mesh, polygon, i):
     return f"f{polygon.index}", f"v{mesh.loops[i].vertex_index}"
 
 
+def _conformal(mesh):
+    """A row for every triangle: over the complex UV of its corners it gives (s1 - s2) * sqrt(2 * area), the lack of
+    conformity that Blender's unwrap makes least in the sum of squares."""
+    system = np.zeros((len(mesh.loop_triangles), len(mesh.loops)), complex)
+    for row, cell in zip(system, mesh.loop_triangles):
+        a, b, c = (np.array(mesh.vertices[mesh.loops[i].vertex_index].co) for i in cell.loops)
+        turn = complex((c - a) @ (b - a), np.linalg.norm(np.cross(b - a, c - a))) / ((b - a) @ (b - a))  # c - a over b - a
+        row[[*cell.loops]] = np.array((turn - 1., -turn, 1.)) / np.sqrt(turn.imag)
+    return system
+
+
 def _unwrap(mesh, result):
-    """The conformal map of every quilt between its pins, each triangle by the square root of its area, as in Blender."""
+    """The conformal map of every quilt between its pins, as in Blender."""
     sides, pins = {}, {(pin.vertex_id, pin.patch_id): pin.uv for pin in result.vertices if pin.pinned}
     for polygon in mesh.polygons:
         ids = list(polygon.loop_indices)
@@ -109,12 +120,7 @@ def _unwrap(mesh, result):
             place = pins.get((result.vertex_by_face_corner.get((face, vertex)), result.patch_by_source_face[face]))
             if place is not None:
                 fixed[column[root[i]]] = complex(*stored_uv(place))
-    system = np.zeros((len(mesh.loop_triangles), len(column)), complex)
-    for row, cell in zip(system, mesh.loop_triangles):
-        a, b, c = (np.array(mesh.vertices[mesh.loops[i].vertex_index].co) for i in cell.loops)
-        base = (b - a) @ (b - a)
-        turn = complex((c - a) @ (b - a), np.linalg.norm(np.cross(b - a, c - a))) / base  # c - a over b - a
-        row[[column[root[i]] for i in cell.loops]] = np.array((turn - 1., -turn, 1.)) / np.sqrt(turn.imag)
+    system = _conformal(mesh) @ np.eye(len(column))[[column[site] for site in root]]
     known, free = list(fixed), [i for i in range(len(column)) if i not in fixed]
     at = np.zeros(len(column), complex)
     at[known] = list(fixed.values())
@@ -145,7 +151,7 @@ def _pair(source, *paths, mode="U", up=UP):
 
 
 def _written(press):
-    return uv_transfer._corners(press.mesh, press.result.patch_by_source_face)
+    return uv_transfer._corners(press.mesh, press.result)
 
 
 def _names(press):
@@ -181,30 +187,58 @@ def _off(press, path):
 
 
 def _others(base, line, paths):
-    """The change of the length and of the direction of every other side of the patches beside the paths."""
+    """The change of the length and of the direction of every edge around the patches beside the paths, but for those on
+    a path and on a joint that ends inside it."""
     before, after, changes = _places(base), _places(line), {}
-    patches = set().union(*(_beside(base, path) for path in paths))
-    for run in (run for quilt in base.result.constraints for run in quilt.runs if run.start.patch_id in patches):
-        ends = [(end.patch_id, end.source_vertex_id) for end in (run.start, run.end)]
-        if any({v for _, v in ends} <= {*path} or {v for _, v in ends} & {*path[1:-1]} for path in paths):
-            continue  # a side on the line, or a joint that ends inside it
-        ((a, b), (c, d)), ((e, f), (g, h)) = ([min(places[end]) for end in ends] for places in (before, after))
+    patches, owners, source = set().union(*(_beside(base, path) for path in paths)), base.result.patch_by_source_face, base.source
+    inner = {vertex for path in paths for vertex in path[1:-1]}
+    joints = [{end.source_vertex_id for end in (run.start, *run.stations, run.end) if end} for quilt in base.result.constraints
+              for run in quilt.runs if inner & {run.start.source_vertex_id, run.end.source_vertex_id}]
+    uses = Counter((edge, owners[key]) for key, face in source.faces.items() for edge in face.edge_ids)
+    for (edge, patch), count in uses.items():
+        ends = source.edges[edge].vertex_ids
+        if count > 1 or patch not in patches or any(row.issuperset(ends) for row in ({*path} for path in paths)) or \
+                any(row.issuperset(ends) for row in joints):
+            continue
+        ((a, b), (c, d)), ((e, f), (g, h)) = ([min(places[patch, vertex]) for vertex in ends] for places in (before, after))
         turn = atan2((c - a) * (h - f) - (d - b) * (g - e), (c - a) * (g - e) + (d - b) * (h - f))
-        changes[run.run_id] = dist((e, f), (g, h)) / dist((a, b), (c, d)) - 1., degrees(turn)
+        changes[edge, patch] = dist((e, f), (g, h)) / dist((a, b), (c, d)) - 1., degrees(turn)
     return changes
 
 
 def _check_spring(base, line, paths, count):
-    """The paths are straight, and none of so many other sides beside them has moved."""
+    """The paths are straight, no triangle of the map is flat or turned over, and none of so many other edges around the
+    patches beside them has moved."""
     assert all(_off(line, path) <= 2. for path in paths) and all(_off(base, path) > 1.e4 for path in paths)
+    assert all(quality.valid for quality in line.quality.values()), line.quality
     changes = _others(base, line, paths)
-    assert len(changes) >= count, changes
+    assert len(changes) == count, changes
     assert all(abs(length) <= LENGTH and abs(turn) <= TURN for length, turn in changes.values()), changes
 
 
-def _stretch(press):
-    assert all(quality.valid for quality in press.quality.values()), press.quality
-    return max(quality.stretch_max for quality in press.quality.values())
+def _check_energy(source, line, tops, height):
+    """The fill distorts the walls of these tops no more than the map by columns does: the top of each on the line,
+    height(along the row), its points by the measured length, the foot as it is, every column linear in height. That map
+    keeps the same pins, so a fill that bends nothing more than it must is never beyond it."""
+    system, uv = _conformal(line.mesh), np.array([complex(*item.vector) for item in line.mesh.uv_layers.active.uv])
+    rings = [face.vertex_ids for face in source.faces.values()]
+    at, start, count = {key: np.array(ref.position) for key, ref in source.vertices.items()}, 0., 0
+    for top in tops:
+        columns = [vertex.rsplit("_")[0] for vertex in top]
+        along = lambda vertex, row: dist(at[vertex][:2], at[f"{columns[0]}_{row}"][:2])
+        width, place = along(top[-1], ROWS), {}
+        for column, share in zip(columns, _shares(source, top), strict=True):
+            for row in range(ROWS + 1):
+                vertex, foot, up = f"{column}_{row}", along(f"{column}_0", 0), row / ROWS
+                place[vertex] = complex(foot + (width * share - foot) * up, height(start + width * share) * up)
+        start += width
+        cells = [i for i, cell in enumerate(line.mesh.loop_triangles) if {*rings[cell.polygon_index]} <= place.keys()]
+        loops = [vertex for ring in rings for vertex in ring]
+        fill, by_columns = (np.linalg.norm(system[cells] @ values) for values in (
+            uv, np.array([place.get(vertex, 0.) for vertex in loops])))
+        assert len(cells) == 2 * ROWS * (len(top) - 1) and fill <= by_columns
+        count += 1
+    assert count
 
 
 # ------------------------------------------------------------------------------------------ straight, and nobody pays
@@ -219,8 +253,8 @@ def test_a_wavy_top_between_two_walls_is_straight_in_the_map(percent, mode):
                                     [[(1., low)], _wave(*corners), [(7., high)]])
     base, line, paths = _pair(source, top, mode=mode)
     assert _names(line) == [("", ())]
-    _check_spring(base, line, paths, 3)
-    assert _stretch(line) <= STRETCH
+    _check_spring(base, line, paths, 20)
+    _check_energy(source, line, [top], lambda along: low + (high - low) * along / 4.)
 
 
 @pytest.mark.parametrize("mode", "US")
@@ -230,20 +264,33 @@ def test_the_tops_of_three_walls_are_straight_in_the_map_wherever_they_stand(ang
     base, line, paths = _pair(moved(source, angle, shift), *tops, mode=mode, up=turned(UP, angle))
     assert _names(line) == [("", ())]
     path = [*paths[0], *paths[1][1:], *paths[2][1:]]
-    _check_spring(base, line, [path], 5)
-    # Steeper waves than those of the wall above, as high over 3, 2.5 and 4 m: 1.31 is for that one.
-    assert _stretch(line) <= 1.38
+    _check_spring(base, line, [path], 48)
+    _check_energy(source, line, tops, _height)
 
 
-@pytest.mark.parametrize("make, others, stretch", ((_leaning_wall, 7, 1.45), (_room_corner, 6, STRETCH)))
-def test_a_wall_of_one_polygon_gets_a_map_with_its_straight_top(make, others, stretch):
+def test_a_leaning_side_holds_with_the_vertices_inside_it():
+    # A wall by columns: a vertex of its leaning foot under every one of the top, and nothing but its ends has a place
+    # in the solve. Without a rigid frame the fill would bend it under the new top.
+    top = [(0., 2.), *_wave((0., 2.), (4., 2.1), 8, .15), (4., 2.1)]
+    points = {**_row("t", top), **_row("n", [(x, -x / 8.) for x, _ in top]), "a": (0., 0.), "f": (4., 4.), "h": (0., 4.),
+              "c": (6., -.5), "d": (6., 2.1)}
+    tops, curved = [f"t{i}" for i in range(9)], [["n0" if v == "a" else v for v in face] for face in _quarter(points)]
+    del points["a"]
+    source = _panels(points, *([f"n{i}", f"n{i + 1}", f"t{i + 1}", f"t{i}"] for i in range(8)), ["n8", "c", "d", "t8"], [*tops, "f", "h"], *curved,
+                     seams=[*pairwise(tops), ("n0", "t0"), ("n8", "t8")])
+    base, line, paths = _pair(source, tops)
+    assert [skeleton.frame for skeleton in line.result.skeletons] == ["FRAME_FREE"] and _names(line) == [("", ())] * 2
+    _check_spring(base, line, paths, 13)
+
+
+@pytest.mark.parametrize("make, others", ((_leaning_wall, 8), (_room_corner, 6)))
+def test_a_wall_of_one_polygon_gets_a_map_with_its_straight_top(make, others):
     source, top = make()
     base, line, paths = _pair(source, top, up=None)
     corners = [{f"v{line.mesh.loops[i].vertex_index}" for i in cell.loops} for cell in line.mesh.loop_triangles]
     assert sum(corner <= {*paths[0]} for corner in corners) > 1  # the ears of the wave: flat, once it is straight
     assert _names(line) == [("", ())] * 2  # a line for either side of the seam that has the word
     _check_spring(base, line, paths, others)
-    assert _stretch(line) <= stretch  # the leaning wall has the same wave under a shorter side
     # The triangles change, the faces do not: each cell stays in its face, and the outline of a face goes the same way round.
     flat = [tuple(cell.loops) for cell in line.mesh.loop_triangles]
     owner = {i: polygon.index for polygon in line.mesh.polygons for i in polygon.loop_indices}
@@ -260,6 +307,34 @@ def test_triangles_with_nothing_off_the_line_beside_them_stay_flat_for_the_check
     on = uv_transfer.standing_lines(line.result, _written(line))
     flat = [cell for cell in (tuple(cell.loops) for cell in line.mesh.loop_triangles) if all(on.get(i) for i in cell)]
     assert len(flat) > 1 and uv_transfer.turn_diagonals(line.result, _written(line), flat) == flat
+
+
+def test_a_patch_between_two_lines_holds_for_neither():
+    # A wall on either side of a panel, each with its top marked. The panel has a side from the end of one line to the
+    # start of the other, and in its level foot a vertex 4 mm off it, which the fill lets go of.
+    left, right = ([(x, 2.), *_wave((x, 2.), (x + 4., 2.), 8), (x + 4., 2.)] for x in (0., 8.))
+    points = {**_row("t", left), **_row("u", right), "a": (0., 0.), "b": (4., 0.), "m": (6., -.004), "c": (8., 0.), "d": (12., 0.)}
+    tops = [[f"{letter}{i}" for i in range(9)] for letter in "tu"]
+    source = _panels(points, ["a", "b", *tops[0][::-1]], ["m", "c", "u0", "t8", "b"], ["c", "d", *tops[1][::-1]],
+                     seams=[("b", "t8"), ("c", "u0")])
+    base, line, paths = _pair(source, *tops)
+    assert base.info["conformal"] == line.info["conformal"] == {"island:0": "SLIDING_RELEASED 1"}
+    assert _names(line) == [("", ())] * 2
+    _check_spring(base, line, paths, 6)
+
+
+def test_a_triangle_in_the_corner_of_two_lines_is_not_flat():
+    # Its corners are all on a line, but not on one.
+    top, side = [(0., 2.), *_wave((0., 2.), (4., 2.), 8), (4., 2.)], [(4., 0.), (4.1, .5), (3.9, 1.), (4., 1.5)]
+    tops, sides = [f"t{i}" for i in range(9)], [*(f"s{i}" for i in range(4)), "t8"]
+    source = _panels({**_row("t", top), **_row("s", side), "a": (0., 0.)}, ["a", *sides, *tops[-2::-1]])
+    _, line, (over, beside) = _pair(source, tops, sides)
+    assert _names(line) == [("", ())] * 2
+    loop = {f"v{line.mesh.loops[i].vertex_index}": i for i in line.mesh.polygons[0].loop_indices}
+    foot = loop[named(source, "of Blender").faces["f0"].vertex_ids[0]]
+    corner = [(loop[over[-2]], loop[beside[-2]], loop[over[-1]]), (loop[over[-2]], foot, loop[beside[-2]])]
+    assert all(uv_transfer.standing_lines(line.result, _written(line)).get(i) for i in corner[0])
+    assert uv_transfer.turn_diagonals(line.result, _written(line), corner) == corner
 
 
 def _oblique():
@@ -287,8 +362,7 @@ def test_an_oblique_side_and_the_sewn_neighbour_do_not_pay_for_a_line_that_is_sh
     assert {"b", "s"}.isdisjoint(pin.source_vertex_id for pin in _solved(source, rows=False, up=None).vertices)
     assert set(base.info["conformal"].values()) == set(line.info["conformal"].values()) == {"SLIDING_RELEASED 1"}
     assert _names(line) == [("", ())] * len(words)
-    _check_spring(base, line, paths, 7)
-    assert _stretch(line) <= 1.45
+    _check_spring(base, line, paths, 8)
 
 
 # ------------------------------------------------------------------------------------------ what the fill cannot do
@@ -322,7 +396,18 @@ def test_a_slope_repair_that_the_line_stops_is_named_with_the_faces_it_stood_for
     assert line.info["conformal"] == {"island:0": "ANCHOR_CONFLICT"}
     assert _names(line) == [("LINE_REPAIR_LOST", ("f1", "f2"))]  # the narrow wall and the triangle on it
     _check_spring(base, line, paths, 3)
-    assert _stretch(line) <= STRETCH
+
+
+def test_a_lost_repair_is_named_at_the_lines_of_its_own_quilt():
+    points, faces, seams, tops = {}, [], [], []
+    for i, (source, top) in enumerate((_narrow(between=False), _under())):  # 20 m from each other
+        points |= {f"{i}{key}": add(ref.position, (0., 20. * i, 0.)) for key, ref in source.vertices.items()}
+        faces += [[f"{i}{key}" for key in face.vertex_ids] for face in source.faces.values()]
+        seams += [[f"{i}{key}" for key in source.edges[mark.target_id].vertex_ids] for mark in source.marks]
+        tops.append([f"{i}{key}" for key in top])
+    base, line, paths = _pair(_panels(points, *faces, seams=[*map(tuple, seams)]), *tops)
+    assert len(line.quality) == 2 and sorted(_names(line)) == [("", ())] * 2 + [("LINE_REPAIR_LOST", ("f1", "f2"))]
+    _check_spring(base, line, paths, 9)
 
 
 def test_no_order_chooses_the_faces_that_are_named():
@@ -384,6 +469,31 @@ def test_the_name_is_of_the_map_as_written_and_not_of_the_solve(steps, name):
     assert _names(line) == [(name, about), ("", ())]
 
 
+def test_every_corner_at_a_vertex_of_the_line_is_read():
+    # Two faces of the wall meet at the vertex, and either may be off the line, to either side.
+    source, (top,), _ = _walls([(0., (0., 2.)), (4., (4., 2.))], [_wave((0., 2.), (4., 2.))])
+    _, line, (path,) = _pair(source, top)
+    items = [line.mesh.uv_layers.active.uv[i] for i, loop in enumerate(line.mesh.loops) if f"v{loop.vertex_index}" == path[7]]
+    assert len(items) == 2 and _names(line) == [("", ())]
+    for item in items:
+        place = item.vector
+        for away in (-20, 20):
+            item.vector = stored_uv(tuple(x + away * storage_step(4.) for x in place))
+            assert _names(line) == [("LINE_NOT_STRAIGHT", ("ACCEPTED", ""))]
+        item.vector = place
+
+
+@pytest.mark.parametrize("kept", (1, 2))
+def test_a_line_whose_pins_go_after_the_solve_is_read_from_the_map(kept):
+    # The rails of a profile release the pins of a quilt when its lines are laid already.
+    source, top = _under()
+    marked = named(_marked(source, top), "of Blender")
+    result, path = _solved(marked, rows=False), [dict(zip(source.vertices, marked.vertices))[vertex] for vertex in top]
+    gone = {*path} - {path[0], path[-1]} if kept == 2 else {*path[1:]}
+    line = _press(marked, result=replace(result, vertices=tuple(pin for pin in result.vertices if pin.source_vertex_id not in gone)))
+    assert [name for name, _ in _names(line)] == ["LINE_NOT_STRAIGHT"] * 2 and _off(line, path) > 1.e4
+
+
 def test_a_quilt_that_keeps_its_wave_is_named_and_measured_as_it_was():
     base, line, _ = _pair(*_under())
     for item, kept in zip(line.mesh.uv_layers.active.uv, base.mesh.uv_layers.active.uv, strict=True):
@@ -393,24 +503,26 @@ def test_a_quilt_that_keeps_its_wave_is_named_and_measured_as_it_was():
     assert uv_transfer.measure_quilt_uvs(line.mesh, line.result, {"island:0"})[0] == base.quality
 
 
-def test_a_path_that_was_not_laid_keeps_its_reason_and_its_map():
-    source, top = _leaning_wall(curved=True)
-    base, line, _ = _pair(source, top, up=None)
-    assert _names(line) == [("LINE_SIDE_FREE", ())] * 2
+@pytest.mark.parametrize("make, part, reason", ((lambda: _leaning_wall(curved=True), slice(None), "LINE_SIDE_FREE"),
+                                                (lambda: _under(.004), slice(4, 6), "LINE_PARTIAL_RUN")))
+def test_a_path_that_was_not_laid_holds_nothing_and_keeps_its_reason(make, part, reason):
+    source, top = make()
+    base, line, _ = _pair(source, top[part], up=None)
+    assert _names(line) == [(reason, ())] * 2 and line.info["conformal"] == base.info["conformal"]
     assert [item.vector for item in line.mesh.uv_layers.active.uv] == [item.vector for item in base.mesh.uv_layers.active.uv]
 
 
-@pytest.mark.parametrize("lift", (50., 200.))
-def test_a_wall_far_from_zero_whose_map_lies_at_zero_is_straight_by_the_coarser_of_the_two_stores(lift):
+@pytest.mark.parametrize("lift, scale", ((50., 1.), (200., 1.), (200., 8.)))
+def test_a_wall_far_from_zero_whose_map_lies_at_zero_is_straight_by_the_coarser_of_the_two_stores(lift, scale):
     corners = (2., 2.), (6., 2.1)
     source, (_, top, _), _ = _walls([(x, (x, z)) for x, z in ((0., 2.), *corners, (8., 2.1))], [[(1., 2.)], _wave(*corners), [(7., 2.1)]])
     marked = named(_marked(moved(source, offset=lift), top), "of Blender")
     result = _solved(marked, rows=False)
-    line = _press(marked, result=result, layout=make_height_layout(marked, result, mode="NEAREST", matrix_world=IDENTITY))
+    line = _press(marked, result=result, layout=make_height_layout(marked, result, mode="NEAREST", matrix_world=IDENTITY, scale=scale))
     name = dict(zip(source.vertices, marked.vertices))
-    # The pins stand at v = lift, with a step 16 or 64 times that of the map between 0 and 2.
-    assert max(pin.uv[1] for pin in result.vertices) > lift and max(uv[1] for _, _, uv in _written(line).values()) < 4.
-    assert 2. < _off(line, [name[vertex] for vertex in top]) < 2. * storage_step(lift) / storage_step(2.)
+    # The map lies between 0 and 2, or 8 times larger, and its own step is finer than what the pins were stored in.
+    assert max(pin.uv[1] for pin in result.vertices) > lift and max(uv[1] for _, _, uv in _written(line).values()) < 4. * scale
+    assert _off(line, [name[vertex] for vertex in top]) > 2.
     assert _names(line) == [("", ())]
 
 

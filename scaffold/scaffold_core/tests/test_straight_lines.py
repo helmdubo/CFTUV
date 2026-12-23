@@ -534,24 +534,38 @@ def test_a_side_with_no_place_at_all_refuses_the_path():
     _check_refused(source, [tops], "LINE_SIDE_FREE", 2, None)
 
 
-@pytest.mark.parametrize("mode, rows", BUTTONS)
-@pytest.mark.parametrize("foot", (-.25, -1.))
-def test_without_a_frame_a_side_that_misses_the_line_stays_as_it_was(foot, mode, rows):
-    # The foot of the wall leans, a to b, with n halfway: on it, or a corner of its own with no place in the solve. The
-    # patch beside the wall touches the end t8 of the line with a side whose other end d is open: that is not our side.
+def _touched(foot, right=-.5, ridge=None):
+    """A wall under a panel, on its left a quarter of a cylinder, so the quilt has no rigid frame, on its right a patch
+    that only touches the end t8 of the line with a side, whose other end d is open. The foot of the wall goes from a
+    to b, at the height right, with n halfway; ridge: the panel over the line has a corner x of its own."""
     top = [(0., 2.), *_wave((0., 2.), (4., 2.1), 8), (4., 2.1)]
-    points = {**_row("t", top), "a": (0., 0.), "n": (2., foot), "b": (4., -.5), "c": (6., -.5), "d": (6.5, 1.),
-              "f": (4., 4.), "h": (0., 4.)}
+    points = {**_row("t", top), "a": (0., 0.), "n": (2., foot), "b": (4., right), "c": (6., right), "d": (6.5, 1.),
+              "f": (4., 4.), "h": (0., 4.)} | ({"x": (2., ridge)} if ridge else {})
     tops, curved = [f"t{i}" for i in range(9)], _quarter(points)
-    source = _panels(points, ["a", "n", "b", *tops[::-1]], ["b", "c", "d", "t8"], [*tops, "f", "h"], *curved,
-                     seams=[*pairwise(tops), ("a", "t0"), ("b", "t8")])
+    return _panels(points, ["a", "n", "b", *tops[::-1]], ["b", "c", "d", "t8"], [*tops, "f", *("x" if ridge else ""), "h"], *curved,
+                   seams=[*pairwise(tops), ("a", "t0"), ("b", "t8")]), tops
+
+
+@pytest.mark.parametrize("foot, right, ridge, corner", ((-1., -.5, None, "n"), (0., 0., 5., "x")))
+def test_without_a_frame_an_open_side_anywhere_in_a_patch_with_the_line_refuses_it(foot, right, ridge, corner):
+    # The open corner is of the wall, or of the panel sewn along the line, and no side at it meets the line.
+    source, tops = _touched(foot, right, ridge)
+    base = _solved(source)
+    assert not base.skeletons[0].frame_coordinates and corner not in {vertex for vertex, _ in _sites(base)}
+    _check_refused(source, [tops], "LINE_SIDE_FREE", 2)
+
+
+@pytest.mark.parametrize("mode, rows", BUTTONS)
+def test_an_open_side_of_a_patch_that_only_touches_the_line_does_not_refuse_it(mode, rows):
+    source, tops = _touched(-.25)
     base, result = _solved(source, mode, rows), _solved(_marked(source, tops), mode, rows)
-    skeleton, = base.skeletons
-    assert not skeleton.frame_coordinates and {"n", "d"}.isdisjoint(vertex for vertex, _ in _sites(base))
+    assert not base.skeletons[0].frame_coordinates and {"n", "d"}.isdisjoint(vertex for vertex, _ in _sites(base))
     assert _reasons(result) == ["", ""]
     _check_untouched(base, result, but=tops[1:-1])
     _check_line(source, result, tops, _at(base, "t0"), _at(base, "t8"))
-    assert {vertex for vertex, _ in _sites(result).keys() - _sites(base).keys()} == {*tops[1:-2]}
+    # The leaning foot holds with the vertex inside it, and d stays open.
+    assert {vertex for vertex, _ in _sites(result).keys() - _sites(base).keys()} == {*tops[1:-2], "n"}
+    assert _at(result, "n") == pytest.approx([(p + q) / 2. for p, q in zip(_at(base, "a"), _at(base, "b"))])
 
 
 def test_an_end_with_no_place_at_all_refuses_the_path():
