@@ -154,7 +154,7 @@ Implications:
 - Public queries that need source-space grouping must explicitly group by SourceVertexId or structural provenance.
 - A node of the lattice holds the run ends of every occurrence of its source vertex (DD-44).
 
-## DD-44, DD-47 to DD-54, DD-56
+## DD-44, DD-47 to DD-54, DD-56 to DD-58
 
 Recorded in `G0.md` only.
 
@@ -164,7 +164,7 @@ Summary; `G0.md` DD-55 is the full text (plan Slice AH).
 
 - By default everything connected is one quilt, decided from structure; only a user filter splits; the user's seams stay as markup. A Layer 5 island is a quilt: the patches that lie together in UV as one chart, known as data before any unwrap.
 - The stage `scaffold_core/user_filters/` runs once as pass 3, after Layer 4 and before Layer 5. It reads Layers 1-4 and writes nothing into them.
-- Option `FilterOptions(world_up=None, horizontal_angle_degrees=45.0)`. With `world_up` None the stage emits only the diagnostic FILTER_AXIS_AMBIGUOUS and every other output equals a run without it. `world_up` is a direction in the mesh's own space; the unwrap buttons give the vertical of the scene, and no stage reads an up axis from the shape of a mesh.
+- Option `FilterOptions(world_up=None, horizontal_angle_degrees=45.0)`. With `world_up` None the filter itself emits only the diagnostic FILTER_AXIS_AMBIGUOUS; the words of the user (DD-57, DD-58) act without an up axis too. `world_up` is a direction in the mesh's own space; the unwrap buttons give the vertical of the scene, and no stage reads an up axis from the shape of a mesh.
 - A patch is HORIZONTAL when the angle between its Layer 2 normal and the vertical, acos(|n . up|), is at most the option's angle, else VERTICAL; a patch with no usable normal (Layer 2 `area_vector_length` at most 1e-3 of its Layer 2 area) is VERTICAL with a diagnostic. A bevel by mark takes its class by rule (a strip from its neighbours that are not bevels, a junction from its strips; a tie is HORIZONTAL).
 - SeamDirective SPLIT between patches of different classes; JOIN between patches of one class when one of them is a bevel by mark. Layer 5 reads only the SeamDirectives and LineDirectives: SPLIT is never stitched, JOIN is stitched without the angle gate and enters the tree after the other seams, longest 3D length first; equal lengths are settled by source order.
 - The solve states the UV cut set: every seam the tree did not stitch, counted by edge sides, so a slit seam inside one patch and a SEAM_SELF Chain are cuts.

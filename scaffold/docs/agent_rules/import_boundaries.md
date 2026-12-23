@@ -20,8 +20,8 @@ Layer 0 → Layer 1 → Layer 2 → Layer 3 → Layer 4 → user_filters → Lay
 ```
 
 ```text
-scaffold_core/user_filters/ imports core, ids, Layer 2 measures and the
-  Layer 4 model; it never imports Layer 5.
+scaffold_core/user_filters/ imports core, ids, the user's marks of
+  Layer 0, Layer 2 measures, Layer 3 relations and the Layer 4 model; it never imports Layer 5.
 Layer 5 (layer_5_runtime/islands.py) and pipeline/ import it.
 Layers 0-4 and core must not import it.
 ```
