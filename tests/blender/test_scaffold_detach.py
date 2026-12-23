@@ -487,7 +487,7 @@ def labels():
     ring = walls()
     for edge in ring.data.edges:  # a seam that does not go through cuts nothing
         edge.use_seam = edge.use_seam and max(ring.data.vertices[v].co.z for v in edge.vertices) < 1.4
-    for obj, expected in ((fins, [0, 1, 2, 0]), (walls(), [12 * (i // 12) for i in range(60)]), (ring, [0] * 60)):
+    for obj, expected in ((fins, [0, 1, 2, 0]), (walls(), [i // 12 for i in range(60)]), (ring, [0] * 60)):
         source = word.CORE.read(SimpleNamespace(object=obj))
         patches = word.CORE.passes.run_pass_0(source).topology_snapshot.patches.values()
         bm = bmesh.new()
@@ -520,7 +520,8 @@ def the_panel():
         operators.HOTSPOTUV_PT_Panel.draw(SimpleNamespace(layout=ui), bpy.context)
         names = [name for name, *_ in drawn]
         assert [(text, button.attach) for name, text, button in drawn if name == "hotspotuv.apart_patch"] == expected
-        assert not expected or names[names.index("hotspotuv.apart_patch") - 1] == "hotspotuv.unwrap_scaffold"
+        at = names.index("hotspotuv.apart_patch") if expected else 0
+        assert not expected or names[at - 2:at] == ["hotspotuv.unwrap_scaffold", "hotspotuv.pick_patch"]
         assert bpy.ops.hotspotuv.apart_patch.poll() == (mode == "EDIT")
     leave()
     tips = [apart.HOTSPOTUV_OT_ApartPatch.description(bpy.context, SimpleNamespace(attach=attach)) for attach in (False, True)]

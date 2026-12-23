@@ -1736,6 +1736,7 @@ class HOTSPOTUV_PT_Panel(bpy.types.Panel):
             col.operator(
                 "hotspotuv.unwrap_scaffold", text="Unwrap + Straighten Strips", icon="SNAP_EDGE"
             ).straighten_strips = True
+            col.operator("hotspotuv.pick_patch", icon="RESTRICT_SELECT_OFF")
             if context.mode == "EDIT_MESH":
                 row = col.row(align=True)
                 row.operator("hotspotuv.apart_patch", text="Detach Patch", icon="UNLINKED").attach = False

@@ -4,23 +4,7 @@ import bmesh
 import bpy
 
 from . import envelope_wall_cut as bridge, scaffold_uv_operator as uv
-
-
-def patch_labels(bm):
-    """The patch of every face by its index: the first face of the patch. A seam or an edge without exactly two faces ends it."""
-    bm.faces.index_update()
-    labels = [None] * len(bm.faces)
-    for first in bm.faces:
-        if labels[first.index] is not None:
-            continue
-        labels[first.index], stack = first.index, [first]
-        while stack:
-            for edge in stack.pop().edges:
-                beside = [f for f in edge.link_faces if labels[f.index] is None]
-                if beside and not edge.seam and len(edge.link_faces) == 2:
-                    labels[beside[0].index] = first.index
-                    stack += beside
-    return labels
+from .scaffold_pick import patch_labels
 
 
 def _write(mesh, name, numbers):
@@ -62,6 +46,7 @@ def _say(context, attach):
     if len(context.objects_in_mode) != 1:
         raise ValueError("APART_EDIT_ONE_OBJECT Leave Edit Mode on the other objects")
     bm = bmesh.from_edit_mesh(mesh)
+    bm.faces.index_update()
     labels = patch_labels(bm)
     picked = {labels[face.index] for face in bm.faces if face.select}
     if not picked:
