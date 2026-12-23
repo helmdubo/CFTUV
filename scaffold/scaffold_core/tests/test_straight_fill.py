@@ -5,15 +5,16 @@ Rules:
 - A line of the user (G0 DD-57) read in the map as written, not on the pins: a press without Blender, from the solve
   over a conformal unwrap between its pins to the fill and the check of the written UV.
 - The line is straight within two steps of float32, and it is a spring: every other side of the patches beside it keeps
-  its length within .2 % and its direction within .1 degrees of the press without the word. A joint that ends inside
-  the line keeps its direction too, and the largest change of the length of one is what the outcome names.
+  its length within .2 % and its direction within .1 degrees of the press without the word. On flat walls it stands
+  where it stood, up to one shift, within two steps of float32. A joint that ends inside the line keeps its direction
+  too, and the largest change of the length of one is what the outcome names.
 - What the fill cannot do has a name, and the name is read from the written map.
 """
 
 from collections import Counter
 from dataclasses import replace
 from itertools import pairwise
-from math import atan2, degrees, dist, hypot
+from math import atan2, copysign, cos, degrees, dist, hypot, pi, sin
 from types import SimpleNamespace as Record
 
 import pytest
@@ -285,6 +286,69 @@ def test_a_joint_that_ends_inside_a_line_changes_its_length_alone(make, change, 
     assert {name for name, _ in _names(line)} == {""}
     _check_spring(base, line, paths, others, joints)
     assert all(outcome.joint_change_percent == pytest.approx(100. * change, abs=1.e-3) for outcome in line.result.line_outcomes)
+
+
+def _bowed(bow, side, lean=0., curved="", head=2.):
+    """Two walls of quads in one plane, 3 x 2 m and 1 x 2 m, the top of the first one a wave of 40 cm; that top, and its left
+    side, column 0, or the joint, column 8, head metres high: this one leans and is bowed outwards. curved: a "quarter" of a
+    cylinder on the left, or the first "wall" itself, takes the rigid frame."""
+    corners, points = ((0., 2.), (3., head)), {}
+    for c, (x, z) in enumerate((corners[0], *_wave(*corners, 8, .4), corners[1], (4., 2.))):
+        for r in range(5):
+            along = x + (lean * (r / 4. - 1.) + copysign(bow, x - 1.) * sin(pi * r / 4) if c == side else 0.)
+            points[f"w{c}_{r}"] = along, 0., z * r / 4.
+            if curved == "wall":  # round 2 m, and from the joint straight on
+                turn, on = min(along, 3.) / 2., max(along - 3., 0.)
+                points[f"w{c}_{r}"] = 2. * sin(turn) + on * cos(turn), 2. - 2. * cos(turn) + on * sin(turn), z * r / 4.
+    faces = [[f"w{c}_{r}", f"w{c + 1}_{r}", f"w{c + 1}_{r + 1}", f"w{c}_{r + 1}"] for c in range(9) for r in range(4)]
+    left, joint = ([f"w{c}_{r}" for r in range(5)] for c in (0, 8))
+    if curved == "quarter":
+        (first, _, _, last), *rest = _quarter(points)
+        faces += [[first, *left, last], *rest]
+    return _panels(points, *faces, seams=[*pairwise(joint), *(pairwise(left) if curved == "quarter" else ())]), [
+        f"w{c}_4" for c in range(9)], joint if side else left
+
+
+@pytest.mark.parametrize("mode", "US")
+@pytest.mark.parametrize("angle, shift", ((0., 0.), (37., 40.), (-71., -40.)))
+@pytest.mark.parametrize("bow, lean, curved, kind, sides", (
+    (0., 0., "", "SHARED_A", (0, 8)), (.002, 0., "", "SHARED_A", (0, 8)), (.005, 0., "", "FREE", (0, 8)), (.02, 0., "", "FREE", (0, 8)),
+    (-.02, 0., "", "FREE", (0, 8)), (.002, .2, "", "OBLIQUE", (0, 8)), (.08, 0., "quarter", "OBLIQUE", (8,))))
+def test_a_bowed_side_holds_with_the_vertices_inside_it(bow, lean, curved, kind, sides, angle, shift, mode):
+    for side in sides:
+        source, top, bowed = _bowed(bow, side, lean, curved)
+        source = moved(source, angle, shift)
+        base, line, _ = _pair(source, top, mode=mode, up=turned(UP, angle))
+        name = dict(zip(source.vertices, base.source.vertices))
+        bowed, before, after = [name[vertex] for vertex in bowed], _places(base), _places(line)
+        patches = [patch for patch, vertex in before if vertex == bowed[1]]  # the wall with the line and, sewn to it, the other one
+        assert [run.kind for quilt in base.result.constraints for run in quilt.runs
+                if {run.start.source_vertex_id, run.end.source_vertex_id} == {bowed[0], bowed[-1]}] == [kind] * len(patches)
+        assert _names(line) == [("", ())] and len(patches) == (2 if side else 1)
+        step = max(storage_step(x) for ref in source.vertices.values() for x in (4., *ref.position))
+        for patch in patches:
+            shifts = [tuple(b - a for a, b in zip(min(before[patch, vertex]), min(after[patch, vertex]))) for vertex in bowed]
+            assert max(abs(x - y) for one in shifts for x, y in zip(one, shifts[0])) <= 2. * step, (side, shifts)
+
+
+@pytest.mark.parametrize("bow, reason", ((.05, ""), (.08, "LINE_SIDE_FREE")))
+def test_a_bowed_side_of_a_wall_that_is_not_flat_refuses_the_line(bow, reason):
+    # Up to 5 cm the solve lays the joint straight, with the word and without it. Beyond, the shape of the joint lies in no plane.
+    source, top, _ = _bowed(bow, 8, curved="wall")
+    _, line, _ = _pair(source, top)
+    assert [skeleton.frame for skeleton in line.result.skeletons] == ["FRAME_FREE"] and _names(line) == [(reason, ())]
+
+
+@pytest.mark.parametrize("mode", "US")
+def test_a_bowed_joint_that_slides_keeps_the_direction_of_its_every_edge(mode):
+    source, top, joint = _bowed(.002, 8, lean=.2, head=2.3)
+    base, line, _ = _pair(source, [*top, "w9_4"], mode=mode)
+    name = dict(zip(source.vertices, base.source.vertices))
+    changes = _others(base, line, [[name[vertex] for vertex in (*top, "w9_4")]])
+    edges = {frozenset(name[vertex] for vertex in pair) for pair in pairwise(joint)}
+    slides = [change for (edge, _), change in changes.items() if {*base.source.edges[edge].vertex_ids} in edges]
+    assert _names(line) == [("", ())] and len(slides) == 2 * 4
+    assert all(abs(turn) < 1.e-3 and length == pytest.approx(2. / 2.3 - 1., abs=1.e-5) for length, turn, _ in slides), slides
 
 
 def test_a_leaning_side_holds_with_the_vertices_inside_it():
