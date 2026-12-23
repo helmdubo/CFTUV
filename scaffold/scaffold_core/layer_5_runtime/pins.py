@@ -16,6 +16,7 @@ Rules:
   the Chains and source edges that stay cuts, so a writer can lay each
   quilt as one chart without changing the user's seams.
 - Invariants are validation outputs, never silently relaxed (G5a).
+- The user's straight lines are laid into the solved skeletons before their stations (lines.py, G0 DD-57).
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ from scaffold_core.layer_5_runtime.constraints import IslandConstraints, Profile
 from scaffold_core.layer_5_runtime.islands import (
     IslandAssembly, QuiltTopology, build_islands, compile_quilt_topology, seam_rigidity,
 )
+from scaffold_core.layer_5_runtime.lines import LineOutcome, lay_lines
 from scaffold_core.layer_5_runtime.self_seams import SelfSeamEdge, measure_self_seams, self_seam_edges
 from scaffold_core.layer_5_runtime.skeleton import IslandSkeleton, _run_path, build_island_skeletons
 from scaffold_core.layer_5_runtime.slit_fill import slit_targets
@@ -94,6 +96,7 @@ class SolveResult:
     pin_changes: tuple[PinChange, ...] = ()
     profile_outcomes: tuple[ProfileOutcome, ...] = ()
     self_seam_edges: tuple[SelfSeamEdge, ...] = ()
+    line_outcomes: tuple[LineOutcome, ...] = ()
 
     @property
     def form_outcomes(self) -> tuple[ProfileOutcome, ...]:
@@ -176,6 +179,10 @@ def _solve_assembly(context, topology: QuiltTopology, relations, rigidity, struc
     skeletons = build_island_skeletons(
         context, assembly, relations, rigidity, row_solver=solve_rows if structural_rows else None, development=development
     )
+    line_outcomes = ()
+    if development is None and context.filter_snapshot and context.filter_snapshot.lines:
+        skeletons, line_outcomes = lay_lines(
+            skeletons, context.filter_snapshot.lines, relations, evidence_by_id, topology.stitched_chain_ids)
     for skeleton in skeletons:
         residual_max = max(residual_max, skeleton.axis_a.residual_max, skeleton.axis_b.residual_max)
         diagnostics.extend(skeleton.diagnostics)
@@ -205,6 +212,7 @@ def _solve_assembly(context, topology: QuiltTopology, relations, rigidity, struc
         vertices=active,
         skeleton_vertices=active,
         self_seam_edges=self_seam_edges(context),
+        line_outcomes=line_outcomes,
         residual_max=residual_max,
         axis_parallel_violations=tuple(violations),
         seam_length_mismatches=(),

@@ -3,7 +3,7 @@ Layer: tests
 
 Rules:
 - The user's word "these edges lie on one straight line" (G0 DD-57): from the attribute of the mesh to the
-  LineDirectives of the filter stage. No output of a button reads it yet.
+  LineDirectives of the filter stage. Only the solve reads them (test_straight_lines): no quilt and no seam changes.
 - Where a wall stands is read off the heights of the faces here, never from the code under test. Sides are compared by
   the places of their vertices in the mesh as built.
 - No production logic here.
@@ -43,6 +43,7 @@ from scaffold_core.user_filters.model import PatchClass
 
 STRAIGHT = SourceMarkKind.STRAIGHT
 INNER = "LINE_INNER_EDGE"
+LAID = "skeletons", "constraints", "vertices", "skeleton_vertices", "line_outcomes"  # of a solve, where a line is read
 
 
 # --------------------------------------------------------------------------- from the mesh to the marks
@@ -238,7 +239,7 @@ def test_the_word_on_every_edge_changes_nothing_but_the_lines(make, modes):
         assert not plan.context.filter_snapshot.lines and context.filter_snapshot.lines
         assert result.vertices and plan.topology.assembly.islands
         assert replace(marked, context=_bare(context)) == replace(plan, context=_bare(plan.context))
-        assert solved == result
+        assert solved.line_outcomes and replace(solved, **{name: getattr(result, name) for name in LAID}) == result
 
 
 def test_only_the_reader_of_the_mesh_and_the_filter_stage_name_the_mark():

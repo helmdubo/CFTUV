@@ -1,0 +1,678 @@
+"""
+Layer: tests
+
+Rules:
+- The user's word that edges are one straight line (G0 DD-57), read on the pins of the solve, both with and without
+  the structural rows. The walls stand in the test, and so do the numbers: a flat quilt has the places of its 3D.
+- A line is a spring between its two ends: nothing else of the quilt changes its place, but for a side that ends
+  inside the path, which slides along its own line.
+- A path that is not laid has a name, and its quilt is the one without the word.
+- No name of an element, no order, no turn and no shift decides.
+"""
+
+from dataclasses import replace
+from itertools import accumulate, pairwise
+from math import atan2, cos, degrees, dist, pi, radians, sin
+
+import pytest
+
+from scaffold_core.layer_0_source.marks import SourceMark, SourceMarkKind
+from scaffold_core.layer_4_features.model import FeatureOptions
+from scaffold_core.layer_5_runtime import pins
+from scaffold_core.layer_5_runtime.constraints import RESIDUAL_TOLERANCE, run_transfer_status
+from scaffold_core.layer_5_runtime.lines import lay_lines
+from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
+from scaffold_core.pipeline.quilt_plan import solve_quilts
+from scaffold_core.tests.fixtures.bevel_patches import _mesh
+from scaffold_core.tests.fixtures.capped_prism import make_capped_decagon_prism_odd_strips_source
+from scaffold_core.tests.fixtures.perforated_wall import make_perforated_wall_source
+from scaffold_core.tests.fixtures.planning import plan_quilts
+from scaffold_core.tests.fixtures.quad_ladders import make_quad_grid_with_inner_seam_source
+from scaffold_core.tests.fixtures.run_corner_sheets import _sheet
+from scaffold_core.tests.test_bevel_joins import _orders
+from scaffold_core.tests.test_developable_cut import _local, _subdivided
+from scaffold_core.tests.test_filter_switches import UP
+from scaffold_core.tests.test_lattice_invariance import moved, turned
+from scaffold_core.tests.test_layer_4_bevels import _permuted
+from scaffold_core.tests.test_names_decide_nothing import NAMES, named
+from scaffold_core.user_filters.model import FilterOptions, LineDirective
+
+BUTTONS = [(mode, rows) for mode in "US" for rows in (False, True)]
+TURNS = (1., 0.), (0., 1.), (-1., 0.), (0., -1.)
+ROWS = 3  # of quads in a wall
+
+
+def _wave(start, end, count=14, height=.1):
+    """The inner points of a wavy top between two corners, gentle beside them."""
+    (x, z), (u, v) = start, end
+    return [(x + (u - x) * i / count, z + (v - z) * i / count
+             + (height * sin(2.1 * pi * (i / count) ** 1.4) * (1. if i % 2 else .6) if 1 < i < count - 1 else 0.))
+            for i in range(1, count)]
+
+
+def _walls(posts, tops, folded=True):
+    """Walls of quads in a row, each round a right corner from the last, or in one plane. posts: the foot and the
+    head (along, up) of the joints and of the two outer sides; tops: the inner points of each top. Returns the mesh,
+    the vertices of each top and those of each post."""
+    points, faces, names, origin, first = {}, [], [], (0., 0.), 0
+    for (dx, dy), (left, right), inner in zip(TURNS if folded else [TURNS[0]] * len(tops), pairwise(posts), tops):
+        line = [left[1], *inner, right[1]]
+        for i, (x, z) in enumerate(line):
+            foot = left[0] + (right[0] - left[0]) * i / (len(line) - 1)
+            for j in range(ROWS + 1):
+                along = foot + (x - foot) * j / ROWS - left[0]
+                points.setdefault(f"v{first + i}_{j}", (origin[0] + dx * along, origin[1] + dy * along, z * j / ROWS))
+        faces += [(f"v{i}_{j}", f"v{i + 1}_{j}", f"v{i + 1}_{j + 1}", f"v{i}_{j + 1}")
+                  for i in range(first, first + len(line) - 1) for j in range(ROWS)]
+        names.append([f"v{first + i}_{ROWS}" for i in range(len(line))])
+        origin = origin[0] + dx * (right[0] - left[0]), origin[1] + dy * (right[0] - left[0])
+        first += len(line) - 1
+    sides = [[f"{top.rsplit('_')[0]}_{j}" for j in range(ROWS + 1)] for top in (names[0][0], *(n[-1] for n in names))]
+    return _mesh("walls", points, faces, tuple(pair for side in sides[1:-1] for pair in pairwise(side))), names, sides
+
+
+def _panels(points, *faces, seams=()):
+    """Flat panels in one plane, one face each, their points given as (along, up) or in space."""
+    places = {name: at if len(at) == 3 else (at[0], 0., at[1]) for name, at in points.items()}
+    return _mesh("panels", places, [tuple(face) for face in faces], tuple(seams))
+
+
+def _row(letter, places):
+    return {f"{letter}{i}": at for i, at in enumerate(places)}
+
+
+def _marked(source, *paths):
+    """The mesh with the word on the edges of these paths of vertices."""
+    named_by = {frozenset(ref.vertex_ids): edge for edge, ref in source.edges.items()}
+    edges = dict.fromkeys(named_by[frozenset(pair)] for path in paths for pair in pairwise(path))
+    return replace(source, marks=(*source.marks, *(SourceMark(SourceMarkKind.STRAIGHT, edge) for edge in edges)))
+
+
+def _planned(source, mode="U", up=UP):
+    features = run_pass_2_features(run_pass_1_relations(run_pass_0(source)), FeatureOptions(straighten_strips=mode == "S"))
+    return plan_quilts(run_pass_3_filters(features, FilterOptions(world_up=up)))
+
+
+def _solved(source, mode="U", rows=True, up=UP):
+    return solve_quilts(_planned(source, mode, up), structural_rows=rows)[0]
+
+
+def _sites(result):
+    """Every place of a vertex in the solve, by the vertex and its patch."""
+    return {(pin.source_vertex_id, pin.patch_id): pin.uv for pin in result.vertices}
+
+
+def _at(result, vertex, patches=()):
+    """The one place of a vertex in the quilt, or in these patches of it."""
+    first, *others = [uv for (name, patch), uv in _sites(result).items() if name == vertex and (patch in patches or not patches)]
+    assert all(dist(first, uv) <= RESIDUAL_TOLERANCE for uv in others)
+    return first
+
+
+def _from(origin, uv):
+    return uv[0] - origin[0], uv[1] - origin[1]
+
+
+def _reasons(result):
+    return sorted(outcome.reason for outcome in result.line_outcomes)
+
+
+def _shares(source, path):
+    """The measured length walked at every vertex of the path, as shares of the whole."""
+    at = [source.vertices[vertex].position for vertex in path]
+    walked = [0., *accumulate(dist(a, b) for a, b in pairwise(at))]
+    return [x / walked[-1] for x in walked]
+
+
+def _ends(skeleton, evidence):
+    """The place in the skeleton of every vertex where a run begins."""
+    a, b = skeleton.axis_a.coordinate_by_node, skeleton.axis_b.coordinate_by_node
+    nodes = {e.start_source_vertex_id: skeleton.node_by_run_end[e.id, "START"] for e in evidence.values()}
+    return {vertex: (a[node], b[node]) for vertex, node in nodes.items() if node in a and node in b}
+
+
+def _check_line(source, result, path, start, end, patches=()):
+    """The vertices of the path divide the straight line between two places by measured length."""
+    assert len(path) > 2
+    for vertex, share in zip(path, _shares(source, path)):
+        assert _at(result, vertex, patches) == pytest.approx(
+            [a + share * (b - a) for a, b in zip(start, end)], abs=RESIDUAL_TOLERANCE), vertex
+
+
+def _check_untouched(base, result, but=()):
+    """Every site of the solve without the word stands exactly where it stood, and a new one is of a patch with a line."""
+    before, after = _sites(base), _sites(result)
+    kept = {site: uv for site, uv in before.items() if site[0] not in but}
+    assert len(kept) > 1 and kept == {site: after.get(site) for site in kept}
+    assert {patch for _, patch in after.keys() - before.keys()} <= {
+        patch for outcome in result.line_outcomes if not outcome.reason for patch in outcome.patch_ids}
+
+
+def _check_refused(source, paths, name, count=1, up=UP):
+    """Every path has this name, and the quilts are those without the word."""
+    for mode, rows in BUTTONS:
+        base, result = (_solved(mesh, mode, rows, up) for mesh in (source, _marked(source, *paths)))
+        assert _reasons(result) == [name] * count
+        assert base.vertices and replace(result, line_outcomes=()) == base
+
+
+# ------------------------------------------------------------------------------------------ one wall
+
+
+@pytest.mark.parametrize("mode, rows", BUTTONS)
+@pytest.mark.parametrize("percent", (0, 1, 5, 20, 50))
+def test_a_wavy_top_between_two_walls_is_the_line_between_its_corners(percent, mode, rows):
+    low, high = 2., 2. * (1. + percent / 100.)
+    corners = (2., low), (6., high)
+    source, tops, _ = _walls([(x, (x, z)) for x, z in ((0., low), *corners, (8., high))],
+                             [[(1., low)], _wave(*corners), [(7., high)]])
+    base, result = _solved(source, mode, rows), _solved(_marked(source, tops[1]), mode, rows)
+    assert _reasons(result) == [""] and len(tops[1]) == 15
+    _check_line(source, result, tops[1], *corners)
+    _check_untouched(base, result)
+    assert not result.axis_parallel_violations and result.assembly == base.assembly
+    outcome, = result.line_outcomes
+    assert outcome.island_id == base.skeletons[0].island_id and len(outcome.patch_ids) == 1
+    assert len(outcome.source_edge_ids) == 14 and len(outcome.run_ids) > 1
+
+
+@pytest.mark.parametrize("mode, rows", BUTTONS)
+def test_the_top_and_a_side_of_a_lone_wall_are_two_lines_and_their_corner_stays(mode, rows):
+    # The whole outline of a lone wall is one Chain: only its right corner parts the top from the side.
+    top, side = [(0., 2.), *_wave((0., 2.), (4., 2.1)), (4., 2.1)], [(0., .5), (.06, .9), (.02, 1.3), (0., 1.7)]
+    points = {**_row("t", top), **_row("s", side), "a": (0., 0.), "b": (4., 0.)}
+    tops, sides = [f"t{i}" for i in range(15)], ["a", "s0", "s1", "s2", "s3", "t0"]
+    source = _panels(points, ["a", "b", *tops[::-1], *sides[-2:0:-1]])
+    result = _solved(_marked(source, tops), mode, rows)
+    assert _reasons(result) == [""]
+    _check_line(source, result, tops, (0., 2.), (4., 2.1))
+    _check_untouched(_solved(source, mode, rows), result)
+    result = _solved(_marked(source, tops, sides), mode, rows)
+    assert _reasons(result) == ["", ""]
+    _check_line(source, result, tops, (0., 2.), (4., 2.1))
+    _check_line(source, result, sides, (0., 0.), (0., 2.))
+    # The fill keeps the shared coordinate of an upright line; a leaning one has none.
+    kinds = {run.run_id: run.kind for island in result.constraints for run in island.runs}
+    assert {len(o.source_edge_ids): {kinds[run] for run in o.run_ids} for o in result.line_outcomes} == {
+        14: {"BRIDGE"}, 5: {"SHARED_A"}}
+
+
+@pytest.mark.parametrize("mode, rows", BUTTONS)
+def test_a_bend_of_60_degrees_inside_a_chain_is_a_wave_and_between_two_chains_the_end(mode, rows):
+    rise = sin(radians(30.))
+    peak = [(0., 2.), (1., 2.), (1. + cos(radians(30.)), 2. + rise), (1. + 2. * cos(radians(30.)), 2.), (4., 2.)]
+    tops = [f"t{i}" for i in range(5)]
+    source = _panels({**_row("t", peak), "a": (0., 0.), "b": (4., 0.)}, ["a", "b", *tops[::-1]])
+    result = _solved(_marked(source, tops), mode, rows)
+    assert _reasons(result) == [""]
+    _check_line(source, result, tops, (0., 2.), (4., 2.))
+    # A gable under two slopes of a roof. Each rake is a Chain of its own, wavy, and only the wall is upright.
+    ridge = 2., 2. + 2. * sin(radians(30.)) / cos(radians(30.))
+    rakes = [(0., 2.), (.8, 2.5), (1.4, 2.77), ridge, (2.6, 2.77), (3.2, 2.5), (4., 2.)]
+    names = [f"t{i}" for i in range(7)]
+    points = {**_row("t", rakes), "a": (0., 0.), "b": (4., 0.),
+              **{f"{name}-": (x, 3., z) for name, (x, z) in zip(names, rakes)}}
+    source = _panels(points, ["a", "b", *names[::-1]], [*names[:4], *(f"{n}-" for n in names[3::-1])],
+                     [*names[3:], *(f"{n}-" for n in names[:2:-1])], seams=[*pairwise(names), ("t3", "t3-")])
+    result = _solved(_marked(source, names), mode, rows)
+    assert _reasons(result) == ["", ""] and {len(o.source_edge_ids) for o in result.line_outcomes} == {3}
+    wall, = {o.patch_ids for o in result.line_outcomes}
+    _check_line(source, result, names[:4], (0., 2.), ridge, wall)
+    _check_line(source, result, names[3:], ridge, (4., 2.), wall)
+
+
+# ------------------------------------------------------------------------------------------ walls round corners
+
+
+POSTS = (0., 2.), (3., 2.06), (7., 1.95), (9.5, 2.03)
+
+
+def _three():
+    return _walls([(x, (x, z)) for x, z in POSTS], [_wave(*pair) for pair in pairwise(POSTS)])
+
+
+def _height(along):
+    """The line over the three tops."""
+    return 2. + .03 * along / 9.5
+
+
+def _check_three(source, result, tops, sides, tolerance=RESIDUAL_TOLERANCE):
+    """One line over three walls. The joints slide up and down in place, and each wall divides its own part."""
+    assert _reasons(result) == [""]
+    joints = [(x, _height(x)) for x, _ in POSTS]
+    corner = _at(result, sides[0][0])
+    for top, ends in zip(tops, pairwise(joints), strict=True):
+        assert len(top) == 15
+        for vertex, share in zip(top, _shares(source, top)):
+            assert _from(corner, _at(result, vertex)) == pytest.approx(
+                [a + share * (b - a) for a, b in zip(*ends)], abs=tolerance)
+    for side, (x, z) in zip(sides, joints, strict=True):
+        assert len(side) == 4
+        for j, vertex in enumerate(side):
+            assert _from(corner, _at(result, vertex)) == pytest.approx((x, z * j / ROWS), abs=tolerance)
+        foot, head = _at(result, side[0]), _at(result, side[-1])
+        assert abs(degrees(atan2(head[0] - foot[0], head[1] - foot[1]))) <= .06
+
+
+@pytest.mark.parametrize("mode, rows", BUTTONS)
+def test_the_tops_of_three_walls_are_one_line_and_their_joints_stay_upright(mode, rows):
+    source, tops, sides = _three()
+    base, result = _solved(source, mode, rows), _solved(_marked(source, *tops), mode, rows)
+    assert len(base.assembly.islands) == 1 and _at(base, sides[1][-1]) == pytest.approx((3., 2.06))
+    _check_three(source, result, tops, sides)
+    _check_untouched(base, result, but={vertex for side in sides[1:3] for vertex in side[1:]})
+    assert result.assembly == base.assembly and result.stitched_chain_ids == base.stitched_chain_ids
+    # Both sides of a joint have a new length: they are recorded as released from the old one.
+    released = {run.run_id: run for island in result.constraints for run in island.runs if run.released_kind}
+    island, = result.constraints
+    at = {(pin.vertex_id, pin.patch_id): pin for pin in result.vertices}
+    assert len(released) == 4
+    for run in released.values():
+        assert run.kind == run.released_kind == "SHARED_A" and run_transfer_status(run, at, island) == "RELEASED"
+        assert run.end.b - run.start.b == run.delta_b
+    assert sorted(abs(run.delta_b) for run in released.values()) == pytest.approx([_height(3.)] * 2 + [_height(7.)] * 2)
+    assert all(run.released_kind is None for island in base.constraints for run in island.runs)
+
+
+def test_no_order_name_turn_or_shift_changes_the_line():
+    source, tops, sides = _three()
+    place = {vertex: ref.position for vertex, ref in source.vertices.items()}
+    marked, count = _marked(source, *tops), 0
+    meshes = [*_orders(marked), *(named(marked, how) for how in NAMES), *(_permuted(marked, seed)[0] for seed in range(3))]
+    for mesh in meshes:
+        by_place = {ref.position: vertex for vertex, ref in mesh.vertices.items()}
+        assert len(by_place) == len(place)
+        _check_three(mesh, _solved(mesh), *([[by_place[place[v]] for v in row] for row in rows] for rows in (tops, sides)))
+        count += 1
+    assert count == 5 + len(NAMES) + 3
+    for angle, shift in ((0., 40.), (37., 40.), (-71., -40.)):  # stored as float32: 4 micrometres at 40 m
+        mesh = moved(marked, angle, shift)
+        _check_three(mesh, _solved(mesh, up=turned(UP, angle)), tops, sides, 1.e-4)
+
+
+@pytest.mark.parametrize("mode, rows", BUTTONS)
+@pytest.mark.parametrize("head", (4.002, 4.1, 4.6, 3.2))
+def test_a_leaning_joint_slides_along_itself(head, mode, rows):
+    corners = [(0., 2.), (head, 2.07), (8., 2.)]
+    source, tops, sides = _walls([(foot, top) for foot, top in zip((0., 4., 8.), corners)],
+                                 [_wave(*pair, 8) for pair in pairwise(corners)], folded=False)
+    joint = 4. + (head - 4.) * 2. / 2.07, 2.
+    base, result = _solved(source, mode, rows), _solved(_marked(source, *tops), mode, rows)
+    assert _reasons(result) == [""] and _at(result, sides[1][-1]) == pytest.approx(joint, abs=RESIDUAL_TOLERANCE)
+    _check_line(source, result, tops[0], (0., 2.), joint)
+    _check_line(source, result, tops[1], joint, (8., 2.))
+    _check_line(source, result, sides[1], (4., 0.), joint)
+    # The solve holds the first one alone, by its vector: that is released, and has the new one.
+    before, after = ([run for island in solved.constraints for run in island.runs
+                      if {run.start.source_vertex_id, run.end.source_vertex_id} == {sides[1][0], sides[1][-1]}]
+                     for solved in (base, result))
+    held = "BRIDGE" if head == 4.002 else "OBLIQUE"
+    assert [run.kind for run in before] == [held] * 2 and [run.kind for run in after] == ["BRIDGE"] * 2
+    assert [run.released_kind for run in after] == ["BRIDGE" if held == "BRIDGE" else None] * 2
+    for run in after:
+        assert (abs(run.delta_a), abs(run.delta_b)) == pytest.approx((abs(joint[0] - 4.), 2.), abs=RESIDUAL_TOLERANCE)
+
+
+def test_a_side_and_the_tops_it_ends_in_are_both_straight_in_any_order():
+    left, joint, right = [(0., 2.), *_wave((0., 2.), (4., 2.07), 8)], [(4., 0.), (4.06, .5), (3.95, 1.2), (4., 1.6), (4., 2.07)], \
+        [*_wave((4., 2.07), (8., 2.), 8), (8., 2.)]
+    points = {**_row("l", left), **_row("j", joint), **_row("r", right), "a": (0., 0.), "b": (8., 0.)}
+    lefts, joints, rights = ([f"{letter}{i}" for i in range(n)] for letter, n in (("l", 8), ("j", 5), ("r", 8)))
+    source = _panels(points, ["a", *joints, *lefts[::-1]], ["j0", "b", *rights[::-1], *joints[:0:-1]], seams=pairwise(joints))
+    tops, count = ([*lefts, "j4"], ["j4", *rights]), 0
+    for mesh in _orders(_marked(source, joints, *tops)):
+        for mode, rows in BUTTONS:
+            result = _solved(mesh, mode, rows)
+            assert _reasons(result) == ["", "", ""]  # the word lies on both sides of the joint
+            _check_line(source, result, tops[0], (0., 2.), (4., 2.))
+            _check_line(source, result, tops[1], (4., 2.), (8., 2.))
+            _check_line(source, result, joints, (4., 0.), (4., 2.))
+            count += 1
+    assert count == 20
+    # The word on one side of the joint alone, on the records: it divides the length that the tops leave it.
+    plan = _planned(_marked(source, joints, *tops))
+    evidence, lines = {e.id: e for e in plan.relations.patch_chain_directional_evidence}, plan.context.filter_snapshot.lines
+    sides = [line for line in lines if len(line.source_edge_ids) == 4]
+    assert len(sides) == 2 and len(lines) == 4
+    for side in sides:
+        for order in (1, -1):
+            (skeleton,), outcomes = lay_lines(_solved(source).skeletons, [line for line in lines if line != side][::order],
+                                              plan.relations, evidence, plan.topology.stitched_chain_ids)
+            at = _ends(skeleton, evidence)
+            assert [o.reason for o in outcomes] == ["", ""] and len(at.keys() & {*joints[1:-1]}) > 1
+            for vertex, share in zip(joints, _shares(source, joints)):
+                assert at.get(vertex, (4., 2. * share)) == pytest.approx((4., 2. * share), abs=RESIDUAL_TOLERANCE)
+
+
+# ------------------------------------------------------------------------------------------ the two sides of a seam
+
+
+def _room_corner():
+    """A wall with a wavy top, the wall beside it and the ceiling over both. One of the three seams has to open."""
+    top = [(0., 0., 6.), *((x, 0., z) for x, z in _wave((0., 6.), (4., 6.), 8)), (4., 0., 6.)]
+    points = {**_row("t", top), "a": (0., 0., 0.), "b": (4., 0., 0.), "c": (4., 5., 0.), "d": (4., 5., 6.), "e": (0., 5., 6.)}
+    tops = [f"t{i}" for i in range(9)]
+    seams = [*pairwise(tops), ("b", "t8"), ("t8", "d")]
+    return _panels(points, ["a", "b", *tops[::-1]], ["b", "c", "d", "t8"], [*tops, "d", "e"], seams=seams), tops
+
+
+@pytest.mark.parametrize("mode, rows", BUTTONS)
+def test_a_path_never_turns_onto_the_other_side_of_its_chain(mode, rows):
+    # The quilt opens the wavy seam, and its two sides still share the corner of the room.
+    source, tops = _room_corner()
+    base, result = (_solved(mesh, mode, rows, None) for mesh in (source, _marked(source, tops)))
+    assert len(base.assembly.islands) == 1 and len(base.stitched_chain_ids) == 2
+    assert _reasons(result) == ["", ""] and all(len(o.patch_ids) == 1 for o in result.line_outcomes)
+    _check_untouched(base, result, but=tops[1:-1])
+    sites, lines = _sites(result), []
+    for outcome in result.line_outcomes:
+        lines.append([sites[vertex, *outcome.patch_ids] for vertex in tops])
+        for uv, share in zip(lines[-1], _shares(source, tops)):
+            assert uv == pytest.approx([a + share * (b - a) for a, b in zip(lines[-1][0], lines[-1][-1])], abs=RESIDUAL_TOLERANCE)
+        assert dist(lines[-1][0], lines[-1][-1]) == pytest.approx(4.)
+    assert lines[0][-1] == lines[1][-1] and dist(lines[0][0], lines[1][0]) > 1.
+    # Two storeys of one wall: the seam is sewn, and the word on both its sides is one line.
+    seam = [(0., 2.), *_wave((0., 2.), (4., 2.2), 8), (4., 2.2)]
+    source = _panels({**_row("t", seam), "a": (0., 0.), "b": (4., 0.), "c": (4., 3.5), "d": (0., 3.5)},
+                     ["a", "b", *tops[::-1]], [*tops, "c", "d"], seams=pairwise(tops))
+    result = _solved(_marked(source, tops), mode, rows)
+    assert result.stitched_chain_ids and _reasons(result) == ["", ""]
+    _check_line(source, result, tops, (0., 2.), (4., 2.2))
+
+
+# ------------------------------------------------------------------------------------------ what the solve leaves open
+
+
+def _quarter(points):
+    """A quarter of a cylinder on the side from a to t0: it takes the rigid frame from the quilt."""
+    for i in range(1, 5):
+        at = -sin(pi / 8 * i), 1. - cos(pi / 8 * i)
+        points.update({f"p{i}": (*at, 0.), f"q{i}": (*at, 2.)})
+    foot, head = ["a", *(f"p{i}" for i in range(1, 5))], ["t0", *(f"q{i}" for i in range(1, 5))]
+    return [[p, o, q, r] for (o, p), (q, r) in zip(pairwise(foot), pairwise(head))]
+
+
+def _leaning_wall(curved=False):
+    """A wall with a wavy top whose foot and right side lean, under another one and its gable: the solve places neither
+    the end of the foot at b nor the ridge x. With curved, the quilt has no rigid frame."""
+    top = [(0., 2.), *_wave((0., 2.), (4., 1.5), 8), (4., 1.5)]
+    points = {**_row("t", top), "a": (0., 0.), "b": (5., -.7), "s": (4.5, .4), "e": (6., 1.5), "f": (6., 4.), "h": (0., 4.),
+              "x": (4., 5.5)}
+    tops, faces = [f"t{i}" for i in range(9)], _quarter(points) if curved else []
+    return _panels(points, ["a", "b", "s", *tops[::-1]], [*tops, "e", "f", "h"], ["h", "f", "x"], *faces,
+                   seams=[*pairwise(tops), ("f", "h"), *([("a", "t0")] if curved else [])]), tops
+
+
+@pytest.mark.parametrize("mode, rows", BUTTONS)
+def test_an_end_stays_where_the_solve_put_it(mode, rows):
+    # The foot falls by .09 mm. The solve holds it level, so the right end of the top is not where the frame has it.
+    corners = (5., 2.), (8., 2.1)
+    points = {**_row("t", [corners[0], *_wave(*corners), corners[1]]), "a": (0., 0.), "b": (5., 0.), "c": (8., -.00009), "d": (0., 2.)}
+    tops = [f"t{i}" for i in range(15)]
+    source = _panels(points, ["a", "b", "t0", "d"], ["b", "c", *tops[::-1]], seams=[("b", "t0")])
+    base, result = _solved(source, mode, rows), _solved(_marked(source, tops), mode, rows)
+    skeleton, = base.skeletons
+    end, = {run.end.node_id for island in base.constraints for run in island.runs if run.end.source_vertex_id == "t14"}
+    assert abs(skeleton.axis_b.coordinate_by_node[end] - skeleton.frame_coordinates["AXIS_B"][end]) > RESIDUAL_TOLERANCE
+    assert _reasons(result) == [""]
+    _check_untouched(base, result)
+    _check_line(source, result, tops, _at(base, "t0"), _at(base, "t14"))
+
+
+@pytest.mark.parametrize("mode, rows", BUTTONS)
+def test_a_side_without_a_place_in_the_solve_takes_it_from_the_frame(mode, rows):
+    source, tops = _leaning_wall()
+    base, result = _solved(source, mode, rows, None), _solved(_marked(source, tops), mode, rows, None)
+    assert len(base.assembly.islands) == 1 and {"b", "x"}.isdisjoint(vertex for vertex, _ in _sites(base))
+    assert _reasons(result) == ["", ""]
+    # The ridge has a place in the frame too, but its patch has no line: it stays open.
+    skeleton, = base.skeletons
+    ridge = {run.end.node_id for island in base.constraints for run in island.runs if run.end.source_vertex_id == "x"}
+    assert ridge and ridge <= skeleton.frame_coordinates["AXIS_A"].keys()
+    assert "x" not in {vertex for vertex, _ in _sites(result)}
+    _check_untouched(base, result)
+    _check_line(source, result, tops, _at(base, "t0"), _at(base, "t8"))
+    at = {vertex: _at(result, vertex) for vertex in "abs"} | {vertex: _at(base, vertex) for vertex in ("t0", "t8", "e", "h")}
+    for one in at:  # every side has the length and the direction of its 3D
+        for other in at:
+            assert dist(at[one], at[other]) == pytest.approx(
+                dist(source.vertices[one].position, source.vertices[other].position), abs=RESIDUAL_TOLERANCE)
+
+
+def test_a_side_with_no_place_at_all_refuses_the_path():
+    source, tops = _leaning_wall(curved=True)
+    assert {vertex for vertex, _ in _sites(_solved(source, up=None))}.isdisjoint({"b"})
+    _check_refused(source, [tops], "LINE_SIDE_FREE", 2, None)
+
+
+@pytest.mark.parametrize("mode, rows", BUTTONS)
+@pytest.mark.parametrize("foot", (-.25, -1.))
+def test_without_a_frame_a_side_that_misses_the_line_stays_as_it_was(foot, mode, rows):
+    # The foot of the wall leans, a to b, with n halfway: on it, or a corner of its own with no place in the solve. The
+    # patch beside the wall touches the end t8 of the line with a side whose other end d is open: that is not our side.
+    top = [(0., 2.), *_wave((0., 2.), (4., 2.1), 8), (4., 2.1)]
+    points = {**_row("t", top), "a": (0., 0.), "n": (2., foot), "b": (4., -.5), "c": (6., -.5), "d": (6.5, 1.),
+              "f": (4., 4.), "h": (0., 4.)}
+    tops, curved = [f"t{i}" for i in range(9)], _quarter(points)
+    source = _panels(points, ["a", "n", "b", *tops[::-1]], ["b", "c", "d", "t8"], [*tops, "f", "h"], *curved,
+                     seams=[*pairwise(tops), ("a", "t0"), ("b", "t8")])
+    base, result = _solved(source, mode, rows), _solved(_marked(source, tops), mode, rows)
+    skeleton, = base.skeletons
+    assert not skeleton.frame_coordinates and {"n", "d"}.isdisjoint(vertex for vertex, _ in _sites(base))
+    assert _reasons(result) == ["", ""]
+    _check_untouched(base, result, but=tops[1:-1])
+    _check_line(source, result, tops, _at(base, "t0"), _at(base, "t8"))
+    assert {vertex for vertex, _ in _sites(result).keys() - _sites(base).keys()} == {*tops[1:-2]}
+
+
+def test_an_end_with_no_place_at_all_refuses_the_path():
+    # The same wall without the one above it: nothing leads to the right end of its top.
+    source, tops = _leaning_wall(curved=True)
+    faces = {key: face for key, face in source.faces.items() if "h" not in face.vertex_ids}
+    edges = {edge for face in faces.values() for edge in face.edge_ids}
+    assert len(faces) == len(source.faces) - 2
+    source = replace(source, faces=faces, edges={key: ref for key, ref in source.edges.items() if key in edges},
+                     vertices={key: ref for key, ref in source.vertices.items() if key not in ("e", "f", "h", "x")},
+                     marks=tuple(mark for mark in source.marks if mark.target_id in edges), selected_face_ids=tuple(faces))
+    _check_refused(source, [tops], "LINE_END_FREE")
+
+
+# ------------------------------------------------------------------------------------------ paths that are no line
+
+
+def test_a_closed_path_is_refused():
+    source = make_capped_decagon_prism_odd_strips_source()
+    cap = source.faces["f_cap_top"]
+    base, result = (_solved(mesh, up=None) for mesh in (source, _marked(source, [*cap.vertex_ids, cap.vertex_ids[0]])))
+    # The rim of the cap is closed; the walls it goes round open somewhere, and their side of it is a line.
+    assert _reasons(result) == ["", "LINE_CLOSED"]
+    refused = next(outcome for outcome in result.line_outcomes if outcome.reason)
+    assert refused.patch_ids == ("patch:seed:f_cap_top",) and len(refused.source_edge_ids) == 10
+    assert replace(result, line_outcomes=()) == base and base.vertices
+
+
+def test_a_path_that_ends_where_it_began_is_refused():
+    # One right corner and six of 45 degrees: the word on the whole outline of a lone panel.
+    steps, places = [1. + sin(pi / 4), 1., 1., 1., 1., 1.], [(0., 0.)]
+    for i, step in enumerate(steps):
+        places.append((places[-1][0] + step * cos(pi / 4 * i), places[-1][1] + step * sin(pi / 4 * i)))
+    names = [f"c{i}" for i in range(7)]
+    _check_refused(_panels(_row("c", places), names), [[*names, "c0"]], "LINE_ENDS_MEET")
+
+
+def test_joints_that_cross_on_the_way_to_the_line_refuse_it():
+    # The sides of the narrow wall meet at 1.11 m, below the line at 2 m.
+    points = {"a": (0., 0.), "b": (2., 0.), "c": (3., 0.), "d": (5., 0.), "t0": (0., 2.), "t1": (1., 1.6),
+              "t2": (2.45, 1.), "t3": (2.55, 1.), "t4": (4., 1.6), "t5": (5., 2.)}
+    tops = [f"t{i}" for i in range(6)]
+    source = _panels(points, ["a", "b", "t2", "t1", "t0"], ["b", "c", "t3", "t2"], ["c", "d", "t5", "t4", "t3"],
+                     seams=[("b", "t2"), ("c", "t3")])
+    _check_refused(source, [tops], "LINE_JOINTS_OUT_OF_ORDER")
+    # They meet on the line itself, at (2.5, 2): nothing is left of the narrow top. Every number is a sum of powers of two.
+    points |= {"t1": (1., 1.5), "t2": (2.25, 1.), "t3": (2.75, 1.), "t4": (4., 1.5)}
+    source = _panels(points, ["a", "b", "t2", "t1", "t0"], ["b", "c", "t3", "t2"], ["c", "d", "t5", "t4", "t3"],
+                     seams=[("b", "t2"), ("c", "t3")])
+    _check_refused(source, [tops], "LINE_JOINTS_OUT_OF_ORDER")
+
+
+def test_a_run_marked_in_part_is_refused():
+    points = {"a": (0., 0.), "b": (4., 0.), **_row("t", [(0., 2.), (1., 2.), (2.5, 2.), (4., 2.)])}
+    source = _panels(points, ["a", "b", "t3", "t2", "t1", "t0"])
+    _check_refused(source, [["t0", "t1"]], "LINE_PARTIAL_RUN")
+    outcome, = _solved(_marked(source, ["t0", "t1"])).line_outcomes
+    assert len(outcome.source_edge_ids) == len(outcome.run_ids) == 1
+    assert _reasons(_solved(_marked(source, ["t0", "t1", "t2", "t3"]))) == [""]
+
+
+def test_a_path_that_forks_is_refused():
+    # The joint leaves the top at 34 degrees, so the top of the left wall goes on into both.
+    points = {"a": (0., 0.), "b": (6., 0.), "c": (7., 0.), "t0": (0., 2.), "t1": (3., 2.), "t2": (7., 2.)}
+    source = _panels(points, ["a", "b", "t1", "t0"], ["b", "c", "t2", "t1"], seams=[("b", "t1")])
+    base, result = (_solved(mesh) for mesh in (source, _marked(source, ["t0", "t1", "t2"], ["t1", "b"])))
+    refused = [outcome for outcome in result.line_outcomes if outcome.reason]
+    assert _reasons(result) == ["", "LINE_BRANCHES"] and len(refused[0].source_edge_ids) == 3
+    assert result.vertices == base.vertices and base.vertices  # the other side of the joint is a line, and was one
+
+
+def _storeys(foot=3.):
+    """Six walls of one plane, three under three, with a wavy seam between the storeys: m0 to m18, a joint every 3 m.
+    The first joint stands at foot below and above, so it can have a bend at the seam."""
+    corners = [(3. * k, z) for k, z in enumerate((2., 2.3, 1.8, 2.1))]
+    seam = [corners[0], *(at for pair in pairwise(corners) for at in (*_wave(*pair, 6), pair[1]))]
+    across = 0., foot, 6., 9.
+    points = {**_row("m", seam), **_row("a", [(x, 0.) for x in across]), **_row("z", [(x, 4.) for x in across])}
+    path, faces = [f"m{i}" for i in range(19)], []
+    for k in range(3):
+        part = path[6 * k:6 * k + 7]
+        faces += [[f"a{k}", f"a{k + 1}", *part[::-1]], [*part, f"z{k + 1}", f"z{k}"]]
+    joints = [("a1", "m6"), ("a2", "m12"), ("z1", "m6"), ("z2", "m12")]
+    return _panels(points, *faces, seams=[*pairwise(path), *joints]), path
+
+
+def _laid(source, paths, *cut):
+    """The outcomes of the marked paths and the places of the corners of the seam, on the records of the solve with
+    the seams through these edges cut under the lines. In the order of the directives and in the reverse one."""
+    plan, base = _planned(_marked(source, *paths)), _solved(source)
+    cuts = {chain.id for chain in plan.context.topology_snapshot.chains.values()
+            if any({*source.edges[edge].vertex_ids} == {*pair} for edge in chain.source_edge_ids for pair in cut)}
+    assert len(cuts) == len(cut) and cuts <= base.stitched_chain_ids and len(base.assembly.islands) == 1
+    evidence = {e.id: e for e in plan.relations.patch_chain_directional_evidence}
+    lines, results = plan.context.filter_snapshot.lines, []
+    for order in (lines, lines[::-1]):
+        (skeleton,), outcomes = lay_lines(base.skeletons, order, plan.relations, evidence, base.stitched_chain_ids - cuts)
+        at = _ends(skeleton, evidence)
+        results.append((sorted((o.reason, len(o.source_edge_ids)) for o in outcomes), [at[v] for v in ("m0", "m6", "m12", "m18")]))
+    assert results[0] == results[1]
+    return results[0]
+
+
+def test_the_two_sides_of_a_seam_may_go_on_over_different_corners():
+    source, path = _storeys()
+    # Cut below, the paths there are parts of the one above, and lie on its line.
+    for cut, below in (([("a2", "m12")], [("", 6), ("", 12)]), ([("a1", "m6"), ("a2", "m12")], [("", 6)] * 3)):
+        outcomes, places = _laid(source, [path], *cut)
+        assert outcomes == [*below, ("", 18)]
+        assert [z for _, z in places] == pytest.approx([2., 2. + .1 / 3., 2. + .2 / 3., 2.1])
+    # Cut once below and once above, two paths share the middle and leave it for different ends: no line has both.
+    outcomes, places = _laid(source, [path], ("a2", "m12"), ("z1", "m6"))
+    assert outcomes == [("", 6)] * 2 + [("LINE_BRANCHES", 12)] * 2
+    assert [z for _, z in places] == pytest.approx([2., 2.3, 1.8, 2.1])
+    # The first joint is marked too, and goes on over the seam on its left side alone: that one is its line.
+    source, path = _storeys(2.8)
+    outcomes, places = _laid(source, [path, ["a1", "m6", "z1"]], ("m6", "m7"))
+    assert outcomes == [("", 1), ("", 1), ("", 2), ("", 18), ("", 18)]
+    assert [x for x, _ in places] == pytest.approx([0., 2.8, 6., 9.])
+    assert [z for _, z in places] == pytest.approx([2. + .1 * x / 9. for x in (0., 2.8, 6., 9.)])
+
+
+# ------------------------------------------------------------------------------------------ the records
+
+
+def test_the_rows_of_a_moved_node_go_and_the_others_stay():
+    # A lintel on two legs, beside a wing. Two rows tie the inner edges to the lintel; one hangs on the joint.
+    points = {"a": (0., 0., 0.), "b": (1., -.00009, 0.), "c": (3., 0., 0.), "d": (4., 0., 0.), "e": (0., 2., 0.),
+              "f": (1., 2., 0.), "g": (3., 2., 0.), "h": (4., 2., 0.), "i": (0., 3., 0.), "j": (4., 3., 0.),
+              "k": (-1., -3., 0.), "l": (-1., 3.2, 0.), "m": (0., -3., 0.)}
+    faces = {"bridge": tuple("efghji"), "left": tuple("abfe"), "right": tuple("cdhg"), "side": tuple("kmaeil")}
+    source = _sheet("lintel", points, faces, (("a", "e"), ("e", "i")))
+    base, result = _solved(source), _solved(_marked(source, "lij"))
+    before, after = ({row for island in solved.constraints for row in island.rows_a + island.rows_b} for solved in (base, result))
+    joint, = {run.end.node_id for island in base.constraints for run in island.runs if run.end.source_vertex_id == "i"}
+    hung = {row for row in before if joint in dict(row.left + row.right)}
+    assert _reasons(result) == [""] and _at(result, "i") != _at(base, "i")
+    assert len(before) == 2 and len(hung) == 1 and after == before - hung
+
+
+def test_a_run_of_the_solve_does_not_lose_an_end_that_has_no_place():
+    # Two walls, a panel over the right one, and a triangle that touches their joint t8 with its upright side.
+    top = [(0., 2.), *_wave((0., 2.), (4., 2.1), 8), (4., 2.1), *_wave((4., 2.1), (8., 2.), 8), (8., 2.)]
+    points = {**_row("t", top), "a": (0., 0.), "b": (4., 0.), "c": (8., 0.), "d": (8., 3.5), "p": (5., 3.5), "q": (4., 3.5)}
+    tops = [f"t{i}" for i in range(17)]
+    source = _panels(points, ["a", "b", *tops[8::-1]], ["b", "c", *tops[:7:-1]], [*tops[8:], "d", "p"], ["t8", "p", "q"],
+                     seams=[("b", "t8"), *pairwise(tops[8:]), ("t8", "p")])
+    plan = _planned(_marked(source, tops))
+    skeleton, = _solved(source).skeletons
+    evidence = {e.id: e for e in plan.relations.patch_chain_directional_evidence}
+    nodes = {e.start_source_vertex_id: skeleton.node_by_run_end[e.id, "START"] for e in evidence.values()}
+
+    def laid(*open_nodes):
+        """On the records of the solve without a frame and without the height of these vertices."""
+        kept = {node: at for node, at in skeleton.axis_b.coordinate_by_node.items() if node not in {nodes[v] for v in open_nodes}}
+        without = replace(skeleton, frame_coordinates={}, axis_b=replace(skeleton.axis_b, coordinate_by_node=kept))
+        (after,), outcomes = lay_lines([without], plan.context.filter_snapshot.lines, plan.relations, evidence,
+                                       plan.topology.stitched_chain_ids)
+        return {len(o.source_edge_ids): o.reason for o in outcomes}, after.axis_b.coordinate_by_node, kept
+
+    reasons, heights, _ = laid("t8")
+    assert reasons == {16: "", 8: "LINE_END_FREE"} and heights[nodes["t8"]] == pytest.approx(2.)
+    reasons, heights, kept = laid("t8", "q")
+    assert reasons == {16: "LINE_SIDE_FREE", 8: "LINE_END_FREE"} and heights == kept
+
+
+def test_a_directive_for_a_side_outside_the_solve_and_a_slit_raise_nothing():
+    source, tops, _ = _three()
+    plan = _planned(_marked(source, *tops))
+    evidence = {e.id: e for e in plan.relations.patch_chain_directional_evidence}
+    lines = plan.context.filter_snapshot.lines
+    sewn = plan.topology.stitched_chain_ids
+    assert len(lines) == 3 and lay_lines([], lines, plan.relations, evidence, sewn) == ([], ())
+    skeletons = _solved(source).skeletons
+    known = lay_lines(skeletons, lines, plan.relations, evidence, sewn)
+    assert known == lay_lines(skeletons, (*lines, LineDirective("patch_chain:none", ("e0",))), plan.relations, evidence, sewn)
+    # A slit lists its edge once on each side: two paths, and nothing moves.
+    source = make_quad_grid_with_inner_seam_source()
+    base, result = (_solved(mesh, up=None) for mesh in (source, _word_on_all(source)))
+    slit, = {o.source_edge_ids for o in result.line_outcomes if [p.source_edge_ids for p in result.line_outcomes].count(o.source_edge_ids) == 2}
+    assert len(slit) == 1 and set(_reasons(result)) == {""} and result.vertices == base.vertices
+
+
+def test_the_strip_that_a_wall_cut_develops_reads_no_line():
+    # The strip keeps the vertex u of its rim 1 mm off the line, as measured: a path there would be called laid and is not.
+    cut = "chain:e_b0_t0"
+    bare, marked = (_local(source) for source in (_subdivided(), _word_on_all(_subdivided())))
+    assert marked.filter_snapshot.lines and not bare.filter_snapshot.lines
+    assert pins.run_skeleton_solve(marked).line_outcomes
+    result = pins.run_skeleton_solve(marked, developable_cut=cut)
+    assert [skeleton.frame for skeleton in result.skeletons] == ["DEVELOPED_STRIP"]
+    assert result.vertices and result == pins.run_skeleton_solve(bare, developable_cut=cut)
+
+
+def _word_on_all(source):
+    return replace(source, marks=(*source.marks, *(SourceMark(SourceMarkKind.STRAIGHT, edge) for edge in source.edges)))
+
+
+@pytest.mark.parametrize("make", (lambda: _three()[0], lambda: _leaning_wall()[0], lambda: _room_corner()[0],
+                                  make_perforated_wall_source, make_capped_decagon_prism_odd_strips_source),
+                         ids=("three walls", "leaning wall", "room", "perforated wall", "prism"))
+def test_without_the_word_no_line_is_looked_for(make, monkeypatch):
+    def never(*_):
+        raise AssertionError("no edge carries the word")
+
+    monkeypatch.setattr(pins, "lay_lines", never)
+    source = make()
+    for mode, rows in BUTTONS:
+        result = _solved(source, mode, rows)
+        assert result.vertices and result.line_outcomes == ()
+        assert all(run.released_kind is None for island in result.constraints for run in island.runs)
+    with pytest.raises(AssertionError, match="no edge carries the word"):
+        _solved(_word_on_all(source))
