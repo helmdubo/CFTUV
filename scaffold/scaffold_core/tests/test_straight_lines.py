@@ -588,9 +588,10 @@ def test_a_joint_that_meets_the_line_before_its_start_refuses_the_path():
     _check_refused(source, [path], "LINE_SIDE_BENDS")
 
 
-def test_a_joint_whose_line_goes_through_the_end_of_the_path_refuses_it_wherever_the_mesh_lies():
-    # The last edge of the joint and the right end of the line are on one line of 45 degrees.
-    source, path, _ = _wavy_joint((4.4, .4), (5.5, 1.5))
+@pytest.mark.parametrize("joint", (((4.4, .4), (5.5, 1.5)), ((1.6, .4), (.5, 1.5))))
+def test_a_joint_whose_line_goes_through_an_end_of_the_path_refuses_it_wherever_the_mesh_lies(joint):
+    # The last edge of the joint and that end of the line are on one line of 45 degrees.
+    source, path, _ = _wavy_joint(*joint)
     _check_refused(source, [path], "LINE_SIDE_BENDS")
     marked, found = _marked(source, path), []
     for angle, shift in product(range(0, 360, 13), (0., 7., 40.)):
@@ -1035,6 +1036,17 @@ def test_two_lines_give_the_place_of_a_node_that_has_none():
         [without], plan.context.filter_snapshot.lines, plan.relations, evidence, plan.topology.stitched_chain_ids, plan.context.geometry_facts)
     assert len(outcomes) == 4 and {o.reason for o in outcomes} == {""} and "m6" not in _ends(without, evidence)
     assert _ends(after, evidence)["m6"] == pytest.approx((3., 2. + .1 / 3.), abs=RESIDUAL_TOLERANCE)
+
+
+def test_a_wavy_side_of_a_wall_that_is_not_beside_the_line_is_asked_nothing():
+    # Three walls, and the line over the first one. The top of the third has vertices inside and no place, and the line moves nothing there.
+    source, tops, _ = _three()
+    base, result = _solved(source), _solved(_marked(source, tops[0]))
+    far = {vertex for vertex in tops[2][1:-1]}
+    before, after = ([(run.run_id, run.kind, run.released_kind, len(run.source_edge_ids)) for quilt in solved.constraints for run in quilt.runs
+                      if far & {run.start.source_vertex_id, run.end.source_vertex_id}] for solved in (base, result))
+    assert _reasons(result) == [""] and before == after and len(base.assembly.islands) == 1
+    assert {kind for _, kind, _, _ in after} == {"FREE"} and max(count for *_, count in after) > 1
 
 
 def test_the_far_bank_of_a_cut_seam_is_no_line_and_keeps_its_shape():
