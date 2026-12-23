@@ -280,6 +280,12 @@ def test_a_turn_as_large_as_a_corner_is_a_tie_wherever_the_mesh_lies(make, verte
     assert [corners for _, _, corners, _ in _check_any_order(source, [path])] == found[0][1]
 
 
+def test_a_steep_turn_over_a_joint_is_named_from_either_wall():
+    # The tops of the two walls climb to their joint, and there the line goes on from one wall into the other.
+    source, path, _ = _wavy_joint((3., 3.6))
+    assert _check_any_order(source, [path]) == [("", tuple(sorted(path)), ("m6",), -44.444444)]
+
+
 def _steep(*turns, lean=0.):
     """A lone wall for each turn, 2 m on the left and 2.2 m on the right, whose wavy top turns by so much at its left
     corner. The outline of a wall is one Chain. Returns the mesh, and the top and the left side of every wall."""
@@ -565,6 +571,12 @@ def test_a_wavy_joint_that_would_turn_refuses_the_path():
     _check_refused(source, [path], "LINE_SIDE_BENDS")
 
 
+def test_a_joint_that_meets_the_line_beyond_its_ends_refuses_the_path():
+    # The last edge of the joint is nearly level: it comes to the height of the line 1 m behind the end of the walls.
+    source, path, _ = _wavy_joint((1., 1.25), (3., 1.5))
+    _check_refused(source, [path], "LINE_SIDE_BENDS")
+
+
 def test_a_wavy_joint_with_a_vertex_inside_its_run_moves_no_end():
     # It is one gentle run, and the vertex inside it has no place: the fill would bend the joint to a new end.
     source, path, _ = _wavy_joint((3.03, 1.05), (3., 2.1))
@@ -601,6 +613,19 @@ def test_no_order_chooses_the_name_or_the_path_that_is_refused():
                      [*seam, "z1", "z0"], seams=[*pairwise(seam), *pairwise(["b0", "b1", "b2"]), ("a1", "b1"), ("b1", "m2")])
     assert _check_any_order(source, [["m0", "m1", "m2"], ["m2", "b1", "a1"]]) == [
         ("", ("a1", "b1", "m2"), (), 0.), ("", ("m0", "m1", "m2"), (), 0.), ("LINE_SIDE_BENDS", ("a1", "b1", "m0", "m1", "m2"), (), 0.)]
+
+
+def test_two_equal_paths_over_one_seam_each_ask_by_their_own_ends():
+    # Four walls in steps, the marked joint of the middle two between p and q. On its left side the word goes on down a
+    # leaning edge, on its right side up an upright one: two paths of two runs, and at q the joint has to keep both lines.
+    top = [(0., 4.), *_wave((0., 4.), (3., 4.3), 4), (3., 4.3), *_wave((3., 4.3), (6., 4.), 4), (6., 4.)]
+    path = [*(f"t{i}" for i in range(4)), "q", *(f"t{i}" for i in range(5, 9))]
+    points = {**dict(zip(path, top)), "p": (3., 2.), "x": (3.5, 0.), "y": (3., 6.), "a": (0., 0.), "b": (0., 2.), "c": (6., 2.), "d": (6., 6.)}
+    source = _panels(points, ["a", "x", "p", "b"], ["b", "p", *path[4::-1]], ["p", "c", *path[:3:-1]], [*path[4:], "d", "y"],
+                     seams=[("b", "p"), ("p", "q"), *pairwise(path[4:])])
+    assert _check_any_order(source, [path, ["x", "p", "q", "y"]]) == [
+        ("", tuple(sorted(path[4:])), (), 0.), ("LINE_BRANCHES", ("p", "q", "x"), (), 0.), ("LINE_BRANCHES", ("p", "q", "y"), (), 0.),
+        ("LINE_SIDE_BENDS", tuple(sorted(path)), (), 0.)]
 
 
 @pytest.mark.parametrize("mode, rows", BUTTONS)
