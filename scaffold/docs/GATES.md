@@ -28,6 +28,7 @@
   пустая проверка в `test_a_form_between_two_measured_lengths_is_refused_by_name`; переходы от фаски по метке (`frame_transitions`); MEDIUM вместе с немечеными гранями; `ordered=` и `_improved` в `quilt_fill._profile`;
   в `_verify` пояса в `coupled` и квилт вне плана в `unmeasured`; в `retain_quilt_uvs` `source_degenerate`; `RELIEF_STATION_MOVED`;
 - отчёт нажатия называет каждую отдельную фаску, без предела длины строки (`BEVEL_JOIN_APART_BY_USER`);
+- Move Wall UV Cut отказывает у стены, которую сдвинули руками (`WALL_CUT_UV_EDITED`): мог бы сохранять место (раздел 2.2, Place);
 - слой 1: ребро грани с чужой вершиной даёт безымянный `KeyError` (из Blender такой вход не приходит);
 - квилт только с `reference_rows` связан с семьёй по высоте, но может взять прежнюю карту (`_verify`, `coupled`);
 - `tools/blender_scaffold_facade.py` и `blender_scaffold_variants.py`: KeyError на квилте из плоских граней.
@@ -42,7 +43,6 @@
 
 ## Гейты
 
-- ACTIVE · quilt-place · ветка claude/gate-quilt-place · gates/quilt-place.md · квилт остаётся там, куда его поставил пользователь; одна рабочая карта
-- NEXT · filter-switches · ветка claude/gate-filter-switches · gates/filter-switches.md · тумблеры Walls Apart и Cut Inner Corners
+- ACTIVE · filter-switches · ветка claude/gate-filter-switches · gates/filter-switches.md · тумблеры Walls Apart и Cut Inner Corners
 - NEXT · straighten-chain · ветка claude/gate-straighten-chain · gates/straighten-chain.md · выбранный волнистый верх стены стал прямым
 - NEXT · patch-apart · ветка claude/gate-patch-apart · gates/patch-apart.md · патч под курсором отделён в свой квилт
