@@ -26,7 +26,7 @@ from dataclasses import dataclass, field, replace
 from itertools import accumulate
 from typing import Any, Mapping
 
-from scaffold_core.layer_2_geometry.measures import dot, normalize
+from scaffold_core.layer_2_geometry.measures import dot
 from scaffold_core.layer_4_features.form import form_relations
 from scaffold_core.layer_5_runtime.constraints import IslandConstraints, ProfileOutcome, Station, island_constraints
 from scaffold_core.layer_5_runtime.islands import (
@@ -417,7 +417,7 @@ def _stations_by_run(skeleton, evidence_by_id, geometry, vertex_by_face_corner, 
 
 def _shape(e, path, geometry, chord):
     """How far every segment of a run ends from its start, the run in its shape in the plane of the patch, laid over a chord."""
-    plane = _plane_basis(normalize(geometry.patch_facts[e.patch_id].normal))
+    plane = _plane_basis(geometry.patch_facts[e.patch_id].normal)
     segments = geometry.chain_facts[e.parent_chain_id].segments
     ways = [*accumulate(complex(*(dot(segments[k].vector, axis) for axis in plane)) for _, k, _ in path)]
     spots = [way * chord / ways[-1] for way in ways]
