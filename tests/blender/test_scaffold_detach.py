@@ -3,6 +3,7 @@
 from cmath import phase
 import contextlib
 import io
+from itertools import product
 from math import degrees, dist
 from pathlib import Path
 import sys
@@ -140,8 +141,9 @@ def the_row(straighten):
 
     edit(obj, [min(wall) + 4])
     text, _ = button()
-    assert text.startswith("Detached 1 patch | face select mode is on | UV Sync Selection is on | Scaffold | 3 islands"), text
-    assert state()["select_mode"] == ((False, False, True), True, "SHARED_LOCATION")  # the setting of Sticky is the user's
+    assert text.startswith(
+        "Detached 1 patch | face select mode is on | UV Sync Selection is on | Sticky Selection is off | Scaffold | 3 islands"), text
+    assert state()["select_mode"] == ((False, False, True), True, "DISABLED")
     assert picked_faces() == wall
     laid = [tuple(uv[:2]) for uv in state()["maps"]["Scaffold"]]
     native_g((.3, .2))
@@ -206,30 +208,32 @@ def the_angle(straighten):
     told which faces the word was about, the press turns it: the rest after Detach, the whole island after Attach."""
     build = op._build
     deaf = lambda *args, said=(), **kwargs: build(*args, **kwargs)
-    for by_hand in (False, True):
-        for unheard in (None, "Detach", "Attach"):
-            obj = floor()
-            mesh = obj.data
-            assert len(press(obj, straighten)["quilts"]) == 1
-            if by_hand:
-                for item in mesh.uv_layers.active.uv:
-                    z = complex(*item.vector) * (.8 + .6j) + (3 - 2j)
-                    item.vector = z.real, z.imag
-            before = corners(mesh)
-            for name, parts in (("Detach", ({0, 1}, {2})), ("Attach", ({0, 1, 2},))):
-                edit(obj, [2])
-                with patch.object(op, "_build", deaf if name == unheard else build):
-                    button(attach=name == "Attach")
-                leave()
-                assert islands(mesh) == set(map(frozenset, parts))
-                angles, ways = zip(*(turned(mesh, part, before) for part in parts))
-                if name == unheard:
-                    assert max(angles) > 30, (name, angles)
-                    break
-                assert max(angles) < 1e-3 and max(ways) < 2.5 * STEP, (name, angles, ways)
-                written = word.bits(mesh)
-                press(obj, straighten)
-                assert word.bits(mesh) == written
+    apart_, whole = {frozenset({0, 1}), frozenset({2})}, {frozenset({0, 1, 2})}
+    for by_hand, attach, heard in product((False, True), repeat=3):
+        obj = floor()
+        mesh, first, then = obj.data, *((apart_, whole) if attach else (whole, apart_))
+        if attach:  # the parts were laid one by one from the start
+            mesh.attributes.new(NAME, "INT", "FACE").data[2].value = 1
+        assert set(press(obj, straighten)["quilts"]) == first
+        if by_hand:
+            for item in mesh.uv_layers.active.uv:
+                z = complex(*item.vector) * (.8 + .6j) + (3 - 2j)
+                item.vector = z.real, z.imag
+        before = corners(mesh)
+        edit(obj, [2])
+        with patch.object(op, "_build", build if heard else deaf):
+            button(attach)
+        leave()
+        assert islands(mesh) == then
+        # Sewn again, the small part goes to the large one.
+        angles, ways = zip(*(turned(mesh, part, before) for part in (then if not attach else [{0, 1}])))
+        if not heard:
+            assert max(angles) > 30, (attach, by_hand, angles)
+            continue
+        assert max(angles) < 1e-3 and max(ways) < 2.5 * STEP, (attach, by_hand, angles, ways)
+        written = word.bits(mesh)
+        press(obj, straighten)
+        assert word.bits(mesh) == written
 
 
 def two_patches():
@@ -280,9 +284,9 @@ def undone():
             assert (before["select_mode"] != after["select_mode"]) == (not attach)
             assert before["maps"]["Lightmap"] == after["maps"]["Lightmap"]
             assert bpy.ops.ed.undo() == {"FINISHED"}
-            back, sync = state(), lambda seen: seen["select_mode"][1]
-            assert sync(back) == sync(after)  # Blender undoes no switch of the UV editor, for any operator
-            same({**back, "select_mode": back["select_mode"][::2]}, {**before, "select_mode": before["select_mode"][::2]})
+            back, switches = state(), lambda seen: seen["select_mode"][1:]
+            assert switches(back) == switches(after)  # Blender undoes no switch of the UV editor, for any operator
+            same({**back, "select_mode": back["select_mode"][0]}, {**before, "select_mode": before["select_mode"][0]})
             assert bpy.ops.ed.redo() == {"FINISHED"}
             same(state(), after)
         leave()
@@ -330,24 +334,9 @@ def refusals():
                 assert before["history"] and before["active"] == chosen and before["objects"][2:4] == (
                     sorted((obj.name, neighbour.name)), [obj.name])
                 for owner, name in ((op, "_build"), (op, "_working"), (op, "_verify"), (op, "_placed"), (op, "_drop_old_marks"),
-                                    (apart, "_write")):
+                                    (op, "inspection_mode")):
                     for error in (ValueError(FAULT), KeyboardInterrupt(FAULT)):
-                        if name == "_write" and isinstance(error, KeyboardInterrupt):
-                            continue
-                        writes = []
-                        if name == "_write":  # the first of the two alone: the second one takes the word back
-                            step = apart._write
-
-                            def late(*args):
-                                step(*args)
-                                writes.append(state()["word"])
-                                if len(writes) == 1:
-                                    raise error
-
-                            fault = patch.object(apart, "_write", late)
-                        else:
-                            fault = fails(owner, name, error)
-                        with fault:
+                        with fails(owner, name, error):
                             if isinstance(error, KeyboardInterrupt):
                                 try:
                                     with contextlib.redirect_stdout(io.StringIO()):
@@ -358,7 +347,6 @@ def refusals():
                                     raise AssertionError("the interrupt was swallowed")
                             else:
                                 button(attach, refused=FAULT)
-                        assert name != "_write" or writes[0] != before["word"]
                         same(state(), before)
 
                 twin = bpy.data.objects.new("twin", mesh)
@@ -391,8 +379,8 @@ def refusals():
     neighbour.select_set(False)
 
 
-def nothing_to_press():
-    """Without a working map the word alone is written. An artist's own map is never touched, and Unwrap shows the cut."""
+def no_working_map():
+    """As Unwrap does, the press makes a working map if the active one is not. An artist's own map is never touched."""
     for maps in ((), ("UVMap",), ("UVMap", "Scaffold")):
         obj = walls()
         mesh = obj.data
@@ -402,26 +390,14 @@ def nothing_to_press():
             for i, item in enumerate(mesh.uv_layers.new(name="UVMap", do_init=False).uv):
                 item.vector = i % 7, i % 5
             mesh.uv_layers.active = mesh.uv_layers["UVMap"]
-        mesh.attributes.new("Artist", "FLOAT", "CORNER")
-        mesh.attributes.active_index = mesh.attributes.find("Artist")
         wall = of(obj, "c")
-        edit(obj, [min(wall)])
-        bm = bmesh.from_edit_mesh(mesh)
-        bm.faces.ensure_lookup_table()
-        bm.faces[max(wall)].hide_set(True)  # a hidden face of the patch takes the word, and stays hidden
-        for attach in (False, True, False):
-            before = state()
-            text, level = button(attach)
-            after = state()
-            assert text.startswith("Attached 1 patch | " if attach else "Detached 1 patch | "), text
-            assert text.endswith("Unwrap will show it in the UVs") and level == "INFO", text
-            same(after, before, but=("word", "names", "picked", "select_mode", "history", "active"))
-            assert [i for i, n in enumerate(after["word"]) if n == 1] == ([] if attach else sorted(wall))
-            assert picked_faces() == wall - {max(wall)}
-        bpy.ops.mesh.reveal(select=False)
-        leave()
-        assert spelled(obj, press(obj)["quilts"]) == spelled(obj, islands(mesh)) == "ab c de"
-        assert mesh.uv_layers.active.name.startswith("Scaffold")
+        for attach, expected in ((False, "ab c de"), (True, "abcde"), (False, "ab c de")):
+            edit(obj, [min(wall)])
+            button(attach)
+            assert picked_faces() == wall
+            leave()
+            assert mesh.uv_layers.active.name.startswith("Scaffold") and len(mesh.uv_layers) == len(maps) + 1
+            assert spelled(obj, islands(mesh)) == expected
         if "UVMap" in maps:
             assert [tuple(item.vector) for item in mesh.uv_layers["UVMap"].uv] == [(i % 7, i % 5) for i in range(len(mesh.loops))]
 
@@ -537,7 +513,7 @@ def run():
     two_patches()
     undone()
     refusals()
-    nothing_to_press()
+    no_working_map()
     refused_by_name()
     labels()
     the_panel()

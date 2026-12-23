@@ -3,41 +3,9 @@
 import bmesh
 import bpy
 
-from . import envelope_wall_cut as bridge, scaffold_uv_operator as uv
+from . import envelope_wall_cut as bridge
 from .scaffold_pick import patch_labels
-
-
-def _write(mesh, name, numbers):
-    """The number of these faces in Edit Mode. None takes the attribute off."""
-    active = mesh.attributes.active.name if mesh.attributes.active else ""
-    bm = bmesh.from_edit_mesh(mesh)
-    layers = bm.faces.layers.int
-    if numbers is None:
-        if name in layers:
-            layers.remove(layers[name])
-    else:
-        layer = layers.get(name) or layers.new(name)
-        bm.faces.ensure_lookup_table()
-        for index, number in numbers.items():
-            bm.faces[index][layer] = number
-    uv._show(mesh, None, None, active)
-
-
-def _press(context, said):
-    """The button of the working map, in Object Mode and back. Without such a map there is nothing to press."""
-    obj = context.active_object
-    others = [o for o in context.view_layer.objects if o != obj and o.select_get()]
-    try:
-        bpy.ops.object.mode_set(mode="OBJECT")
-        if uv._working(obj.data) is None:
-            return "Unwrap will show it in the UVs", "INFO"
-        return uv._build(context, uv.inspection_mode(obj.data), said=[f"f{index}" for index in said])
-    finally:
-        for other in others:  # Blender takes every selected mesh into Edit Mode.
-            other.select_set(False)
-        bpy.ops.object.mode_set(mode="EDIT")
-        for other in others:
-            other.select_set(True)
+from .scaffold_word import press_word
 
 
 def _say(context, attach):
@@ -58,15 +26,7 @@ def _say(context, attach):
     said = {index: number for index, label in enumerate(labels) if label in picked and numbers.get(index, 0) != number}
     if not said:
         return "Nothing to attach: no selected patch was detached", None
-    name, before = api.apart_attribute, {index: numbers.get(index, 0) for index in said}
-    if name not in mesh.attributes:
-        before = None
-    try:
-        _write(mesh, name, said)
-        status, level = _press(context, said)
-    except BaseException:
-        _write(mesh, name, before)
-        raise
+    status, level = press_word(context, api.apart_attribute, "INT", "FACE", said, said=[f"f{index}" for index in said])
     changed = []
     if not attach:
         if tuple(tools.mesh_select_mode) != (False, False, True):
@@ -75,6 +35,9 @@ def _say(context, attach):
         if not tools.use_uv_select_sync:
             tools.use_uv_select_sync = True
             changed.append("UV Sync Selection is on")
+        if tools.uv_sticky_select_mode != "DISABLED":
+            tools.uv_sticky_select_mode = "DISABLED"
+            changed.append("Sticky Selection is off")
     bpy.ops.mesh.select_all(action="DESELECT")
     bm = bmesh.from_edit_mesh(mesh)
     for face, label in zip(bm.faces, labels):
@@ -82,7 +45,6 @@ def _say(context, attach):
             face.select_set(True)
     bm.select_flush_mode()
     bmesh.update_edit_mesh(mesh, loop_triangles=False, destructive=False)
-    bridge._include_mesh_record_in_undo()
     done = f"{'Attached' if attach else 'Detached'} {len(picked)} patch" + ("es" if len(picked) != 1 else "")
     return " | ".join((done, *changed, status)), level
 

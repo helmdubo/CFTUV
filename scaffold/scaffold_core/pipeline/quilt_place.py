@@ -193,9 +193,12 @@ def place_quilts(source, result, aligned, fresh, uv, home, areas, scale, retaine
                      for a, (edge, _) in sides.items() for b, others in banks[edge]):
                 last = laid
                 continue
-            # With its gap: two parts that the hand moved as one are two in the home as well.
-            home_rows = {f: _pairs(p + trial / 1024 / turn for p in row) for f, row in back.items()} if back else laid
-            take(sides, laid, {f: tuple((*p, unit) for p in row) for f, row in home_rows.items()})
+            stand = laid
+            if back:  # With its gap: two parts that the hand moved as one are two in the home as well.
+                stand = {f: _pairs(p + trial / 1024 / turn for p in row) for f, row in back.items()}
+                if closed([p for row in stand.values() for p in row], [p for f in stand for p in was[f]]):
+                    stand = {f: was[f] for f in stand}
+            take(sides, laid, {f: tuple((*p, unit) for p in row) for f, row in stand.items()})
             try:
                 _edge_keys({f: source.faces[f].vertex_ids for f in rows},
                            {f: [(u, -v if mirrored else v) for u, v in fresh[f]] for f in rows}, laid)

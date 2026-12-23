@@ -107,8 +107,9 @@ HANDS = [dict(angle=a, size=s, shift=d, mirrored=m) for a, s, d, m in product(
 def test_the_hand_of_the_user_stays_and_the_wall_grows_in_its_place(hand):
     m = _Map(_loops(3), ONE, WALLS)
     m.rows = edited = _moved(m.rows, **hand)
+    home = m.home
     for _ in range(10):
-        assert m.press(ONE, WALLS) == () and _bits(m.rows) == _bits(edited)
+        assert m.press(ONE, WALLS) == () and _bits(m.rows) == _bits(edited) and m.home == home
     assert m.press(ONE, LONGER) == ()
     assert _near(m.rows, _moved(_stored(LONGER), **hand)) and m.rows["f2"] != edited["f2"]
     grown = m.rows
@@ -372,9 +373,9 @@ def test_what_the_word_cuts_and_joins_keeps_its_turn(hand, aligned, frames):
         # Marked is what a press without the word would lay in another way: at another height too, but no quarter of a floor.
         marked = frames[q] or not hand if aligned else frames[q] % 90
         assert abs((b - a) / (d - c) - 1) < 1e-5 and {s for f in faces for *_, s in m.home[f]} == {-1 if marked else 1}
-    cut = _bits(m.rows)
+    cut, home = _bits(m.rows), m.home
     for said in ((), (), ("f0",)):
-        assert m.press(PARTS, alone, aligned=aligned, said=said) == () and _bits(m.rows) == cut
+        assert m.press(PARTS, alone, aligned=aligned, said=said) == () and _bits(m.rows) == cut and m.home == home
     # The artist takes the patch away. It stays there, and the word taken back brings it home.
     m.rows = {**m.rows, **_moved({"f0": m.rows["f0"]}, 20, shift=2.5 - 1.25j)}
     away = _bits(m.rows)
@@ -465,6 +466,25 @@ def test_a_switch_after_the_word_leaves_the_other_wall_upright(said, angle, hand
     assert abs(_turn(m, "f2") - turned) < 1e-5
 
 
+@pytest.mark.parametrize("hand", (None, dict(shift=.4 - 2j), dict(angle=90, shift=1j)), ids=str)
+@pytest.mark.parametrize("angle", (33.2, 94.7, 180))
+def test_the_pose_of_the_word_ends_where_something_else_cuts_or_sews_the_quilt(angle, hand):
+    # In the first quilt the roof lay askew. The word keeps it so, until a switch makes another quilt of it.
+    turned = 1j if hand and "angle" in hand else 1
+    for after, poses in ((OFF, dict(a=0, s=0)), ({"a": ("f0",), "b": ("f1",), "c": ("f2",)}, dict(a=0, b=0, c=0))):
+        whole = {"q": ("f0", "f1"), "w": ("f2",)} if after is OFF else ONE
+        parts = CUT if after is OFF else PARTS
+        m = _Map(_loops(3), whole, _framed(ROOF, {**dict.fromkeys(whole, 0), "q": angle}, whole))
+        lay = m.rows
+        assert m.press(parts, _framed(ROOF, dict.fromkeys(parts, 0), parts), said=("f0",)) == ()
+        assert _lies(m.rows, lay, parts["b"]) and _turn(m, "f1") == pytest.approx(cmath.rect(1, radians(angle)), abs=1e-5)
+        if hand:
+            m.rows = _moved(m.rows, **hand, only=parts["b"])
+        assert m.press(after, _framed(ROOF, poses, after)) == ()
+        assert all(_turn(m, f) == pytest.approx(turned, abs=1e-5) for f in ("f1", "f2"))
+        assert all(s == 1 for f in ("f1", "f2") for *_, s in m.home[f])
+
+
 def test_a_switch_and_the_word_at_one_press_leave_the_other_wall_upright():
     m = _Map(_loops(3), WHOLE, _framed(ROOF, dict(q=0, w=0), WHOLE))
     lay = m.rows
@@ -487,7 +507,9 @@ def test_the_pose_of_the_word_lasts_while_the_quilt_has_the_same_faces():
     longer = _row(0, .7, 1.1, 2.6)
     m.press(PARTS, _framed(longer, FRAMES[1]))
     assert _lies(m.rows, longer, PARTS["b"]) and _lies(m.rows, lay, ("f0",))
-    # One dragged corner cuts no quilt.
+    # An edit under a millimetre is no edit, and one dragged corner cuts no quilt.
+    m.rows = {**m.rows, "f2": (*m.rows["f2"][:2], (m.rows["f2"][2][0] + 5e-4, m.rows["f2"][2][1]), m.rows["f2"][3])}
+    assert m.press(PARTS, _framed(longer, FRAMES[2])) == ()
     m.rows = {**m.rows, "f2": (*m.rows["f2"][:2], (9., 9.), m.rows["f2"][3])}
     assert m.press(PARTS, _framed(longer, FRAMES[2])) == (("PLACE_RESHAPED", "b", ("f2",)),) and _lies(m.rows, longer, PARTS["b"])
 
@@ -659,12 +681,20 @@ def test_a_circle_of_two_parts_leaves_no_gap_behind(hand, widths, one, two, word
     assert all(map(_near, seen[:10], seen[5:])) and seen[1] == seen[2] and not _near(seen[2], seen[4])
 
 
-def test_a_part_that_the_user_moved_by_one_gap_stays_there():
-    # The larger wall is one pixel of a 1K texture to the right by the hand of the user. The seam comes to it.
-    m = _Map(_loops(2), {"a": ("f0",), "b": ("f1",)}, _row(0, 1, 3))
-    m.rows = lay = {**m.rows, "f1": _moved({"f1": m.rows["f1"]}, shift=1 / 1024)["f1"]}
-    m.press({"q": ("f0", "f1")}, _row(0, 1, 3))
-    assert m.rows["f1"] == lay["f1"] and not _apart(m, "f0", "f1")
+@pytest.mark.parametrize("widths", ((3, 1, 2), (1, 3, 2), (1, 2, 3)), ids=str)
+@pytest.mark.parametrize("gaps", ((0, 1, 2), (1, 2, 0), (2, 1, 0), (0, 2, 1), (2, 0, 1)), ids=str)
+def test_the_sewn_quilt_goes_to_the_part_that_no_gap_has_pushed(widths, gaps):
+    walls = _row(0, *accumulate(widths))
+    m = _Map(_loops(3), SPLIT, {f: tuple((u + k / 1024, v) for u, v in row) for k, (f, row) in zip(gaps, walls.items())})
+    assert m.press(ONE, walls) == () and _bits(m.rows) == _bits(_stored(walls))
+
+
+def test_a_part_that_the_user_moved_by_a_pixel_stays_there():
+    # The larger wall stood two gaps to the right, and the user pushed it back by one: the seam comes to it.
+    walls = _row(0, 1, 3)
+    m = _Map(_loops(2), {"a": ("f0",), "b": ("f1",)}, {**walls, **_moved({"f1": walls["f1"]}, shift=2 / 1024)})
+    m.rows = lay = {**m.rows, **_moved({"f1": m.rows["f1"]}, shift=-1 / 1024)}
+    assert m.press({"q": ("f0", "f1")}, walls) == () and m.rows["f1"] == lay["f1"] and not _apart(m, "f0", "f1")
 
 
 def test_two_equal_parts_turned_and_forty_metres_away_are_cut_like_the_ones_at_zero():
