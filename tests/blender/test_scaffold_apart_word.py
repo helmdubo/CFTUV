@@ -20,6 +20,7 @@ from cftuv.envelope_wall_cut import _scaffold
 import test_scaffold_partial as partial
 
 CORE = _scaffold(bevels=True)  # the one loader of the core
+PLAN = sys.modules[CORE.prepare_quilts.__module__]
 NAME = "scaffold_apart"
 
 
@@ -146,6 +147,57 @@ def the_button():
         obj = walls({})  # zeros alone
         assert NAME in obj.data.attributes and press(obj, straighten)["quilts"] == {frozenset(range(60))}
         assert bits(obj.data) == whole
+
+
+def the_rest():
+    """A side wall runs on high up before the front wall, over the place of the wall above that one: the two are cut only
+    for the overlap. With the wall above detached they stay cut, in the solve and in the written map."""
+    points = [(0, 2, 0), (0, 2, 2), (0, 0, 0), (0, 0, 2), (3, 0, 0), (3, 0, 2), (.5, 0, 4), (2.5, 0, 4), (3, 1, 0), (3, 1, 2),
+              (3, 1, 2.5), (3, 1, 3.5), (3, 0, 2.5), (3, 0, 3.5), (3, -2, 2.5), (3, -2, 3.5), (5, 1, 0), (5, 1, 2)]
+    front, above, side = [(0, 2, 3, 1), (2, 4, 5, 3)], [(3, 5, 7, 6)], [
+        (4, 8, 9, 5), (5, 9, 10, 12), (12, 10, 11, 13), (14, 12, 13, 15), (8, 16, 17, 9)]
+    mesh = bpy.data.meshes.new("arm")
+    mesh.from_pydata(points, [], front + above + side)
+    for edge in mesh.edges:
+        edge.use_seam = set(edge.vertices) in ({2, 3}, {3, 5}, {4, 5}, {8, 9})
+    obj = bpy.data.objects.new("arm", mesh)
+    bpy.context.collection.objects.link(obj)
+    for straighten in (False, True):
+        for numbers, expected in (({}, ({0, 1, 2}, {3, 4, 5, 6, 7})), ({2: 1}, ({0, 1}, {2}, {3, 4, 5, 6, 7})),
+                                  ({0: 1}, ({0}, {1, 2}, {3, 4, 5, 6, 7})), ({}, ({0, 1, 2}, {3, 4, 5, 6, 7}))):
+            say(mesh, numbers)
+            seen = press(obj, straighten)
+            assert seen["quilts"] == islands(mesh) == set(map(frozenset, expected)), (numbers, seen["quilts"], islands(mesh))
+
+
+def refused():
+    """The plan without the word may refuse the bevels alone. Then they go by name, as for any other refusal, and the word
+    and the press stay."""
+    empty = frozenset()
+    split = bf.BevelSplitV1(empty, empty, empty, bf.BEVEL_SELECT_GEOMETRIC)
+    roles = bevel_native.WholeMeshRoles(split, empty, empty, empty, bf.BEVEL_SELECT_GEOMETRIC, {})
+    shell = partial._notched_box(False)[0]
+    wall = next(i for i, ring in enumerate(shell[1]) if len(ring) == 4 and len({v // 3 for v in ring}) == 4)
+    resolve, asked, code = PLAN.resolve_seams, [], "BEVEL_JOIN_CONFLICT chain:e0"
+
+    def without_the_word(context, proposals):
+        proposals = tuple(proposals)
+        if any(p.scope.kind == "JOIN_BEVELS" for p in proposals):
+            asked.append(any(d.by_user for d in context.filter_snapshot.directives))
+            if not asked[-1]:
+                raise ValueError(code)
+        return resolve(context, proposals)
+
+    for groups in ({}, {wall: 1}):
+        mesh = partial._mesh(shell)
+        say(mesh, groups)
+        with patch.object(bevel_native, "whole_mesh_roles", return_value=roles):
+            assert code not in press(bpy.context.active_object)["text"]
+            asked.clear()
+            with patch.object(PLAN, "resolve_seams", without_the_word):
+                seen = press(bpy.context.active_object)
+        assert asked[0] is False and code in seen["text"].split(" | ") and "Bevels joined" not in seen["text"], seen["text"]
+        assert (frozenset((wall,)) in seen["quilts"]) or not groups
 
 
 def taken():
@@ -337,6 +389,8 @@ def run():
     assert bpy.app.background
     cftuv.register()
     the_button()
+    the_rest()
+    refused()
     taken()
     report()
     edits()

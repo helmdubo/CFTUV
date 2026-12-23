@@ -6,6 +6,7 @@ Rules:
 - Exercise rejection without depending on a field capture.
 """
 
+from collections import Counter
 from dataclasses import replace
 from itertools import combinations, product
 from math import cos, pi, sin
@@ -13,6 +14,7 @@ from unittest.mock import patch
 
 import pytest
 
+from scaffold_core.layer_0_source.marks import SourceMark, SourceMarkKind
 from scaffold_core.layer_3_relations.model import DihedralKind
 from scaffold_core.layer_5_runtime.islands import Island, build_islands
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
@@ -350,7 +352,7 @@ def test_the_assembly_is_cut_where_the_belt_and_the_user_say_and_nowhere_else():
         (("b1",), ("b1",), partner),
         (INNER, ("b0",), partner),
         (("b1",), ("b1", "b2"), partner),  # one cut, in the wrong place
-        (("b1",), ("b2",), partner),  # a second cut nobody asked for
+        (("b1",), ("b0", "b2"), partner),  # two openings nobody asked for
         ((), (spare,), partner),
         ((), (own_inner,), partner),
     ):
@@ -360,6 +362,50 @@ def test_the_assembly_is_cut_where_the_belt_and_the_user_say_and_nowhere_else():
         for regroup in (False, True):
             with pytest.raises(ValueError, match=error):
                 wall_belt_islands((belt,), _turned(assembly, chains, regroup))
+
+
+def test_beside_the_cuts_of_the_user_the_inner_ring_opens_at_most_once_by_itself():
+    context = _single_defect()
+    seams, _ = _names(context)
+    seen = Counter()
+    for count in (0, 1, 2, 3):
+        for names in combinations(INNER, count):
+            plan, belt, decisions = _planned(_asked(context, map(seams.get, names)))
+            own = {name for name in INNER if not decisions[seams[name]].accepted} - {*names}
+            assert len(own) == (not names)
+            for more in (c for n in range(5 - count) for c in combinations(set(INNER) - {*names}, n)):
+                changed = _turned(plan.topology.assembly, {seams[name] for name in own ^ {*more}}, True)
+                if len(more) == 1 or names and not more:
+                    assert wall_belt_islands((belt,), changed) == {changed.island_by_patch_id[p] for p in belt.members}
+                    seen["passed", bool(names)] += 1
+                else:
+                    with pytest.raises(ValueError, match="WALL_BELT_PARTNER"):
+                        wall_belt_islands((belt,), changed)
+                    seen["refused", bool(names)] += 1
+    # Without a cut the ring opens at one of four hinges. With n cuts it stays so, or opens at one of the other 4 - n.
+    assert seen == {("passed", False): 4, ("passed", True): 4 * 4 + 6 * 3 + 4 * 2, ("refused", False): 12,
+                    ("refused", True): 4 * 4 + 6 * 1}
+
+
+@pytest.mark.parametrize("options", [{}, {"reverse": True}, {"reveal": True}, {"stack": True}])
+def test_each_detached_wall_of_both_rings_leaves_the_belt(options):
+    """The word on faces: the opening the inner ring has by itself stays, beside the two hinges of a detached wall."""
+    context = _single_defect(**options)
+    _, own_belt, own = _planned(context)
+    opening, = (k for k in own_belt.inner_rails if not own[k].accepted)
+    for ring, rails in ((own_belt.members, own_belt.rails), (own_belt.inner_members, own_belt.inner_rails)):
+        openings = Counter()
+        for wall in ring:
+            marks = tuple(SourceMark(SourceMarkKind.APART, f, 1) for f in context.topology_snapshot.patches[wall].source_face_ids)
+            word = run_pass_3_filters(run_pass_2_features(run_pass_1_relations(run_pass_0(
+                replace(context.source_snapshot, marks=context.source_snapshot.marks + marks)))), context.filter_snapshot.options)
+            cuts = {d.chain_id for d in word.filter_snapshot.directives if d.by_user}
+            plan, belt, decisions = _planned(word)
+            assert belt == own_belt and plan.walls and len(cuts & rails) == 2
+            opened = {k for k in own_belt.inner_rails if not decisions[k].accepted}
+            assert opened == cuts & own_belt.inner_rails | {opening}
+            openings[len(opened)] += 1
+        assert openings == ({1: 4} if ring is own_belt.members else {2: 2, 3: 2})
 
 
 @pytest.mark.parametrize("ring, error", [(OUTER, "WALL_BELT_MEMBERSHIP"), (INNER, "WALL_BELT_PARTNER")])

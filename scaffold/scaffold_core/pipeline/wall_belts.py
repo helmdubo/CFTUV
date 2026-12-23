@@ -5,7 +5,8 @@ Rules:
 - Walk the walls over the exterior contacts with a line that goes on over both ends.
 - Measure interior stations of paired wall cycles before constructing any quilt.
 - A user's cut of a hinge or a contact opens that seam too. The rest of the belt stays as it is without it.
-- Verify the chosen opening, the user's cuts and both wall paths on the assembled tree.
+- Verify the chosen opening, the user's cuts and both wall paths on the assembled tree. The inner ring
+  has one opening of its own, or may have none where the user cuts it.
 """
 
 from collections import defaultdict
@@ -207,7 +208,7 @@ def wall_belt_islands(belts, assembly) -> frozenset[str]:
                 or not belt.contacts <= refused or not cuts <= refused):
             raise ValueError("WALL_BELT_STITCH_DELTA")
         wanted, opened = belt.inner_rails & asked, belt.inner_rails - accepted
-        if ((opened != wanted if wanted else len(opened) != 1)
+        if (not opened or not wanted <= opened or len(opened - wanted) > 1
                 or not _arcs(assembly, belt.inner_members, belt.inner_rails, opened)):
             raise ValueError("WALL_BELT_PARTNER")
         ids.update(q.id for q in quilts)

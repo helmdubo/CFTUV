@@ -51,6 +51,7 @@ from scaffold_core.layer_5_runtime.transition_frame import TransportFrame, devel
 from scaffold_core.user_filters.model import SeamDirective, SeamDirectiveChange, SeamDirectiveKind
 
 STITCH_LEAVING_STRIP_REASON = "a straightened strip leaves its island"
+STITCH_HELD_REASON = "cut before the user detached a patch, and stays cut"
 STITCH_SPLIT_BY_FILTER_PREFIX = "split by a user filter: "
 STITCH_JOIN_BY_FILTER_PREFIX = "joined by a user filter: "
 STITCH_NON_TREE_REASON = "non-tree seam stays cut"
@@ -71,6 +72,7 @@ class StitchOutcome(str, Enum):
     PARTIAL_CORNER = "PARTIAL_CORNER"
     SELF_SEAM = "SELF_SEAM"
     LEAVING_STRIP = "LEAVING_STRIP"
+    CUT_BEFORE_DETACH = "CUT_BEFORE_DETACH"
 
 
 @dataclass(frozen=True)
@@ -242,11 +244,12 @@ def find_root(parents, item):
     return item
 
 
-def build_islands(context: Any, relations=None, rigidity=None, *, transitions=(), openings=()) -> IslandAssembly:
+def build_islands(context: Any, relations=None, rigidity=None, *, transitions=(), openings=(), held=()) -> IslandAssembly:
     """Choose a transport tree, then prove its compatible closures without UVs.
 
     relations, rigidity: form_relations(context), seam_rigidity(context), each read here unless given.
     openings: the seams where the plan would open a ring. They are sewn last, so a ring cut elsewhere keeps them.
+    held: the seams that stay cut unless a directive decides them.
     """
 
     topology = context.topology_snapshot
@@ -317,6 +320,8 @@ def build_islands(context: Any, relations=None, rigidity=None, *, transitions=()
         elif chain_id in partial and partial[chain_id][1] in sewn:
             blocked_by = partial[chain_id]
             outcome, reason = StitchOutcome.PARTIAL_CORNER, "continuation of an angle-rejected corner"
+        elif not directive and chain_id in held:
+            outcome, reason = StitchOutcome.CUT_BEFORE_DETACH, STITCH_HELD_REASON
         elif first_root == second_root:
             # The final tree must still have a verifiable common frame.
             outcome, reason = StitchOutcome.CYCLE, STITCH_NON_TREE_REASON
