@@ -14,7 +14,7 @@
 
 ```bat
 tools\install_to_blender.bat                    :: новейшая найденная версия
-tools\install_to_blender.bat -BlenderVersion 4.3
+tools\install_to_blender.bat -BlenderVersion 4.5
 tools\install_to_blender.bat -WhatIf            :: показать пути и выйти
 ```
 
@@ -55,8 +55,8 @@ print("site   :", site.getsitepackages())
 Типично для Windows:
 
 ```text
-аддоны: C:\Users\<вы>\AppData\Roaming\Blender Foundation\Blender\4.3\scripts\addons
-python : C:\Program Files\Blender Foundation\Blender 4.3\4.3\python\bin\python.exe
+аддоны: C:\Users\<вы>\AppData\Roaming\Blender Foundation\Blender\4.5\scripts\addons
+python : C:\Program Files\Blender Foundation\Blender 4.5\4.5\python\bin\python.exe
 ```
 
 ---
@@ -66,7 +66,7 @@ python : C:\Program Files\Blender Foundation\Blender 4.3\4.3\python\bin\python.e
 Из обычного PowerShell, подставив путь из шага 1:
 
 ```powershell
-$py = "C:\Program Files\Blender Foundation\Blender 4.3\4.3\python\bin\python.exe"
+$py = "C:\Program Files\Blender Foundation\Blender 4.5\4.5\python\bin\python.exe"
 & $py -m pip install "sympy==1.14.0" "mpmath==1.3.0"
 ```
 
@@ -107,7 +107,7 @@ $py = "C:\Program Files\Blender Foundation\Blender 4.3\4.3\python\bin\python.exe
 Blender (путь из шага 1):
 
 ```text
-<...>\4.3\python\lib\site-packages\cftuv_envelope\
+<...>\4.5\python\lib\site-packages\cftuv_envelope\
 ```
 
 Альтернатива, если не хочется копировать при каждом изменении — поставить

@@ -32,20 +32,26 @@ Rules:
 - The user's word on single edges (DD-57), with or without a world_up: one
   LineDirective per use of a Chain with marked edges, and the marked edges
   only. Of two uses with exactly one VERTICAL patch the wall is meant.
-- Reads Layers 1-4 and the edge marks of Layer 0 read-only, never imports Layer 5.
+- The user's word on faces, with or without a world_up: a seam between patches
+  of two groups is a SPLIT by the user over any directive above, as a stage of
+  its own. A patch with faces of several groups is of the one with the largest
+  area, of equal ones of the first in the mesh. The contact of two bevel roles
+  is not cut. Both are named.
+- Reads Layers 1-4 and the user's marks of Layer 0 read-only, never imports Layer 5.
 """
 
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import replace
-from math import acos, cos, degrees, radians
+from math import acos, cos, degrees, fsum, radians
 
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
 from scaffold_core.layer_0_source.marks import SourceMarkKind
 from scaffold_core.layer_2_geometry.measures import EPSILON, cross, dot, length, normalize, vertex_vector
 from scaffold_core.layer_3_relations.model import DihedralKind
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
-from scaffold_core.layer_3_relations.roundoff import structural_match, uncertain_near
+from scaffold_core.layer_3_relations.roundoff import relative_match, structural_match, uncertain_near
 from scaffold_core.layer_4_features.model import (
     BevelCornerKind,
     BevelEvidenceSource,
@@ -340,6 +346,43 @@ def with_line_directives(filters: FilterSnapshot, source, topology) -> FilterSna
         notes += (Diagnostic("LINE_INNER_EDGE", DiagnosticSeverity.WARNING, "Edges called straight lie on no Chain",
                              "user_filters.with_line_directives", inner),)
     return replace(filters, lines=tuple(lines), diagnostics=notes)
+
+
+def with_apart_directives(filters: FilterSnapshot, source, topology, geometry, relations, bevels) -> FilterSnapshot:
+    """The seams between patches of two groups of the user, cut over the directives of the filter in the stage "apart".
+
+    bevels: the bound bevel roles. The seam of a strip and a junction is no seam of the user: it stays as it is.
+    """
+
+    groups = {m.target_id: m.value for m in source.marks if m.kind is SourceMarkKind.APART}
+    if not groups:
+        return filters
+    group_of, mixed, contacts = {}, [], []
+    for patch_id, patch in topology.patches.items():
+        areas = defaultdict(list)  # in the order of the faces
+        for face_id, area in zip(patch.source_face_ids, geometry.patch_facts[patch_id].face_areas):
+            areas[groups.get(face_id, 0)].append(area)
+        areas = {group: fsum(parts) for group, parts in areas.items()}
+        largest = max(areas.values())  # the first one of several equal ones, as the axes of a quilt choose their support
+        group_of[patch_id] = next(group for group, area in areas.items() if relative_match(largest - area, largest))
+        mixed += [patch_id] * (len(areas) > 1)
+    roles = {role.patch_id for role in bevels}
+    directives = {d.chain_id: d for d in filters.directives}
+    for seam in relations.patch_adjacencies.values():
+        pair = seam.first_patch_id, seam.second_patch_id
+        if group_of[pair[0]] == group_of[pair[1]]:
+            continue
+        if roles.issuperset(pair):
+            contacts += pair
+        else:
+            directives[seam.chain_id] = SeamDirective(seam.chain_id, *pair, SeamDirectiveKind.SPLIT, RULE_USER_CUT)
+    notes = tuple(Diagnostic(code, DiagnosticSeverity.WARNING, message, "user_filters.with_apart_directives",
+                             tuple(dict.fromkeys(patches)))
+                  for code, message, patches in (
+                      ("APART_MIXED", "A patch holds faces of several groups: the largest area decides", mixed),
+                      ("APART_BEVEL_CONTACT", "A bevel strip and its junction are not cut apart", contacts)) if patches)
+    filters = filters.with_directives("apart", tuple(directives.values()))
+    return replace(filters, diagnostics=filters.diagnostics + notes)
 
 
 def _inner_corners(topology, geometry, relations, features, records, up, limit):

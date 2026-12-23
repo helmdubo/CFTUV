@@ -1,0 +1,422 @@
+"""
+Layer: tests
+
+Rules:
+- The user's word "these patches lie apart" (G0 DD-55): from the attribute of the mesh to the quilts of the plan.
+- What lies together is read off the assembled plan, by the faces of the mesh as built, never off the directives.
+- "Nothing changed" stands beside a case where the word must change the answer.
+- No production logic here.
+"""
+
+import sys
+from collections import Counter
+from dataclasses import replace
+from itertools import product
+from math import fsum
+from types import SimpleNamespace
+
+import pytest
+
+from scaffold_core.core.diagnostics import DiagnosticSeverity
+from scaffold_core.layer_0_source.blender_io import read_source_mesh_from_blender
+from scaffold_core.layer_0_source.marks import SourceFaceStrength, SourceMark, SourceMarkKind
+from scaffold_core.pipeline.wall_cut import plan_wall_cut
+from scaffold_core.tests.fixtures.capped_prism import (
+    make_capped_decagon_prism_odd_strips_source, make_capped_square_prism_all_seams_source,
+)
+from scaffold_core.tests.fixtures.strip_patches import _mesh
+from scaffold_core.tests.test_bevel_belt_loops import _cube
+from scaffold_core.tests.test_bevel_joins import _inner, _orders, _rails
+from scaffold_core.tests.test_blender_io import _fake_context
+from scaffold_core.tests.test_filter_switches import (
+    JOIN, PLACES, SPLIT, UP, _bevelled_room, _filtered, _planned, _round_room, _thick_room,
+)
+from scaffold_core.tests.test_lattice_invariance import moved, turned
+from scaffold_core.tests.test_layer_4_bevels import _permuted
+from scaffold_core.tests.test_names_decide_nothing import NAMES, named
+from scaffold_core.tests.test_wall_cut import _window
+from scaffold_core.user_filters.model import RULE_USER_CUT
+
+APART, STRAIGHT = SourceMarkKind.APART, SourceMarkKind.STRAIGHT
+NAME = "scaffold_apart"
+
+
+# --------------------------------------------------------------------------- from the mesh to the marks
+
+
+def _scene(monkeypatch, mode, domain="FACE", data_type="INT", **values):
+    """The fake quad with int attributes. In Edit Mode only the face layers of the BMesh hold values, as in Blender."""
+    class Faces(list):
+        layers = SimpleNamespace(int={name: name for name in values})
+
+    edit = mode == "EDIT"
+    context = _fake_context(mode=mode)
+    context.object.data.is_editmode = edit
+    context.object.data.attributes = {name: SimpleNamespace(
+        domain=domain, data_type=data_type, data=[] if edit else [SimpleNamespace(value=n)]) for name, n in values.items()}
+    monkeypatch.setitem(sys.modules, "bmesh", SimpleNamespace(from_edit_mesh=lambda _: SimpleNamespace(faces=Faces([values]))))
+    return context
+
+
+@pytest.mark.parametrize("strength", [True, False])
+@pytest.mark.parametrize("mode", ["OBJECT", "EDIT"])
+def test_every_number_but_zero_is_a_mark_in_both_modes(monkeypatch, mode, strength):
+    plain = read_source_mesh_from_blender(_fake_context(mode=mode))
+    assert len(plain.marks) == 2 and APART not in {m.kind for m in plain.marks}
+    for number in (0, 1, 900, -3):
+        source = read_source_mesh_from_blender(_scene(monkeypatch, mode, **{NAME: number}), include_face_strength=strength)
+        assert source == replace(plain, marks=plain.marks + ((SourceMark(APART, "f0", number),) if number else ()))
+    # The other int on faces keeps its own values.
+    both = {NAME: 16384, "__mod_weightednormals_faceweight": -16384}
+    source = read_source_mesh_from_blender(_scene(monkeypatch, mode, **both), include_face_strength=strength)
+    assert source.marks[2:] == (SourceMark(APART, "f0", 16384),)
+    assert source.faces["f0"].face_strength is (SourceFaceStrength.WEAK if strength else None)
+
+
+@pytest.mark.parametrize("mode", ["OBJECT", "EDIT"])
+@pytest.mark.parametrize("domain, data_type", [("POINT", "INT"), ("EDGE", "INT"), ("FACE", "FLOAT"), ("FACE", "BOOLEAN")])
+def test_another_attribute_of_that_name_is_refused(monkeypatch, mode, domain, data_type):
+    context = _scene(monkeypatch, mode, domain, data_type, **{NAME: 1})
+    with pytest.raises(ValueError, match=f"^APART_ATTRIBUTE_TAKEN {NAME} is {data_type} on {domain}, not INT on FACE$"):
+        read_source_mesh_from_blender(context, include_face_strength=False)
+
+
+# --------------------------------------------------------------------------- the meshes and what the plan says
+
+
+def _sheets(shapes):
+    """Walls by name, each a grid of quads over its columns (x, y) and its heights, seams around every wall."""
+    points, faces, sides = {}, {}, Counter()
+    for name, (columns, heights) in shapes.items():
+        for (i, j) in product(range(len(columns) - 1), range(len(heights) - 1)):
+            ring = tuple((*map(float, columns[a]), float(heights[b])) for a, b in ((i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)))
+            keys = tuple(f"p{p}" for p in ring)
+            points.update(zip(keys, ring))
+            faces[f"{name}_{i}{j}"] = keys
+            sides.update({(name, frozenset(pair)) for pair in zip(keys, keys[1:] + keys[:1])})
+    around = Counter(pair for (_, pair), count in sides.items() if count == 1)
+    return _mesh("walls", points, faces, [tuple(pair) for pair, walls in around.items() if walls == 2])
+
+
+def _row():
+    """Five walls side by side, their joints fold to and fro."""
+    folds = [(2 * i, i % 2) for i in range(6)]
+    return _sheets({name: ([a, ((a[0] + b[0]) / 2, .5), b], [0, 1, 2]) for name, a, b in zip("abcde", folds, folds[1:])})
+
+
+def _cross():
+    """A wall with a neighbour on each of its four sides."""
+    spans = {"l": (0, 0), "m": (2, 0), "r": (4, 0), "u": (2, 2), "d": (2, -2)}
+    return _sheets({name: ([(x + i, 0) for i in range(3)], [z + j for j in range(3)]) for name, (x, z) in spans.items()})
+
+
+def _word(source, groups):
+    return replace(source, marks=(*source.marks, *(SourceMark(APART, face, number) for face, number in groups.items() if number)))
+
+
+def _meshes(source):
+    """The mesh in other orders and under other names, each with the faces of the mesh as built by their new ids."""
+    for still in _orders(source):
+        yield still, {f: f for f in still.faces}
+    for how in NAMES:
+        still = named(source, how)
+        yield still, dict(zip(still.faces, source.faces))
+    yield _permuted(source, 3)
+
+
+def _quilts(plan, was=None):
+    """What lies together, by the faces of the mesh as built."""
+    patches = plan.context.topology_snapshot.patches
+    return {frozenset((was or {}).get(f, f) for p in quilt.patch_ids for f in patches[p].source_face_ids)
+            for quilt in plan.topology.assembly.islands}
+
+
+def _walls(quilts):
+    """The quilts by the names of their walls, each wall whole."""
+    names = [{f.partition("_")[0] for f in quilt} for quilt in quilts]
+    assert sum(map(len, names)) == len(set().union(*names))
+    return " ".join(sorted("".join(sorted(quilt)) for quilt in names))
+
+
+def _found(context, code):
+    """The patches a diagnostic names, the same one in the stage and in the whole run."""
+    lists = [[d for d in all_ if d.code == code] for all_ in (context.filter_snapshot.diagnostics, context.diagnostics.diagnostics)]
+    assert lists[0] == lists[1] and len(lists[0]) <= 1 and all(d.severity is DiagnosticSeverity.WARNING for d in lists[0])
+    return tuple(p for d in lists[0] for p in d.entity_ids)
+
+
+@pytest.mark.parametrize("make, groups, quilts", [
+    (_row, {}, "abcde"),
+    (_row, dict.fromkeys("abcde", 4), "abcde"),  # one group, the whole mesh: nothing to cut
+    (_row, {"c": 1}, "ab c de"),
+    (_row, {"a": 1}, "a bcde"),
+    (_row, {"c": 1, "d": 2}, "ab c d e"),
+    (_row, {"c": 1, "d": 1}, "ab cd e"),
+    (_row, {"a": 1, "c": 1}, "a b c de"),  # one group of two that do not touch
+    (_row, {"b": 1, "c": 2, "d": 1}, "a b c d e"),
+    (_row, {"c": 40, "d": 7, "e": -3}, "ab c d e"),
+    (_cross, {}, "dlmru"),
+    (_cross, {"m": 1}, "d l m r u"),
+    (_cross, {"u": 3}, "dlmr u"),
+    (_cross, {"m": 9, "r": 9}, "d l mr u"),
+])
+def test_two_patches_lie_together_only_with_one_number(make, groups, quilts):
+    source, seen = make(), 0
+    for (degrees, offset), (still, was) in product(PLACES, _meshes(source)):
+        mesh = moved(_word(still, {f: groups.get(was[f][0], 0) for f in still.faces}), degrees, offset)
+        for up in (turned(UP, degrees), None):  # without an up axis there is no filter, and the word still cuts
+            context, _ = _filtered(mesh, up)
+            assert _walls(_quilts(_planned(context), was)) == quilts
+            assert not _found(context, "APART_MIXED") and not _found(context, "APART_BEVEL_CONTACT")
+            seen += 1
+    assert seen == 2 * 9 * 2
+
+
+# --------------------------------------------------------------------------- a patch with several numbers
+
+
+def _pair(widths):
+    """Wall a with a face of each width, and wall b."""
+    ends = [sum(widths[:i]) for i in range(len(widths) + 1)]
+    return _sheets({"a": ([(x, 0) for x in ends], [0, 2]), "b": ([(ends[-1], 0), (ends[-1], 2)], [0, 2])})
+
+
+def _group_of_a(source, was, numbers, degrees=0., offset=0.):
+    """The one number with which wall b lies with wall a, whose faces have these numbers."""
+    together = []
+    for number in {*numbers, 77}:
+        groups = {f: numbers[int(was[f][2])] if was[f][0] == "a" else number for f in source.faces}
+        context, _ = _filtered(moved(_word(source, groups), degrees, offset), turned(UP, degrees))
+        quilts = _walls(_quilts(_planned(context), was))
+        assert quilts in ("ab", "a b")
+        together += [number] * (quilts == "ab")
+        mixed = _found(context, "APART_MIXED")
+        patches = [context.topology_snapshot.patches[p] for p in mixed]
+        assert [{was[f][0] for f in p.source_face_ids} for p in patches] == [{"a"}] * (len(set(numbers)) > 1)
+    group, = together
+    return group
+
+
+@pytest.mark.parametrize("widths, numbers, group", [
+    ((3, 1), (5, 5), 5),
+    ((3, 1), (1, 2), 1),
+    ((1, 3), (1, 2), 2),
+    ((3, 1), (0, 1), 0),  # no word is a vote as any other
+    ((1, 3), (0, 1), 1),
+    ((1, 1, 1, 2), (4, 4, 4, 6), 4),  # the sum, not the largest face
+    ((1, 1, 1, 4), (4, 4, 4, 6), 6),  # the area, not the number of faces
+    ((2, 2, 3), (1, 2, 3), 3),  # no majority is asked for
+])
+def test_the_larger_area_of_a_patch_gives_its_number(widths, numbers, group):
+    for still, was in _meshes(_pair(widths)):
+        assert _group_of_a(still, was, numbers) == group
+
+
+@pytest.mark.parametrize("widths, numbers, first, last", [
+    ((1, 1), (2, 1), 2, 1),
+    ((1, 1), (1, 2), 1, 2),
+    ((1, 1), (0, 5), 0, 5),
+    ((1, 2, 1), (3, 8, 3), 3, 3),
+    ((1, 2, 2), (5, 2, 1), 2, 1),  # the first face of the patch has the smaller area
+])
+def test_of_two_equal_areas_the_first_face_of_the_mesh_decides(widths, numbers, first, last):
+    for how in NAMES:
+        still = named(_pair(widths), how)
+        assert _group_of_a(still, dict(zip(still.faces, _pair(widths).faces)), numbers) == first
+    _, back, *_ = _orders(_pair(widths))
+    assert list(back.selected_face_ids) == list(back.faces) == list(_pair(widths).faces)[::-1]
+    assert _group_of_a(back, {f: f for f in back.faces}, numbers) == last
+
+
+@pytest.mark.parametrize("widths, numbers, group", [
+    ((1, 1), (2, 1), 2),
+    ((1, 1), (0, 5), 0),
+    ((.7, 1.1, .7, 1.1), (3, 3, 8, 8), 3),
+    ((1.1, .7, .4), (6, 1, 1), 6),  # equal only as sums
+    ((1, 1.00001), (2, 1), 2),  # equal within tau
+    ((1, 1.001), (2, 1), 1),  # not equal
+])
+def test_a_turn_and_a_shift_of_the_mesh_do_not_break_a_tie(widths, numbers, group):
+    """The coordinates are float32: the halves of a turned wall differ in the last bits, and that is no answer."""
+    source, noisy = _pair(widths), 0
+    was = {f: f for f in source.faces}
+    for degrees, offset in product((0., 13., 37., 61., 90., 151.), (0., 40., 400.)):
+        assert _group_of_a(source, was, numbers, degrees, offset) == group, (degrees, offset)
+        context, _ = _filtered(moved(source, degrees, offset), turned(UP, degrees))
+        areas, = (dict(zip(p.source_face_ids, context.geometry_facts.patch_facts[p.id].face_areas))
+                  for p in context.topology_snapshot.patches.values() if "a_00" in p.source_face_ids)
+        sums = [fsum(area for f, area in areas.items() if numbers[int(f[2])] == n) for n in dict.fromkeys(numbers)]
+        noisy += sums.index(max(sums)) != list(dict.fromkeys(numbers)).index(group)
+    assert noisy > 0 or group != numbers[0]  # the exact comparison would have answered otherwise somewhere
+
+
+# --------------------------------------------------------------------------- the word over the directives of the filter
+
+
+def _unsaid(filters):
+    """The snapshot with the changes of the word taken back: what the plan without the word starts from."""
+    said = {d.seam: d for d in filters.directives}
+    for change in filters.directive_changes:
+        assert change.stage == "apart" and change.after.by_user and said[change.after.seam] == change.after
+        if change.before is None:
+            del said[change.after.seam]
+        else:
+            said[change.after.seam] = change.before
+    return replace(filters, directives=tuple(said.values()), directive_changes=(),
+                   diagnostics=tuple(d for d in filters.diagnostics if not d.code.startswith("APART_")))
+
+
+@pytest.mark.parametrize("make, switches, kinds", [
+    (lambda: _round_room(3, rows=2), {}, {(JOIN, False), None}),
+    (make_capped_square_prism_all_seams_source, {}, {(SPLIT, False), None}),
+    (_thick_room, {}, {(SPLIT, False), None}),
+    (_thick_room, dict(cut_inner_corners=True), {(SPLIT, False), (SPLIT, True), None}),
+    (lambda: _round_room(3, rows=2), dict(cut_inner_corners=True), {(JOIN, False), (SPLIT, True), None}),
+    (_thick_room, dict(walls_apart=False), {None}),
+], ids=("join", "split", "thick room", "inner corners", "inner corners with bevels", "no filter"))
+def test_the_word_goes_over_any_directive_and_can_be_taken_back(make, switches, kinds):
+    source, seen, kept = make(), set(), 0
+    own, _ = _filtered(source, **switches)
+    before = {d.seam: d for d in own.filter_snapshot.directives}
+    assert not own.filter_snapshot.directive_changes
+    for patch in own.topology_snapshot.patches.values():
+        faces = frozenset(patch.source_face_ids)
+        context, _ = _filtered(_word(source, dict.fromkeys(faces, 1)), **switches)
+        filters = context.filter_snapshot
+        around = {(a.chain_id, frozenset((a.first_patch_id, a.second_patch_id)))
+                  for a in context.relation_snapshot.patch_adjacencies.values() if patch.id in (a.first_patch_id, a.second_patch_id)}
+        after = {d.seam: d for d in filters.directives}
+        assert around and all(after[seam].by_user and after[seam].rule == RULE_USER_CUT for seam in around)
+        assert {seam: d for seam, d in after.items() if seam not in around} == {
+            seam: d for seam, d in before.items() if seam not in around}
+        # A seam the switch cuts already is no change of the word.
+        changed = {c.after.seam for c in filters.directive_changes}
+        assert changed == {seam for seam in around if seam not in before or not before[seam].by_user}
+        assert _unsaid(filters) == own.filter_snapshot != filters
+        assert faces in _quilts(_planned(context))
+        seen |= {(before[seam].kind, before[seam].by_user) if seam in before else None for seam in around}
+        kept += len(around - changed)
+    assert seen == kinds and (kept > 0) == ((SPLIT, True) in kinds)
+
+
+@pytest.mark.parametrize("make", [_thick_room, lambda: _round_room(3, rows=2), make_capped_decagon_prism_odd_strips_source])
+def test_no_number_and_one_number_everywhere_change_nothing(make):
+    source = make()
+    own, _ = _filtered(source)
+    for number in (0, 6):
+        context, _ = _filtered(_word(source, dict.fromkeys(source.faces, number)))
+        assert replace(context, source_snapshot=source) == own
+    one = next(iter(source.faces))
+    context, _ = _filtered(_word(source, {f: 6 for f in source.faces if f != one}))
+    assert replace(context, source_snapshot=source) != own
+
+
+# --------------------------------------------------------------------------- beside a bevel
+
+
+def _attached(plan):
+    """How many rails of every strip and contacts of every junction are sewn. Every patch is one face here."""
+    sewn, binding = plan.topology.stitched_chain_ids, plan.binding
+    face_of = {p.id: p.source_face_ids[0] for p in plan.context.topology_snapshot.patches.values()}
+    nodes = Counter({face_of[j.id]: 0 for j in binding.junctions})
+    for contact in binding.contacts:
+        nodes[face_of[binding.junctions[contact.junction_index].id]] += contact.sides[0].use.chain_id in sewn
+    apart = [face_of[note.split()[1]] for note in plan.notes if note.startswith("BEVEL_JOIN_APART_BY_USER ")]
+    return {face_of[s.patch.id]: len(set.union(*_rails(s)) & sewn) for s in binding.strips}, nodes, apart
+
+
+@pytest.mark.parametrize("make, lost", [
+    (_bevelled_room, set()),
+    # Stated limit of the user's cut: between two strips cut off the top, the flat junction at an inner corner is loose.
+    (lambda: _cube(transform=_inner)[0].source_snapshot, {("base20", "node3"), ("base21", "node7")}),
+], ids=("room", "inner corner"))
+def test_every_other_bevel_stays_sewn_beside_a_detached_patch(make, lost):
+    """The bevels are read from the seams around them. Each strip, junction and wall is detached by itself."""
+    source = make()
+    own = _planned(*_filtered(source, infer=True))
+    before, nodes, apart = _attached(own)
+    # Four strips are upright: three of them hold a wall on each side, the fourth is the opening of the ring.
+    assert (len(before), sum(before.values()), len(nodes), set(nodes.values()), apart) == (12, 15, 8, {1}, [])
+    seen, loose = Counter(), set()
+    for face in source.faces:
+        context, binding = _filtered(_word(source, {face: 1}), infer=True)
+        plan = _planned(context, binding)
+        rails, contacts, apart = _attached(plan)
+        named = {context.topology_snapshot.patches[p].source_face_ids[0] for p in _found(context, "APART_BEVEL_CONTACT")}
+        home, = (quilt for quilt in _quilts(plan) if face in quilt)
+        open_nodes = {node for node, count in contacts.items() if count != 1}
+        assert all(count > 0 for strip, count in rails.items() if strip != face) and not any(contacts[n] for n in open_nodes)
+        if face in nodes:  # every seam of it is a contact: the word cuts nothing, and says so
+            kind = "junction"
+            assert plan.topology == own.topology and face in named and len(named) == 4 and not apart
+        elif face in rails:
+            kind = "strip"
+            assert rails[face] == 0 and home <= {face, *nodes} and face in named and len(named) == 3 and apart == [face]
+        else:
+            kind = "roof" if face.startswith("base2") else "wall"
+            assert home == {face} and not named and set(apart) == open_nodes
+            loose |= {(face, node) for node in open_nodes}
+        seen[kind, sum(rails.values())] += 1
+    assert loose == lost
+    # A strip gives up its rails and the opening of the ring is sewn for it; a roof hands its strips to the walls.
+    assert seen == {("junction", 15): 8, ("strip", 14): 12, ("wall", 14): 4, ("roof", 15): 2}
+
+
+def test_a_wall_comes_off_with_its_bevels_and_every_strip_alone():
+    source = _bevelled_room()
+    own = _planned(*_filtered(source, infer=True))
+    strips, nodes, _ = _attached(own)
+    edges = {face: set(ref.edge_ids) for face, ref in source.faces.items()}
+    for wall in source.faces.keys() - strips.keys() - nodes.keys():
+        group = {wall, *(strip for strip in strips if edges[strip] & edges[wall])}
+        plan = _planned(*_filtered(_word(source, dict.fromkeys(group, 1)), infer=True))
+        rails, contacts, apart = _attached(plan)
+        assert len(group) == 5 and all(rails.values()) and set(contacts.values()) == {1} and not apart
+        # No patch of another group lies with them but a corner, whose contact the word does not cut.
+        assert all(quilt <= group | nodes.keys() or not quilt & group for quilt in _quilts(plan))
+    for numbers in (dict.fromkeys(strips, 1), {face: i for i, face in enumerate(source.faces, 1)}):
+        context, binding = _filtered(_word(source, numbers), infer=True)
+        rails, contacts, apart = _attached(_planned(context, binding))
+        assert not any(rails.values()) and set(contacts.values()) == {1} and set(apart) == strips.keys()
+        assert len(_found(context, "APART_BEVEL_CONTACT")) == 20
+
+
+# --------------------------------------------------------------------------- beside the other words and the other button
+
+
+def test_the_word_and_the_straight_edges_are_both_heard():
+    source = make_capped_decagon_prism_odd_strips_source()
+    marks = tuple(SourceMark(STRAIGHT, edge) for edge in source.edges)
+    wall, = (p for p in _filtered(source)[0].topology_snapshot.patches.values() if "f0" in p.source_face_ids)
+    alone = [_filtered(mesh)[0].filter_snapshot for mesh in
+             (_word(source, dict.fromkeys(wall.source_face_ids, 1)), replace(source, marks=source.marks + marks))]
+    context, _ = _filtered(_word(replace(source, marks=source.marks + marks), dict.fromkeys(wall.source_face_ids, 1)))
+    said = context.filter_snapshot
+    assert said.directives == alone[0].directives != alone[1].directives
+    assert said.lines == alone[1].lines and len(said.lines) > 5 and not alone[0].lines
+    assert frozenset(wall.source_face_ids) in _quilts(_planned(context))
+
+
+def test_move_wall_uv_cut_never_sews_a_detached_wall_back():
+    """The stated behaviour today: a ring of walls with one detached is no closed belt, and the cut says so."""
+    source = make_capped_square_prism_all_seams_source()
+    upright = [f"e_v{i}" for i in range(4)]
+    context, _ = _filtered(source)
+    walls = [p.source_face_ids for p in context.topology_snapshot.patches.values()
+             if sum(e in upright for f in p.source_face_ids for e in source.faces[f].edge_ids) == 2]
+    assert len(walls) == 4 and all(plan_wall_cut(source, {e}).result.stitched_chain_ids for e in upright)
+    refused = Counter()
+    for faces, edge in product(walls, upright):
+        with pytest.raises(ValueError, match="^WALL_CUT_NOT_") as error:
+            plan_wall_cut(_word(source, dict.fromkeys(faces, 1)), {edge})
+        beside = any(edge in source.faces[f].edge_ids for f in faces)
+        refused[beside, str(error.value)] += 1
+    assert refused == {(True, "WALL_CUT_NOT_BETWEEN_WALLS"): 8, (False, "WALL_CUT_NOT_A_CLOSED_BELT"): 8}
+    # A wall that is detached beside the ring does not close it, and does not come along with the cut.
+    ring, jamb = _window((.5,)), "jamb0"
+    assert jamb in plan_wall_cut(ring, {"e_b0_t0"}).result.patch_by_source_face
+    assert jamb not in plan_wall_cut(_word(ring, {jamb: 1}), {"e_b0_t0"}).result.patch_by_source_face
+    # Four walls of one group are the same belt as four walls of none.
+    group = _word(source, {f: 1 for faces in walls for f in faces})
+    for edge in upright:
+        assert plan_wall_cut(group, {edge}).result == plan_wall_cut(source, {edge}).result

@@ -152,8 +152,9 @@ def host(monkeypatch):
         else:
             monkeypatch.setattr(scaffold_bevel, "query", Mock(return_value=(binding, bevel and inferred)))
         source = NS(faces={"f0": object()})
-        raw = NS(source_snapshot=source, diagnostics=NS(has_blocking=False))
-        joined = NS(source_snapshot=source, diagnostics=raw.diagnostics, joined=True)
+        raw = NS(source_snapshot=source, diagnostics=NS(has_blocking=False), filter_snapshot=NS(diagnostics=()),
+                 topology_snapshot=NS(patches={f"patch:{i}": NS(source_face_ids=(f"f{i}", "f99")) for i in range(9)}))
+        joined = NS(**vars(raw), joined=True)
         read = Mock(side_effect=lambda ctx, api, roles, *_: (raw, "", roles))
         monkeypatch.setattr(uv, "_relations", read)
         belt = NS(anchors=(("p", "a", "b"),)) if case == "belt" else None
@@ -307,14 +308,26 @@ def test_final_stretch_warns_on_the_owning_quilt_without_undoing_the_map(host, c
     json.dumps(meta, allow_nan=False)
 
 
-def test_a_bevel_left_apart_by_the_user_is_one_warning_of_the_press(host):
+@pytest.mark.parametrize("count, faces", [(1, "f0"), (5, "f0, f1, f2, f3, f4"), (6, "f0, f1, f2, f3, f4 +1 more"),
+                                          (8, "f0, f1, f2, f3, f4 +3 more")])
+def test_what_became_of_the_cuts_of_the_user_is_one_warning_for_each_code(host, capsys, count, faces):
+    """Five patches at most, each by its first face. The console and the trace keep every note."""
     h = host("join")
-    note = "BEVEL_JOIN_APART_BY_USER patch:p chain:c OVERLAP"
-    h.api.solve_quilts.return_value = h.result, ("PLAN_NOTE", note)
+    apart = [f"BEVEL_JOIN_APART_BY_USER patch:{i} chain:c OVERLAP" for i in range(count)]
+    h.api.solve_quilts.return_value = h.result, ("PLAN_NOTE", *apart)
+    h.joined.filter_snapshot.diagnostics = (
+        NS(code="FILTER_OTHER", entity_ids=("patch:7",)), NS(code="APART_MIXED", entity_ids=("patch:8",)),
+        NS(code="APART_BEVEL_CONTACT", entity_ids=tuple(f"patch:{i}" for i in range(count))))
     capture = {}
     message, level = h.build(False, capture)
-    assert level == "WARNING" and message.split(" | ").count(note) == 1 and "PLAN_NOTE" not in message
-    assert capture["meta"]["warnings"] == [note] and capture["meta"]["guides"] == ["PLAN_NOTE", note]
+    lines = ["Patches detached only in part, the larger area decides: f8",
+             f"Bevels and their corners are not detached from each other: {faces}", f"Bevels beside a cut lie apart: {faces}"]
+    assert level == "WARNING" and message.split(" | ")[2:5] == lines and "patch:" not in message
+    assert not any(code in message for code in ("PLAN_NOTE", "FILTER_OTHER", "APART_", "BEVEL_JOIN"))
+    notes = ["PLAN_NOTE", *apart, "APART_MIXED patch:8", *(f"APART_BEVEL_CONTACT patch:{i}" for i in range(count))]
+    assert capture["meta"]["warnings"] == lines and capture["meta"]["guides"] == notes
+    printed = capsys.readouterr().out.splitlines()
+    assert all(printed.count(f"[CFTUV][Scaffold] {note}") == 1 for note in notes)
 
 
 @pytest.mark.parametrize("final", ["MATCH", "MISMATCH", "MISSING_UV", "INVALID_UV"])
@@ -630,7 +643,7 @@ def test_a_press_on_the_working_map_writes_into_it(host, straighten):
     assert _verdicts(capture) == dict(plain="RETAINED", profile="ACCEPTED")
     args, options = h.api.place.call_args
     assert args == (h.raw.source_snapshot, h.result, dict(plain=False, profile=False), {"f0": [(7., 8.)]},
-                    {"f0": [(3., 4.)]}, {"f0": [(3., 3., 1.)]}, {"f0": .5}, 1.) and options == dict(retained=["plain"], density=False, word=set())
+                    {"f0": [(3., 4.)]}, {"f0": [(3., 3., 1.)]}, {"f0": .5}, 1.) and options == dict(retained=["plain"], density=False, said=(), word=())
     assert h.layers.events == ["new", "write", "remove"]  # the answer is checked beside the map, never in it
     render, artist = h.layers
     assert (render.name, render.active_render, render.uv) == ("Render", True, (1., 2.))
@@ -660,7 +673,18 @@ def test_the_switch_of_the_texel_density_reaches_the_place(host, keep):
     assert h.api.place.call_args.kwargs["density"] is keep
 
 
-def test_the_edges_of_every_word_reach_the_place_and_only_the_pressed_ones_are_asked_for(host, monkeypatch):
+@pytest.mark.parametrize("straighten", [False, True])
+def test_the_faces_whose_word_changed_reach_the_place(host, straighten):
+    from cftuv import scaffold_uv_operator as uv
+
+    h = host("plain", working=True)
+    uv._build(h.ctx, straighten, said=["f0"])
+    assert h.api.place.call_args.kwargs["said"] == ["f0"]
+    uv._build(h.ctx, straighten)  # Unwrap itself changes no word
+    assert h.api.place.call_args.kwargs["said"] == ()
+
+
+def test_the_edges_of_every_word_reach_the_place_only_from_a_press_on_a_line(host, monkeypatch):
     from cftuv import scaffold_uv_operator as uv
     h, lines = host("plain", working=True), Mock(return_value=("", []))
     monkeypatch.setattr(uv, "_lines", lines)
@@ -669,6 +693,9 @@ def test_the_edges_of_every_word_reach_the_place_and_only_the_pressed_ones_are_a
         NS(code="LINE_INNER_EDGE", entity_ids=("e5",)), NS(code="ELSE", entity_ids=("e6",))])
     uv._build(h.ctx, False, word={"e1": True, "e2": False})
     assert h.api.place.call_args.kwargs["word"] == {"e1", "e2", "e4", "e5"} and lines.call_args.args[-1] == {"e1"}
+    for straighten in (False, True):  # the line lies before and after: its corners vote as all the others
+        uv._build(h.ctx, straighten, said=["f0"])
+        assert h.api.place.call_args.kwargs["word"] == () and lines.call_args.args[-1] == set()
 
 
 @pytest.mark.parametrize("notes, level, line", [
@@ -683,6 +710,8 @@ def test_the_edges_of_every_word_reach_the_place_and_only_the_pressed_ones_are_a
      " | UV edits lost on faces f7, f12: an island keeps its place, not its shape. Ctrl+Z restores them"),
     ((("PLACE_RESHAPED", "plain", ("f7", "f12", "f3")), ("PLACE_RESHAPED", "b", ("f0", "f1", "f2", "f4"))), "WARNING",
      " | UV edits lost on faces f7, f12, f3, f0, f1 +2 more: an island keeps its place, not its shape. Ctrl+Z restores them"),
+    ((("PLACE_SOLVED_ANEW", "a", ("f0", "f3")), ("PLACE_SOLVED_ANEW", "b", ("f7",))), "WARNING",
+     " | Cut or joined, the island has a slightly different shape on faces f0, f3, f7"),
     ((("PLACE_ROUNDED", "plain", "HEIGHT_CUT_COLLISION"),), "WARNING",
      " | Too far from 0,0 for fine detail: plain. Move them closer and unwrap again. Ctrl+Z restores the old UVs"),
 ])

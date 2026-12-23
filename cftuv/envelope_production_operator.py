@@ -88,7 +88,9 @@ from .envelope_source_preflight import reject_source, zero_length_edge_refusal, 
 from .envelope_wall_operator import HOTSPOTUV_OT_MoveWallCut, HOTSPOTUV_OT_SeparateWallCopy
 from .scaffold_uv_operator import HOTSPOTUV_OT_UnwrapScaffold
 from .scaffold_uv_operator import HOTSPOTUV_OT_ScaffoldStraight
+from .scaffold_apart import HOTSPOTUV_OT_ApartPatch
 from .scaffold_graph import HOTSPOTUV_OT_InspectUVGraph
+from .scaffold_pick import HOTSPOTUV_OT_PickPatch, close as close_pick
 from .scaffold_overlay import HOTSPOTUV_OT_StructureOverlay, close as close_structure_overlay, recovery_handlers
 from .envelope_width_adjust import WIDTH_NOT_POSITIVE, width_refusal
 from .envelope_width_live import remember_build, schedule_idle_preparation, tag_view3d_redraw
@@ -727,6 +729,8 @@ _CLASSES = (HOTSPOTUV_DecalMeshSettings, HOTSPOTUV_OT_BuildEnvelopeDecalMesh, HO
             HOTSPOTUV_OT_SeparateWallCopy,
             HOTSPOTUV_OT_ScaffoldStraight,
             HOTSPOTUV_OT_UnwrapScaffold, HOTSPOTUV_OT_InspectUVGraph, HOTSPOTUV_OT_StructureOverlay,
+            HOTSPOTUV_OT_PickPatch,
+            HOTSPOTUV_OT_ApartPatch,
             HOTSPOTUV_OT_SelectBevelFaces, HOTSPOTUV_OT_SeamBevel, HOTSPOTUV_OT_ReviewBevel, HOTSPOTUV_OT_BevelRole)
 
 
@@ -809,6 +813,7 @@ def unregister_production_operator() -> None:
 
     close_review()
     close_structure_overlay()
+    close_pick()
     recovery_handlers(False)
     prewarm = sys.modules.get(f"{__package__}.envelope_pool_prewarm")
     if prewarm is not None:

@@ -3,15 +3,20 @@ Layer: pipeline
 
 Rules:
 - Place a verified quilt where the user left it in the working map. Similarities only: no shape comes from the map.
-- Home is the answer the map was written from, with the scale of the setting then. Map against home is the hand of the
-  user, whatever became of the mesh, the cuts or the setting since.
+- Home is where the quilt was laid but for the hand, with the scale of the setting then. Map against home is the hand of
+  the user, whatever became of the mesh, the cuts or the setting since.
+- What the word of this press cut or joined is solved in another frame, and the user did not ask for a turn: it lies as
+  it lay. That pose is of the word, not of the hand: the home holds it with its scale below zero. It lasts while the
+  quilt has the same faces. Whatever else cuts or sews it, a switch or the seams, gives the pose of the answer.
 - The exact half of the mesh area and the float32 step decide, and the order of the mesh breaks a tie.
 - A sewn quilt goes where its largest part lies, so of the parts of a cut one the largest stays: `_larger_first` at both.
+  The gap of a cut is no place: sewn again, the quilt goes back by the steps between its parts.
 """
 
 from __future__ import annotations
 
 from bisect import bisect_left
+from cmath import phase, rect
 from collections import Counter, defaultdict
 from itertools import accumulate, count
 from math import fsum, ldexp
@@ -68,6 +73,11 @@ def _turns(faces, start, goal, weight):
             for f in faces for i, (p, q) in enumerate(zip(start[f], goal[f])) if p != start[f][i-1]]
 
 
+def _angle(turns, near):
+    """The weighted median of the angles, as a turn. The way back undoes it, but not the medians of the two axes."""
+    return near / abs(near) * rect(1, _middle([(complex(phase(z / near)), w) for z, w in turns]).real)
+
+
 def _quarter(turn):
     return max((1, 1j, -1, -1j), key=lambda q: (turn * q.conjugate()).real)
 
@@ -122,16 +132,37 @@ def _larger_first(left):
         del left[key]
 
 
-def _meet(sides, a, others, b):
-    """No float32 coordinate tells the two sides of one edge apart."""
-    return a in sides and b in others and closed(*zip(*((p, dict(others[b][1])[v]) for v, p in sides[a][1])))
+def _meet(sides, a, others, b, steps=0):
+    """The two sides of one edge are equal on the scale of the tile but for so many gaps: Blender takes them for sewn."""
+    return a in sides and b in others and all(
+        _equal(abs(x - y - gap)) for v, p in sides[a][1] for x, y, gap in zip(p, dict(others[b][1])[v], (steps / 1024, 0)))
 
 
-def place_quilts(source, result, aligned, fresh, uv, home, areas, scale, retained=(), density=False, word=()):
+def _steps(source, sides, part_of, lead, most):
+    """How many gaps the lead lies to the right of the leftmost part that gaps alone keep from it."""
+    banks, at, reached = defaultdict(list), {lead: 0}, [lead]
+    for f in part_of:
+        for i, edge in enumerate(source.faces[f].edge_ids):
+            banks[edge].append((f, i))
+    joints = [(part_of[a[0]], part_of[b[0]], k) for pair in banks.values() for a in pair for b in pair
+              if part_of[a[0]] != part_of[b[0]] for k in range(most) if _meet(sides, a, sides, b, k)]
+    for part in reached:
+        for a, b, k in joints:
+            for one, other, step in ((a, b, -k), (b, a, k)):
+                if one == part and other not in at:
+                    at[other] = at[part] + step
+                    reached.append(other)
+    return -min(at.values())
+
+
+def place_quilts(source, result, aligned, fresh, uv, home, areas, scale, retained=(), density=False, said=(), word=()):
     """The rows of the map, the rows of its home and the notes (code, quilt, detail). All rows are read from float32.
 
-    fresh: the verified answer. uv: the map before the press. home: (u, v, scale it was written with).
-    areas: of the faces in the mesh. density: the hand gives up its scale. word: the edges that are called straight, or were until this press."""
+    fresh: the verified answer. uv: the map before the press. home: (u, v, scale it was written with, below 0 if the
+    pose is of the word).
+    areas: of the faces in the mesh. density: the hand gives up its scale.
+    said: the faces that this press detached or attached. word: at a press that calls edges straight, or no more, these
+    and all others that are called so."""
     quilts, banks = defaultdict(list), defaultdict(list)
     for f in (f for f in source.faces if f in result.patch_by_source_face):
         quilts[result.assembly.island_by_patch_id[result.patch_by_source_face[f]]].append(f)
@@ -147,13 +178,18 @@ def place_quilts(source, result, aligned, fresh, uv, home, areas, scale, retaine
     old, piece_of = _sewn(in_home, weight), _sewn({a: (in_map[a], in_home[a]) for a in in_map}, weight)
     placed, written, notes, waiting, members = {}, {}, [], {}, Counter(old.values())
 
+    parted = {old[f] for f in said if f in weight}
+    parts = {key: {old[f] for f in faces if f in weight} for key, faces in quilts.items()}
+    # Without a face of the word, a quilt with a part that the word did not touch was sewn by something else.
+    spoken = {key for key, faces in quilts.items() if parts[key] and parts[key] <= parted or not {*said}.isdisjoint(faces)}
+
     def take(sides, rows, back):
         for a, (edge, _) in sides.items():
             banks[edge].append((a, sides))
         placed.update(rows)
         written.update(back)
 
-    def settle(key, rows, mirrored, back, trials):
+    def settle(key, rows, mirrored, back, turn, unit, trials):
         """Where no side lies on a side of another quilt, unless it was the user who laid the two together."""
         last = None
         for trial in trials:
@@ -167,7 +203,12 @@ def place_quilts(source, result, aligned, fresh, uv, home, areas, scale, retaine
                      for a, (edge, _) in sides.items() for b, others in banks[edge]):
                 last = laid
                 continue
-            take(sides, laid, {f: tuple((*p, setting) for p in row) for f, row in (back or laid).items()})
+            stand = laid
+            if back:  # With its gap: two parts that the hand moved as one are two in the home as well.
+                stand = {f: _pairs(p + trial / 1024 / turn for p in row) for f, row in back.items()}
+                if closed([p for row in stand.values() for p in row], [p for f in stand for p in was[f]]):
+                    stand = {f: was[f] for f in stand}
+            take(sides, laid, {f: tuple((*p, unit) for p in row) for f, row in stand.items()})
             try:
                 _edge_keys({f: source.faces[f].vertex_ids for f in rows},
                            {f: [(u, -v if mirrored else v) for u, v in fresh[f]] for f in rows}, laid)
@@ -190,42 +231,62 @@ def place_quilts(source, result, aligned, fresh, uv, home, areas, scale, retaine
                 hands[old[root]] = pieces[root], unit, hand
                 for f in [f for f in strays if old[f] == old[root]]:
                     row = [complex(*p) for p in _pairs((turn * p + shift for p in start[f]), mirrored)]
-                    if not any(visible_residual(abs(p - q), unit * abs(turn)) for p, q in zip(row, goal[f])) or (
+                    if not any(visible_residual(abs(p - q), abs(unit * turn)) for p, q in zip(row, goal[f])) or (
                             _same(row, goal[f])):  # so far from zero that a step of float32 is visible
                         del strays[f]
         if strays:
             notes.append(("PLACE_RESHAPED", key, tuple(strays)))
         bits, rows, back, mirrored, piece = {f: uv[f] for f in faces}, {f: fresh[f] for f in faces}, None, False, ()
+        cut, signed, turn = sum(members[root] for root in parts[key]) > sum(map(len, pieces.values())), setting, 1
         if not hands:
             notes.append(("PLACE_NEW", key, None))
         else:
             piece, unit, hand = next(iter(hands.values()))
-            (turn, shift, mirrored), moved, ratio = hand, hand != (1, 0, False), setting / unit
+            (turn, shift, mirrored), moved, ratio = hand, hand != (1, 0, False), setting / abs(unit)
+            worded = key in spoken or unit < 0 and not cut and len(parts[key]) == 1
             # A chart without a height of its own may be solved in another frame than the last time.
-            turns = _turns(piece, pose, start, weight) if moved or not aligned[key] else ()
-            quarter = _quarter(_middle(turns)) if turns else 1
-            base = {f: [quarter * p for p in pose[f]] for f in faces}
-            # The corners that the mesh did not move stay where they lay.
-            votes = [(ratio * p - q, w) for p, q, w in _corners(piece, start, base, weight)]
-            corners = [(f, v) for f in piece for v in source.faces[f].vertex_ids]
-            drift = _middle([x for at, x in zip(corners, votes) if at not in mute] or votes)
-            drift = complex(drift.real, 0. if aligned[key] and not moved else drift.imag)
-            flat = [p for row in base.values() for p in row]
-            drift = 0 if _same(flat, [p + drift for p in flat]) else drift
+            upright = aligned[key] and (worded or unit < 0 or not moved)
+            turns = _turns(piece, pose, start, weight) if worded or not upright else ()
+            frame = _middle(turns) if turns else 1
+
+            def posed(quarter, level):
+                base = {f: [quarter * p for p in pose[f]] for f in faces}
+                # The corners that the mesh did not move stay where they lay.
+                votes = [(ratio * p - q, w) for p, q, w in _corners(piece, start, base, weight)]
+                corners = [(f, v) for f in piece for v in source.faces[f].vertex_ids]
+                drift = _middle([x for at, x in zip(corners, votes) if at not in mute] or votes)
+                drift = complex(drift.real, 0. if level else drift.imag)
+                flat = [p for row in base.values() for p in row]
+                there = [p + drift for p in flat]
+                return (base, 0, flat) if _same(flat, there) else (base, drift, there)
+
+            base, drift, there = posed(1 if upright else _quarter(frame), aligned[key] and not moved)
+            as_it_lay = posed(_angle(turns, frame), False) if worded and frame else (base, drift, there)
+            # Nearer than Blender tells apart it is the pose of the answer, and the word leaves no mark.
+            if not all(_equal(abs(p - q)) for p, q in zip(there, as_it_lay[2])):
+                (base, drift, _), signed = as_it_lay, -setting
+            if key in spoken and (changed := tuple(f for f in piece if any(  # home against answer: no hand is in it
+                    visible_residual(abs(p + drift - ratio * q), setting) for p, q in zip(base[f], start[f])))):
+                notes.append(("PLACE_SOLVED_ANEW", key, changed))
             if moved:
-                back, size = {f: _pairs(row) for f, row in base.items()}, abs(turn) if density else 1
+                size = abs(turn) if density else 1
                 # Another scale grows the quilt around its own middle.
                 shift += (1 - ratio / size) * turn * _mean([(p, weight[f]) for f in piece for p in start[f]])
                 turn /= size
                 if ratio != 1:
                     notes.append(("PLACE_SCALED", key, ratio))
+            if len(parts[key]) > 1:  # Two parts of which the user moved one alone lie as the user wants them.
+                drift -= _steps(source, in_map, {f: old[f] for f in faces if old.get(f) in hands and (
+                    hands[old[f]][2] != (1, 0, False)) == moved}, old[piece[0]], len(members)) / 1024 / turn
+            if moved:
+                back = {f: [p + drift for p in row] for f, row in base.items()}
             rows = {f: _pairs((turn * (p + drift) + shift for p in row), mirrored) for f, row in base.items()}
         # The bits of the map stay if they are the new ones and leave no new joint open.
         same = closed([p for row in rows.values() for p in _f32(row)], [p for row in bits.values() for p in row]) and (
             len({*_sides(source, faces, bits).values()}) <= len({*_sides(source, faces, fresh).values()}))
-        cut = sum(members[root] for root in {old[f] for f in pieces}) > sum(map(len, pieces.values()))
-        if cut or not (same and settle(key, bits, mirrored, back, (0,))):
-            waiting[(piece or faces)[0]] = sum(map(weight.get, piece)), (key, bits if same else rows, mirrored, back)
+        if cut or not (same and settle(key, bits, mirrored, back, turn, signed, (0,))):
+            waiting[(piece or faces)[0]] = sum(map(weight.get, piece)), (
+                key, bits if same else rows, mirrored, back, turn, signed)
     # The parts of cut quilts and the new places, the larger first. One that no gap can open waits for all the others.
     order = _larger_first({f: waiting[f][0] for f in source.faces if f in waiting})
     for f in [f for f in order if not settle(*waiting[f][1], count())]:

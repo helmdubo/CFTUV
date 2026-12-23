@@ -44,4 +44,3 @@
 
 ## Гейты
 
-- ACTIVE · patch-apart · ветка claude/gate-patch-apart · gates/patch-apart.md · патч под курсором отделён в свой квилт

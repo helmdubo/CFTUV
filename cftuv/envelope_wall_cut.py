@@ -68,7 +68,9 @@ def _scaffold(*, bevels=False, join_bevels=False, inspection=False, graph=False,
         if not (bevels or inspection):
             return api
         from scaffold_core.layer_0_source.marks import SourceMark, SourceMarkKind
+        from scaffold_core.layer_0_source.marks import APART_ATTRIBUTE
         from scaffold_core.pipeline.bevel_binding import bevel_index, bind_bevels
+        api.apart_attribute = APART_ATTRIBUTE
         api.bevel_index = bevel_index
         api.mark, api.mark_kind, api.bind_bevels = SourceMark, SourceMarkKind, bind_bevels
         if not (join_bevels or inspection):

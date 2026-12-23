@@ -423,11 +423,13 @@ def two_cuts_at_an_inner_corner():
                 seen = _press(_mesh(shell), cuts)
             text, level = seen["report"]
             assert len(seen["plan"].binding.strips) == 12, text
-            apart = [part for part in text.split(" | ") if "APART" in part]
+            apart = [part for part in text.split(" | ") if "apart" in part]
             broken = [r for r in seen["records"].values() if r["verdict"] == "BROKEN"]
             assert (len(apart), len(broken)) == ((cuts == both and not bent), (cuts == both and bent)), text
             for part in apart:
-                assert level == "WARNING" and re.fullmatch(r"BEVEL_JOIN_APART_BY_USER \S+ \S+ OVERLAP", part), text
+                assert level == "WARNING" and part == "Bevels beside a cut lie apart: f7", text
+                note, = (note for note in seen["plan"].notes if note.startswith("BEVEL_JOIN_APART_BY_USER "))
+                assert note.endswith(" OVERLAP") and len(note.split()) == 4
             for row in broken:
                 assert level == "WARNING" and row["reason"] == "QUILT_INVALID_UV", text
                 assert (row["flipped"], row["collapsed"], row["within_patch"], row["between_patches"]) == (0, 0, 0, 2)

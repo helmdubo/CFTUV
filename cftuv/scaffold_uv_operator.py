@@ -99,7 +99,7 @@ def _relations(context, api, roles, warnings, review=None, source=None):
     return base, scaffold_bevel.status(binding, roles, added), binding
 
 
-def _build(context, straighten_strips, *, capture=None, word=()):
+def _build(context, straighten_strips, *, capture=None, said=(), word=()):
     from .envelope_production_operator import _session
 
     obj = context.active_object
@@ -113,7 +113,7 @@ def _build(context, straighten_strips, *, capture=None, word=()):
     if capture is not None:
         from .scaffold_bevel import UVTrace
         trace = UVTrace(capture)
-    return _unwrap(context, straighten_strips, trace, word)
+    return _unwrap(context, straighten_strips, trace, said, word)
 
 
 def with_bevel_roles(context, action, *, trace=None):
@@ -292,13 +292,33 @@ def _verify(api, mesh, plan, result, info, notes, trace):
             ("Overlapping face pairs across patches", between)) if count]
 
 
+_APART = {  # What became of the user's cuts, in the words of the report.
+    "APART_MIXED": "Patches detached only in part, the larger area decides: {}",
+    "APART_BEVEL_CONTACT": "Bevels and their corners are not detached from each other: {}",
+    "BEVEL_JOIN_APART_BY_USER": "Bevels beside a cut lie apart: {}",
+}
+
+
+def _some(faces):
+    return ", ".join(faces[:5]) + (f" +{len(faces) - 5} more" if len(faces) > 5 else "")
+
+
+def _apart_lines(notes, patches):
+    """One warning for each code: the first faces of the patches its notes name. The console has every note in full."""
+    lines = []
+    for code, line in _APART.items():
+        if named := [note.split()[1] for note in notes if note.startswith(f"{code} ")]:
+            lines.append(line.format(_some([patches[patch].source_face_ids[0] for patch in named])))
+    return lines
+
+
 def _said_straight(filters):
     """The edges with the word that the core knows: on a Chain, and inside a patch, where a line may have lain before."""
     inner = [d.entity_ids for d in filters.diagnostics if d.code == "LINE_INNER_EDGE"]
     return {edge for edges in (*(line.source_edge_ids for line in filters.lines), *inner) for edge in edges}
 
 
-def _placed(api, mesh, plan, result, info, name, working, scale, density, cleared):
+def _placed(api, mesh, plan, result, info, name, working, scale, density, said, pressed):
     """What the home and the map will hold, by attribute, and what the report says of the place. Writes nothing."""
     def rows(key, width):
         points = list(zip(*[iter(_read(mesh, key))] * width))
@@ -307,11 +327,13 @@ def _placed(api, mesh, plan, result, info, name, working, scale, density, cleare
     placed, hidden = rows(name, 2), home_name(working or name)
     home, notes = {f: [(*p, scale) for p in row] for f, row in placed.items()}, ()
     if working is not None:
-        word = _said_straight(plan.context.filter_snapshot).union(cleared)
+        # Only a press on a line silences corners: under U and S in turns the quilt is cut otherwise, and it would walk.
+        word = _said_straight(plan.context.filter_snapshot).union(edge for edge in pressed if not pressed[edge]) if pressed else ()
         placed, home, notes = api.place(
             plan.context.source_snapshot, result, {key: row["aligned"] for key, row in info["layout"]["charts"].items()},
             placed, rows(working, 2), rows(hidden, 3), {f"f{p.index}": p.area for p in mesh.polygons}, scale,
-            retained=[key for key, row in info["quality"].items() if row["verdict"] == "RETAINED"], density=density, word=word)
+            retained=[key for key, row in info["quality"].items() if row["verdict"] == "RETAINED"], density=density,
+            said=said, word=word)
     elif hidden in mesh.attributes and hidden not in _homes(mesh):
         raise ValueError(f"SCAFFOLD_UV_HOME_NAME_TAKEN {hidden}")
     return {key: array("f", [x for p in mesh.polygons for point in table[f"f{p.index}"] for x in point])
@@ -326,8 +348,9 @@ def _place_lines(notes):
     for lost, line in (("PLACE_RESHAPED", "UV edits lost on faces {}: an island keeps its place, not its shape"),
                        ("PLACE_UNRECORDED", "UVs that Scaffold did not write are replaced on faces {}")):
         if faces := [f for code, _, detail in notes if code == lost for f in detail]:
-            more = f" +{len(faces) - 5} more" if len(faces) > 5 else ""
-            lines.append(line.format(", ".join(faces[:5]) + more) + ". Ctrl+Z restores them")
+            lines.append(line.format(_some(faces)) + ". Ctrl+Z restores them")
+    if faces := [f for code, _, detail in notes if code == "PLACE_SOLVED_ANEW" for f in detail]:
+        lines.append(f"Cut or joined, the island has a slightly different shape on faces {_some(faces)}")
     if far := sorted({key for code, key, _ in notes if code == "PLACE_ROUNDED"}):
         lines.append(f"Too far from 0,0 for fine detail: {', '.join(far)}. Move them closer and unwrap again. Ctrl+Z restores the old UVs")
     scales = [f"{detail:.3g}" for code, _, detail in notes if code == "PLACE_SCALED"]
@@ -413,7 +436,7 @@ def _prepare(context, straighten_strips, *, trace=None, inspection_api=None):
     return with_bevel_roles(context, read, trace=trace)
 
 
-def _unwrap(context, straighten_strips, trace, word=()):
+def _unwrap(context, straighten_strips, trace, said=(), word=()):
     obj = context.active_object
     mesh = obj.data
     _, scale = bridge.height_settings(context)
@@ -423,7 +446,8 @@ def _unwrap(context, straighten_strips, trace, word=()):
     if trace is not None:
         trace.start(plan.route)
     result, rows_info, notes = bridge.solve_rows(api, plan, enabled=True)
-    warnings.extend(n for n in notes if n.startswith("BEVEL_JOIN_APART_BY_USER "))
+    notes += tuple(f"{d.code} {p}" for d in plan.context.filter_snapshot.diagnostics if d.code in _APART for p in d.entity_ids)
+    warnings.extend(_apart_lines(notes, plan.context.topology_snapshot.patches))
     if result.patch_by_source_face.keys() != plan.context.source_snapshot.faces.keys():
         raise ValueError("SCAFFOLD_UV_INCOMPLETE")
     layout = api.layout(plan.context.source_snapshot, result, mode="NEAREST", matrix_world=tuple(map(tuple, obj.matrix_world)),
@@ -464,8 +488,7 @@ def _unwrap(context, straighten_strips, trace, word=()):
         laid, named = _lines(read, mesh, plan, result, asked, torn=torn)
         if torn:  # After the other button this quilt has a map to keep, and the line stands on the other side of its seam.
             raise ValueError(" | ".join(torn + ["Unwrap first, then Straighten"] * (working is None)))
-        written, (lines, scaled) = _placed(api, mesh, plan, result, info, name, working, scale, density,
-                                           [edge for edge in word if not word[edge]])
+        written, (lines, scaled) = _placed(api, mesh, plan, result, info, name, working, scale, density, said, word)
         lines, scaled = lines + named, laid + scaled
         broken = _broken_lines(info["quality"])
         warnings[:0] = broken + lines

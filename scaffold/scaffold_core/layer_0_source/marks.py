@@ -23,6 +23,7 @@ class SourceMarkKind(str, Enum):
     MATERIAL_BOUNDARY = "MATERIAL_BOUNDARY"
     USER = "USER"
     STRAIGHT = "STRAIGHT"
+    APART = "APART"
 
 
 class SourceFaceStrength(str, Enum):
@@ -48,6 +49,8 @@ FACE_STRENGTH_BY_VALUE = {
 }
 # The user's word "these edges lie on one straight line" (DD-57): a boolean per edge.
 STRAIGHT_ATTRIBUTE = "scaffold_straight"
+# The user's word "these patches lie apart" (DD-55): the number of a group per face, 0 for none.
+APART_ATTRIBUTE = "scaffold_apart"
 
 
 @dataclass(frozen=True)
@@ -56,4 +59,4 @@ class SourceMark:
 
     kind: SourceMarkKind
     target_id: SourceVertexId | SourceEdgeId | SourceFaceId
-    value: str | bool = True
+    value: str | bool | int = True

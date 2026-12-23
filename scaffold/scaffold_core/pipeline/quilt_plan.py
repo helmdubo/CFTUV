@@ -2,7 +2,10 @@
 Layer: pipeline
 
 Rules:
-- Resolve structural directives before building a single island assembly.
+- Resolve structural directives before building the island assembly.
+- The user's word on faces only takes stitches away: a seam that the plan without the word leaves cut is held cut
+  where no directive decides it, and the word opens no band. For that alone a mesh with the word is planned and
+  assembled once more, without it.
 - Placement consumes its frozen topology. UV validation cannot select a different quilt.
 """
 
@@ -73,27 +76,43 @@ class QuiltInput:
     rigidity: SeamRigidity  # reads topology, facts and relations, which resolve_seams leaves as they are
     notes: tuple[str, ...]
     proposals: tuple[SeamProposal, ...]
+    unsaid: "QuiltInput | None" = None  # the same without the user's word on faces, where the word changes a seam
+
+
+def _unsaid(context):
+    """The context as it was before the user's word on faces, or None where the word changes no seam."""
+    filters = context.filter_snapshot
+    before = {c.after.seam: c.before for c in filters.directive_changes if c.stage == "apart"} if filters else {}
+    if not before:
+        return None
+    return replace(context, filter_snapshot=replace(
+        filters, directives=tuple(d for d in (before.get(d.seam, d) for d in filters.directives) if d),
+        directive_changes=tuple(c for c in filters.directive_changes if c.stage != "apart")))
 
 
 def prepare_quilts(context: PipelineContext, binding: BevelBinding | None = None) -> QuiltInput:
-    """Resolve inferred roles only here. Never retry an assembly or placement."""
+    """Resolve inferred roles only here, with and without the user's word. Never retry an assembly or placement."""
     notes = ()
     structure = inspect_chain_structure(context, binding)
     if binding and not binding.strips:
         notes, binding = ("BEVEL_JOIN_NO_STRIPS",), None
     rigidity = seam_rigidity(context)
-    proposals = bevel_proposals(context, binding, structure=structure, rigidity=rigidity) if binding else ()
-    proposals += tuple(slope_proposals(context)) + tuple(wall_proposals(context, structure=structure, rigidity=rigidity))
-    context, accepted = resolve_seams(context, proposals)
-    return QuiltInput(context, binding, structure, rigidity, notes, accepted)
+
+    def resolved(context, unsaid=None):
+        proposals = bevel_proposals(context, binding, structure=structure, rigidity=rigidity) if binding else ()
+        bands = tuple(slope_proposals(context)) + tuple(wall_proposals(context, structure=structure, rigidity=rigidity))
+        if unsaid:  # of two bands that refused each other the word may leave one: it was not there before
+            bands = tuple(p for p in bands if p.scope in {q.scope for q in unsaid.proposals})
+        context, accepted = resolve_seams(context, proposals + bands)
+        return QuiltInput(context, binding, structure, rigidity, notes, accepted, unsaid)
+
+    unsaid = _unsaid(context)
+    return resolved(context, resolved(unsaid) if unsaid else None)
 
 
-def assemble_quilts(prepared: QuiltInput) -> QuiltPlan:
-    context, binding = prepared.context, prepared.binding
-    structure = prepared.structure
-    top = context.topology_snapshot
-    slopes = tuple(p.evidence for p in prepared.proposals if p.scope.kind == "SLOPE_BAND")
-    belts = tuple(p.evidence for p in prepared.proposals if p.scope.kind == "WALL_BELT")
+def _assembled(prepared: QuiltInput, relations, held=()):
+    """From the resolved proposals to the assembly, the one way of the plan with the user's word and without it."""
+    context, binding, structure = prepared.context, prepared.binding, prepared.structure
     # Only now are the joined supports known. A second rim of the same
     # physical belt may require isolating an inclined end as a whole.
     opened = tuple(cycle_proposals(context, structure, prepared.rigidity))
@@ -116,8 +135,20 @@ def assemble_quilts(prepared: QuiltInput) -> QuiltPlan:
     context, refined = resolve_seams(context, refinements)
     cuts = tuple(replace(p.evidence, plan=context) for p in refined)
     openings = {p.evidence.cut for p in cycles} - {cut.previous_cut for cut in cuts} | panels
-    relations = form_relations(context)
-    assembly = build_islands(context, relations, prepared.rigidity, transitions=structure.transitions, openings=openings)
+    assembly = build_islands(context, relations, prepared.rigidity, transitions=structure.transitions,
+                             openings=openings, held=held)
+    return context, assembly, opened, refined, cuts, panels, notes
+
+
+def assemble_quilts(prepared: QuiltInput) -> QuiltPlan:
+    binding, structure, relations, held = prepared.binding, prepared.structure, form_relations(prepared.context), ()
+    if prepared.unsaid:
+        _, before, *_ = _assembled(prepared.unsaid, relations)
+        held = {d.chain_id for d in before.decisions if not d.accepted}
+    context, assembly, opened, refined, cuts, panels, notes = _assembled(prepared, relations, held)
+    top = context.topology_snapshot
+    slopes = tuple(p.evidence for p in prepared.proposals if p.scope.kind == "SLOPE_BAND")
+    belts = tuple(p.evidence for p in prepared.proposals if p.scope.kind == "WALL_BELT")
     tied = [d.chain_id for d in assembly.decisions if d.priority_tie]
     if tied:
         notes.append(f"SEAM_PRIORITY_TIE {len(tied)} SOURCE_ORDER")

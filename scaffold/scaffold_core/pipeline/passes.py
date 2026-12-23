@@ -21,7 +21,7 @@ from scaffold_core.layer_3_relations.build import build_relation_snapshot
 from scaffold_core.layer_4_features.build import build_feature_snapshot
 from scaffold_core.layer_4_features.model import FeatureOptions
 from scaffold_core.pipeline.context import PipelineContext
-from scaffold_core.user_filters.build import build_filter_snapshot, with_line_directives
+from scaffold_core.user_filters.build import build_filter_snapshot, with_apart_directives, with_line_directives
 from scaffold_core.user_filters.model import FilterOptions
 
 
@@ -122,7 +122,7 @@ def run_pass_2_features(context: PipelineContext, options: FeatureOptions = Feat
 def run_pass_3_filters(context: PipelineContext, options: FilterOptions = FilterOptions()) -> PipelineContext:
     """Run Pass 3, the over filter of user options, after Pass 2; Layers 1-4 are read, never written.
 
-    Without an explicit up axis there is no class and no seam directive, and this pass says so.
+    Without an explicit up axis there is no class and no seam directive but the user's own, and this pass says so.
     """
 
     if context.topology_snapshot is None or context.geometry_facts is None or context.relation_snapshot is None:
@@ -136,6 +136,10 @@ def run_pass_3_filters(context: PipelineContext, options: FilterOptions = Filter
         options,
     )
     filter_snapshot = with_line_directives(filter_snapshot, context.source_snapshot, context.topology_snapshot)
+    filter_snapshot = with_apart_directives(
+        filter_snapshot, context.source_snapshot, context.topology_snapshot, context.geometry_facts,
+        context.relation_snapshot, context.bound_bevel_roles,
+    )
 
     return replace(
         context,
