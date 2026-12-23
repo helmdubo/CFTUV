@@ -152,8 +152,8 @@ def host(monkeypatch):
         else:
             monkeypatch.setattr(scaffold_bevel, "query", Mock(return_value=(binding, bevel and inferred)))
         source = NS(faces={"f0": object()})
-        raw = NS(source_snapshot=source, diagnostics=NS(has_blocking=False))
-        joined = NS(source_snapshot=source, diagnostics=raw.diagnostics, joined=True)
+        raw = NS(source_snapshot=source, diagnostics=NS(has_blocking=False), filter_snapshot=NS(diagnostics=[]))
+        joined = NS(source_snapshot=source, diagnostics=raw.diagnostics, filter_snapshot=raw.filter_snapshot, joined=True)
         read = Mock(side_effect=lambda ctx, api, roles, *_: (raw, "", roles))
         monkeypatch.setattr(uv, "_relations", read)
         belt = NS(anchors=(("p", "a", "b"),)) if case == "belt" else None
@@ -167,7 +167,7 @@ def host(monkeypatch):
                   belt_islands=("main", "end") if belt else (), checked=frozenset(checked))
         constraints = (NS(island_id="profile", profile_rows=("row",) if case == "profile" else ()),)
         result = NS(form_outcomes=(), diagnostics=("PIN",), row_diagnostics=("ROW_ALIGNED",), patch_by_source_face={"f0": "p"},
-                    constraints=constraints)
+                    constraints=constraints, line_outcomes=())
         charts = {key: {"aligned": True} for key in (*plan.belt_islands, *walls)}
         for key in walls:
             charts[key]["wall_scales"] = {"outer": 1.}
@@ -720,3 +720,100 @@ def test_a_strip_that_kept_its_shape_is_named_in_the_status(host):
         status, level = h.build(True, {})
         assert ("not straightened" in status) == (text is not None) and (text or "") in status
         assert level == ("WARNING" if text else "INFO")
+
+
+def _line(edges, *, corners=(), at=((0., 0.), (4., .4))):
+    """An outcome of the core on these edges, and the side of the solve that it names."""
+    key = f"run:{edges}"
+    outcome = NS(source_edge_ids=edges, corner_vertex_ids=corners, run_ids=(key,))
+    return outcome, NS(run_id=key, start=NS(a=at[0][0], b=at[0][1]), end=NS(a=at[1][0], b=at[1][1]))
+
+
+ROAD = NS(edges=[NS(vertices=(i, i + 1)) for i in range(9)])  # the edge e3 goes from v3 to v4
+
+
+@pytest.mark.parametrize("rows, inner, asked, laid, notes", [
+    # Nothing was said, and nothing is.
+    ((), (), "", "", []),
+    # One line, level or on end or oblique: the angle to the nearer axis of the map.
+    (((_line(("e1", "e2")), "", ()),), (), "e1 e2", " | 1 straight line, slope 5.71°", []),
+    (((_line(("e1",), at=((4., 9.), (4., 1.))), "", ()),), (), "e1", " | 1 straight line, slope 0.00°", []),
+    # The word on both sides of a sewn seam is one line. Two walls give two, and the larger slope.
+    (((_line(("e1", "e2")), "", ()), (_line(("e2", "e1")), "", ())), (), "e1 e2", " | 1 straight line, slope 5.71°", []),
+    (((_line(("e1",)), "", ()), (_line(("e5",), at=((0., 0.), (1., 0.))), "", ())), (), "e1 e5", " | 2 straight lines, slope 5.71°", []),
+    # One word, two lines with a common end. Two words with a common end are no corner of this press.
+    (((_line(("e1",)), "", ()), (_line(("e2",)), "", ())), (), "e1 e2", " | 2 straight lines, slope 5.71°",
+     ["LINE_CORNER v2: two lines meet"]),
+    (((_line(("e1",)), "", ()), (_line(("e2",)), "", ())), (), "e2", " | 2 straight lines, slope 5.71°", []),
+    # What a line cost, and what it passed over.
+    (((_line(("e1",), corners=("v7",)), "LINE_REPAIR_LOST", ("f1", "f2")),), (), "e1", " | 1 straight line, slope 5.71°",
+     ["LINE_REPAIR_LOST f1, f2: straight, but slopes lost their repair", "Straight over v7: a turn as large as a corner"]),
+    # Straight on one side of the seam, and no line on the other.
+    (((_line(("e1",)), "", ()), (_line(("e1",)), "LINE_END_FREE", ())), (), "e1", " | 1 straight line, slope 5.71°",
+     ["LINE_END_FREE on one side e1: an end has no fixed place in the island"]),
+    # An old word is on the mesh, and no button of this press asked: all its names, and the press goes on.
+    (((_line(("e1",)), "LINE_NOT_STRAIGHT", ("RETAINED", "SOURCE_CONTACT_MOVED")),), ("e8",), "", "",
+     ["LINE_INNER_EDGE e8: not on the border of a patch", "LINE_NOT_STRAIGHT RETAINED SOURCE_CONTACT_MOVED e1: the island cannot hold it"]),
+    (((_line(tuple(f"e{i}" for i in range(7))), "LINE_CLOSED", ()),), (), "", "",
+     ["LINE_CLOSED e0, e1, e2, e3, e4 +2 more: a ring has no two ends"]),
+])
+def test_the_status_of_the_lines(host, rows, inner, asked, laid, notes):
+    from cftuv import scaffold_uv_operator as uv
+    assert _read_lines(uv, rows, inner, {edge: True for edge in asked.split()}) == (laid, notes)
+
+
+def _read_lines(uv, rows, inner, word):
+    read = Mock(return_value=[(line, name, about) for (line, _), name, about in rows])
+    result = NS(line_outcomes=[line for (line, _), _, _ in rows], constraints=[NS(runs=[run]) for (_, run), _, _ in rows])
+    plan = NS(context=NS(filter_snapshot=NS(diagnostics=[NS(code="LINE_INNER_EDGE", entity_ids=inner), NS(code="ELSE", entity_ids=("e0",))])))
+    return uv._lines(NS(read_lines=read), ROAD, plan, result, "info", word)
+
+
+@pytest.mark.parametrize("rows, inner, asked, refusal", [
+    ((), ("e8",), "e8", "LINE_INNER_EDGE e8: not on the border of a patch"),
+    # One straight edge of two is not enough, and only the other one is named.
+    (((_line(("e1",)), "", ()),), ("e7", "e8"), "e1 e8", "LINE_INNER_EDGE e8: not on the border of a patch"),
+    (((_line(("e1",)), "", ()), (_line(("e4", "e5")), "LINE_SIDE_FREE", ())), (), "e1 e4 e5",
+     "LINE_SIDE_FREE e4, e5: it would bend a side that has no fixed place"),
+    (((_line(("e1",)), "LINE_END_FREE", ()), (_line(("e4",)), "LINE_NOT_STRAIGHT", ("BROKEN", "ANCHOR_CONFLICT"))), (), "e1 e4",
+     "LINE_END_FREE e1: an end has no fixed place in the island | LINE_NOT_STRAIGHT BROKEN ANCHOR_CONFLICT e4: the island cannot hold it"),
+])
+def test_an_asked_edge_on_no_line_is_a_refusal_with_its_reason(host, rows, inner, asked, refusal):
+    from cftuv import scaffold_uv_operator as uv
+    word = {edge: True for edge in asked.split()}
+    with pytest.raises(ValueError) as caught:
+        _read_lines(uv, rows, inner, word)
+    assert str(caught.value) == refusal
+    _read_lines(uv, rows, inner, dict.fromkeys(word, False))  # Clear asks for no line
+
+
+def test_every_name_of_the_core_has_its_words(host):
+    from pathlib import Path
+    import re
+    from cftuv import scaffold_uv_operator as uv
+    core = Path(__file__).parents[1] / "scaffold" / "scaffold_core"
+    names = {name for path in core.rglob("*.py") if "tests" not in path.parts
+             for name in re.findall(r'"(LINE_[A-Z_]+)', path.read_text("utf8"))}
+    # The reader says the first in full, and the second is of the surface lattice.
+    assert names - uv._LINE_NAMES.keys() == {"LINE_ATTRIBUTE_TAKEN", "LINE_LATTICE_REQUIRES_SOURCE"}
+    assert uv._LINE_NAMES.keys() - names == {"LINE_CORNER", "Straight"}  # said by the button itself
+
+
+@pytest.mark.parametrize("name", ["", "LINE_END_FREE"])
+def test_the_lines_are_read_from_the_temporary_map_before_the_place(host, name):
+    h = host("plain", working=True)
+    outcome, run = _line(("e1",))
+    h.result.line_outcomes, h.result.constraints = (outcome,), (*h.result.constraints, NS(profile_rows=(), island_id="plain", runs=(run,)))
+    h.result.constraints[0].runs = ()
+
+    def read(mesh, result, info):
+        assert mesh is h.mesh and result is h.result and info is h.info and "quality" in info
+        assert h.layers.active.name == "Scaffold" and h.layers.active.uv == (7., 8.)
+        h.api.place.assert_not_called()
+        return [(outcome, name, ())]
+
+    h.api.read_lines = Mock(side_effect=read)
+    message, level = h.build(False, None)
+    h.api.read_lines.assert_called_once()
+    assert (message, level) == (("Artist | 1 island | LINE_END_FREE e1: an end has no fixed place in the island", "WARNING") if name else
+                                ("Artist | 1 island | 1 straight line, slope 5.71°", "INFO"))
