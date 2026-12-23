@@ -429,6 +429,19 @@ def test_a_lost_repair_is_named_at_the_lines_of_its_own_quilt():
     _check_spring(base, line, paths, 9)
 
 
+def test_the_lost_slopes_are_known_in_a_quilt_with_a_triangle_without_area():
+    # The sliver lies on the side of the triangle over the narrow wall, and one more triangle stands on it.
+    source, top = _narrow(between=False)
+    at = {key: ref.position for key, ref in source.vertices.items()}
+    x, d = at["x"], at["d"]
+    at |= {"m": ((x[0] + d[0]) / 2. + 1.e-14, *((a + b) / 2. for a, b in zip(x[1:], d[1:]))), "y": (4.05, .1, 2.0526)}
+    source = _panels(at, *(list(face.vertex_ids) for face in source.faces.values()), ["x", "d", "m"], ["m", "d", "y"],
+                     seams=[tuple(source.edges[mark.target_id].vertex_ids) for mark in source.marks])
+    _, line, _ = _pair(source, top)
+    assert line.quality["island:0"].source_degenerate == 1 and "SOURCE_ISOLATED" in line.info["conformal"]["island:0"]
+    assert line.info["lost_slopes"] == {"island:0": ("f1", "f2")}
+
+
 def test_no_order_chooses_the_faces_that_are_named():
     source, top = _narrow(between=False)
     marked, count = _marked(source, top), 0
