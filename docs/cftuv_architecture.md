@@ -292,7 +292,7 @@ geometry and must remain isolated.
 
 - `debug.py` owns Blender-version GP compatibility.
 - Operators and panels must not hardcode GP object types or legacy-only layer/stroke fields.
-- Supported runtime target: Blender 4.1 legacy GPENCIL and Blender 4.5.x GREASEPENCIL v3.
+- Supported runtime target: Blender 4.5, GREASEPENCIL v3.
 
 ### Reporting / Telemetry Contract
 
