@@ -281,6 +281,23 @@ def exactly_the_selected_edges():
     assert said(mesh) == sorted(chosen)
 
 
+def the_active_attribute_stays():
+    """Edit Mode counts the attributes in another way, and the word comes among them."""
+    mesh = mesh_of(walls(), sheet()).data
+    mine = [("points", "FLOAT", "POINT"), ("edges", "INT", "EDGE"), ("faces", "BOOLEAN", "FACE"), ("corners", "FLOAT_COLOR", "CORNER"), ("late", "FLOAT", "POINT")]
+    for name, kind, domain in mine:
+        mesh.attributes.new(name, kind, domain)
+    for name, _, _ in mine:
+        for pairs, clear, refused in ((TOP, False, None), ([INNER], False, "LINE_INNER_EDGE"), (TOP, True, None)):
+            pick(pairs)
+            bpy.ops.object.mode_set(mode="OBJECT")
+            mesh.attributes.active = mesh.attributes[name]
+            bpy.ops.object.mode_set(mode="EDIT")
+            press(clear, refused)
+            bpy.ops.object.mode_set(mode="OBJECT")
+            assert mesh.attributes.active.name == name, (name, mesh.attributes.active.name, clear, refused)
+
+
 def moved_islands_stay(straighten):
     """Both islands lie where the user laid them, turned and halved. The one without the line keeps every bit."""
     mesh = mesh_of(walls(), sheet()).data
@@ -405,6 +422,15 @@ def refusals(straighten, worked):
         pick([tuple(edge.vertices) for edge in mesh.edges])  # more edges than the mesh has vertices or faces
         for clear in (False, True):
             press(clear, refused=f"LINE_ATTRIBUTE_TAKEN {NAME} is {kind} on {domain}, ")
+
+    # A vertex group takes the name from every attribute.
+    obj = mesh_of(walls(), sheet())
+    if worked:
+        unwrap(straighten)
+    obj.vertex_groups.new(name=NAME)
+    pick(TOP)
+    press(refused=f"WORD_NAME_TAKEN {NAME} is a vertex group. Rename the group")
+    press(clear=True, refused="LINE_NO_WORD")
 
     # A hidden face cannot be laid out: the core says so.
     mesh = started(walls(), sheet())
@@ -760,6 +786,7 @@ def run():
         a_neighbour_that_keeps_its_map(straighten)
     the_move_names_every_line_that_it_did_not_lay()
     exactly_the_selected_edges()
+    the_active_attribute_stays()
     an_edge_without_length()
     one_mesh_at_a_time()
     status()

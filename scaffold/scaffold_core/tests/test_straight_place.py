@@ -17,6 +17,7 @@ import pytest
 from scaffold_core.layer_0_source.marks import SourceMark, SourceMarkKind
 from scaffold_core.layer_5_runtime import uv_transfer
 from scaffold_core.layer_5_runtime.uv_quality import storage_step
+from scaffold_core.pipeline import height_layout
 from scaffold_core.pipeline.height_layout import make_height_layout, moved_corners
 from scaffold_core.pipeline.quilt_place import place_quilts
 from scaffold_core.tests.test_filter_switches import UP
@@ -210,13 +211,19 @@ def _two_quilts():
     return first, source, _solved(_marked(source, tops[0], [f"o{v}" for v in others[0][3:6]]))
 
 
-def test_a_line_moves_corners_in_its_quilt_only_and_not_the_foot():
+def test_a_line_moves_corners_in_its_quilt_only_and_not_the_foot(monkeypatch):
     first, source, result = _two_quilts()
     assert sorted(outcome.reason for outcome in result.line_outcomes) == ["", "LINE_PARTIAL_RUN"]
     line, = (outcome for outcome in result.line_outcomes if not outcome.reason)
     moved = moved_corners(source, result, line.source_edge_ids, {line.island_id})
     assert moved and {v for _, v in moved} <= first.vertices.keys() and {f"{v[:-1]}0" for _, v in moved}.isdisjoint(v for _, v in moved)
     assert moved_corners(source, result, line.source_edge_ids, ()) == set()
+    # The height of a quilt is read from the map of this press, and there a refused line moved nothing.
+    asked = []
+    monkeypatch.setattr(height_layout, "moved_corners", lambda *args: asked.append(args[2:]) or set())
+    press = _laid(source, "U", UP)
+    laid, = (outcome for outcome in press.result.line_outcomes if not outcome.reason)
+    assert asked == [(laid.source_edge_ids, {laid.island_id})]
 
 
 def test_only_the_quilt_with_a_laid_line_is_asked_about_it(monkeypatch):
