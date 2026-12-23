@@ -387,7 +387,9 @@ def the_patches():
         send(run, "LEFTMOUSE", over(obj, "a"))
         faces = bmesh.from_edit_mesh(obj.data).faces
         assert [f.index for f in faces if f.select] == [0, 1, 2, *range(6, 12)] and [f.index for f in faces if f.hide] == [3, 4, 5]
-        assert len(run.pick.points["patch", 0]) == 9 * 6
+        screen = Screen(Matrix())
+        screen.draw(run.pick)
+        assert len(screen.built[0]) == 9 * 6
 
     # An empty mesh lights nothing.
     obj = row()
@@ -489,6 +491,36 @@ def several_objects():
             send(run, "LEFTMOUSE", over(first, "b"), shift=shift)
         assert all(f.select == expected for f in bmesh.from_edit_mesh(second.data).faces)
         assert chosen(first) == ("abcde" if shift else "b")
+
+
+def edited_elsewhere():
+    """Another window edits the mesh while the mode runs: a click selects what lies under the cursor, not the old number."""
+    for delete, quilt in ((True, "bcde"), (False, "abcde")):
+        obj = row()
+        word.press(obj)
+        edit(obj)
+        with picking(obj) as run:
+            first, screen = run.pick.tree, Screen(Matrix())
+            send(run, "MOUSEMOVE", over(obj, "d"), "NOTHING")
+            screen.draw(run.pick)
+            bm = bmesh.from_edit_mesh(obj.data)
+            faces = [f for f in bm.faces if word.letter(f.calc_center_median()) == "a"]
+            if delete:
+                bmesh.ops.delete(bm, geom=faces, context="FACES")
+            else:
+                bmesh.ops.subdivide_edges(bm, edges=[*{e for f in faces for e in f.edges}], cuts=1, use_grid_fill=True)
+            bmesh.update_edit_mesh(obj.data)
+            for level in ("patch", "quilt"):
+                for name in "edb":  # without a, e has the number that d had
+                    assert send(run, "LEFTMOUSE", over(obj, name)) == {"RUNNING_MODAL"}
+                    assert chosen(obj) == (name if level == "patch" else quilt)
+                    screen.draw(run.pick)
+                    middles = {word.letter(sum(map(Vector, t), Vector()) / 3) for t in zip(*[iter(screen.built[-1])] * 3)}
+                    assert middles == {*(name if level == "patch" else quilt)}
+                send(run, "TAB", over(obj, "d"))
+            second = run.pick.tree
+            send(run, "MOUSEMOVE", over(obj, "c"), "NOTHING")
+            assert first is not second is run.pick.tree  # read again once, not at every move
 
 
 # --------------------------------------------------------------------------- what is drawn
@@ -722,6 +754,7 @@ def run():
     the_ray()
     the_events()
     the_regions()
+    edited_elsewhere()
     one_undo()
     the_keys_of_blender()
     the_patches()

@@ -1,7 +1,5 @@
 """Pick a patch or a quilt in the 3D viewport: the one under the cursor is lit, a click selects it whole. Only the selection
-changes. The mesh is read once, on entry; a move of the mouse casts one ray."""
-
-from collections import defaultdict
+changes. The mesh is read on entry, and again if another window changes it; a move of the mouse casts one ray."""
 
 import bmesh
 import bpy
@@ -49,30 +47,37 @@ class _Pick:
 
     def __init__(self, context):
         self.area, self.obj, self.mesh = context.area, context.active_object, context.active_object.data
-        self.level, self.lit, self.batch, self.error = "patch", None, None, ""
+        self.level, self.error = "patch", ""
+        self.read()
+        self.handle = bpy.types.SpaceView3D.draw_handler_add(self.draw, (), "WINDOW", "POST_VIEW")
+
+    def count(self):
         bm = bmesh.from_edit_mesh(self.mesh)
+        return len(bm.verts), len(bm.edges), len(bm.faces)
+
+    def read(self):
+        """All that goes by the number of a face, and so nothing is lit."""
+        self.lit = self.batch = None
+        self.size, bm = self.count(), bmesh.from_edit_mesh(self.mesh)
         bm.verts.index_update()
         bm.faces.index_update()
-        points = [vert.co[:] for vert in bm.verts]
+        self.points = [vert.co[:] for vert in bm.verts]
         # Hidden faces belong to their patch, but the ray and the fill do not see them.
         triangles = [t for t in bm.calc_loop_triangles() if not t[0].face.hide]
-        corners = [[loop.vert.index for loop in t] for t in triangles]
+        self.corners = [[loop.vert.index for loop in t] for t in triangles]
         self.faces = [t[0].face.index for t in triangles]
-        self.tree = BVHTree.FromPolygons(points, corners, all_triangles=True)
+        self.tree = BVHTree.FromPolygons(self.points, self.corners, all_triangles=True)
         self.labels = {"patch": patch_labels(bm)}
         if (uv := bm.loops.layers.uv.active) is not None:
             self.labels["quilt"] = quilt_labels(bm, uv)
-        self.points = defaultdict(list)
-        for level, labels in self.labels.items():
-            for face, triangle in zip(self.faces, corners):
-                self.points[level, labels[face]].extend(points[v] for v in triangle)
-        self.handle = bpy.types.SpaceView3D.draw_handler_add(self.draw, (), "WINDOW", "POST_VIEW")
 
     def header(self):
         self.area.header_text_set(f"Pick {self.level}   |   LMB: select   |   Shift+LMB: add   |   Tab: patch / quilt   |   Esc, RMB: done")
 
     def face_at(self, region, view, x, y):
         """The nearest visible face under a point of the region: the ray starts at the near clip, in the space of the mesh."""
+        if self.count() != self.size:  # Another window added or removed a part of the mesh: the numbers are of other faces now.
+            self.read()
         eye, x, y = view.window_matrix.inverted(), 2 * x / region.width - 1, 2 * y / region.height - 1
         near, ahead = (p.xyz / p.w for p in (eye @ Vector((x, y, depth, 1)) for depth in (-1, 0)))
         back = (view.view_matrix @ self.obj.matrix_world).inverted()
@@ -106,7 +111,9 @@ class _Pick:
         try:
             shader = gpu.shader.from_builtin("UNIFORM_COLOR")
             if self.batch is None:
-                self.batch = batch_for_shader(shader, "TRIS", {"pos": self.points[self.lit]})
+                labels, piece = self.labels[self.lit[0]], self.lit[1]
+                self.batch = batch_for_shader(shader, "TRIS", {"pos": [
+                    self.points[v] for face, corners in zip(self.faces, self.corners) if labels[face] == piece for v in corners]})
             # On the surface itself the fill would flicker: Blender's own offset of edit overlays (GPU_polygon_offset_calc).
             if view[3][3]:  # orthographic
                 view[2][3] += view[2][2] * .005 / max(abs(view[0][0]), abs(view[1][1]))
