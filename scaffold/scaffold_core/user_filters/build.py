@@ -44,6 +44,7 @@ from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
 from scaffold_core.layer_0_source.marks import SourceMarkKind
 from scaffold_core.layer_2_geometry.measures import EPSILON, cross, dot, length, normalize, vertex_vector
 from scaffold_core.layer_3_relations.model import DihedralKind
+from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
 from scaffold_core.layer_3_relations.roundoff import structural_match, uncertain_near
 from scaffold_core.layer_4_features.model import (
     BevelCornerKind,
@@ -326,11 +327,8 @@ def with_line_directives(filters: FilterSnapshot, source, topology) -> FilterSna
     marked = dict.fromkeys(m.target_id for m in source.marks if m.kind is SourceMarkKind.STRAIGHT and m.value
                            and any(normalize(vertex_vector(source.vertices, *source.edges[m.target_id].vertex_ids))))
     walls = {r.patch_id for r in filters.patch_classes if r.patch_class is PatchClass.VERTICAL}
-    uses = {chain_id: [] for chain_id in topology.chains}
-    for use in topology.patch_chains.values():
-        uses[use.chain_id].append(use)
     lines, on_chains = [], set()
-    for chain_id, sides in uses.items():
+    for chain_id, sides in build_chain_patch_chain_incidence_index(topology).items():
         edges = tuple(e for e in topology.chains[chain_id].source_edge_ids if e in marked)
         on_chains.update(edges)
         wall = [use for use in sides if use.patch_id in walls]
