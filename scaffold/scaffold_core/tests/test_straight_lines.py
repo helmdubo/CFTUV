@@ -702,7 +702,7 @@ def test_a_path_never_turns_onto_the_other_side_of_its_chain(mode, rows):
     _check_untouched(base, result, but=tops[1:-1])
     sites, lines = _sites(result), []
     for outcome in result.line_outcomes:
-        lines.append([sites[vertex, *_patches_of(result, outcome)] for vertex in tops])
+        lines.append([sites[(vertex, *_patches_of(result, outcome))] for vertex in tops])
         for uv, share in zip(lines[-1], _shares(source, tops)):
             assert uv == pytest.approx([a + share * (b - a) for a, b in zip(lines[-1][0], lines[-1][-1])], abs=RESIDUAL_TOLERANCE)
         assert dist(lines[-1][0], lines[-1][-1]) == pytest.approx(4.)
