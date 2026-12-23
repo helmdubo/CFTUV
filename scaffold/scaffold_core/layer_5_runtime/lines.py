@@ -6,6 +6,8 @@ Rules:
   quilt changes. Every path of marked runs is laid, or refused by name and then its quilt is as if not asked.
 - A line is a spring between its two ends, which stay where the solve put them. A side that ends inside the path
   slides along its own line; every other node divides the path by measured length.
+- A corner of the surface beside a run that stands in the solve ends the path. Where no run stands, a turn as large is a
+  bend of the wave: the path goes on, and its outcome names the vertex.
 - The other sides of a patch with a line hold. What the solve left open takes its place from the rigid frame.
 """
 
@@ -32,6 +34,7 @@ class LineOutcome:
     source_edge_ids: tuple[str, ...]  # the marked ones
     run_ids: tuple[str, ...]  # in the walk of the path
     reason: str  # empty: laid
+    corner_vertex_ids: tuple[str, ...]  # source vertices where the line laid goes on over a turn as large as a corner's
 
 
 class _Quilt:
@@ -58,42 +61,48 @@ def lay_lines(skeletons, directives, relations, evidence_by_id, sewn):
     marked = {d.patch_chain_id: frozenset(d.source_edge_ids) for d in directives}
     words = {run: edges for run, e in evidence_by_id.items()
              if (edges := [edge for edge in e.source_edge_ids if edge in marked.get(e.patch_chain_id, ())])}
-    paths, result, outcomes = _paths(words, relations, evidence_by_id, sewn), [], []
-    for skeleton in skeletons:
+    quilts, result, outcomes = [_Quilt(skeleton, evidence_by_id) for skeleton in skeletons], [], []
+    paths, bends = _paths(words, relations, evidence_by_id, sewn, {run for quilt in quilts for run in quilt.standing})
+    for skeleton, quilt in zip(skeletons, quilts):
         reasons = {path: reason for path, reason in paths.items() if path[0] in skeleton.axis_role_by_run}
-        quilt, refused = _Quilt(skeleton, evidence_by_id), True
+        refused = True
         while refused:  # the others are laid anew without a refused path
             lines = [path for path, reason in reasons.items() if not reason]
             places, refused = _places(lines, quilt)
             reasons.update(refused)
         result.append(_with_lines(quilt, lines, places) if lines else skeleton)
         outcomes += [LineOutcome(skeleton.island_id, tuple(dict.fromkeys(quilt.runs[run].patch_id for run in path)),
-                                 tuple(edge for run in path for edge in words[run]), path, reason)
+                                 tuple(edge for run in path for edge in words[run]), path, reason,
+                                 () if reason else tuple(bends[run] for run in path if run in bends))
                      for path, reason in reasons.items()]
     return result, tuple(outcomes)
 
 
-def _paths(words, relations, runs, sewn):
+def _paths(words, relations, runs, sewn, standing):
     """The paths of the marked runs, each with the name of its refusal, or an empty one. A path goes on from the end
     of one run into the next: never onto the other side of its own Chain, over a cut, a RIGHT corner or a surface
-    corner between two Chains of one patch."""
+    corner between two Chains of one patch or beside a run that stands in the solve. And where a path goes on over any
+    other turn as large: the vertex, by the run that ends there."""
     whole = dict.fromkeys(run for run, edges in words.items() if len(edges) == len(runs[run].source_edge_ids))
-    steps = []
+    steps, bends = [], {}
     for node in relations.run_endpoint_junctions:
         for pair in relations.line_lattice.node_relations[node.id]:
             a, b = runs[pair.first_run_id], runs[pair.second_run_id]
-            stops = (a.patch_chain_id != b.patch_chain_id and is_surface_corner(pair.angle - pi)
+            turns = pair.angle is not None and is_surface_corner(pair.angle - pi)
+            stops = (turns and (a.patch_chain_id != b.patch_chain_id or not standing.isdisjoint((a.id, b.id)))
                      if pair.kind is LatticeRelationKind.CORNER else
                      pair.kind is LatticeRelationKind.SAME_CHAIN or pair.hinge_chain_id not in sewn)
             if not stops and pair.angle_kind is not RunCornerKind.RIGHT:
-                steps += [(one.id, other.id) for one, other in ((a, b), (b, a)) if whole.keys() >= {one.id, other.id}
+                onward = [(one.id, other.id) for one, other in ((a, b), (b, a)) if whole.keys() >= {one.id, other.id}
                           and one.end_source_vertex_id == node.source_vertex_id == other.start_source_vertex_id]
+                steps += onward
+                bends.update((run, node.source_vertex_id) for run, _ in onward if turns)
     roots = component_roots(steps, whole)
     forked = {roots[run] for side in zip(*steps) for run, count in Counter(side).items() if count > 1}
     walked = walks([run for run in whole if roots[run] not in forked], dict(steps))
     return {**{(run,): "LINE_PARTIAL_RUN" for run in words if run not in whole},
             **{tuple(run for run in whole if roots[run] == root): "LINE_BRANCHES" for root in whole if root in forked},
-            **{path: "LINE_CLOSED" if closed else "" for path, closed in walked}}
+            **{path: "LINE_CLOSED" if closed else "" for path, closed in walked}}, bends
 
 
 def _places(paths, quilt):

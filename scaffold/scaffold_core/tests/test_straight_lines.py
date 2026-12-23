@@ -12,7 +12,7 @@ Rules:
 
 from dataclasses import replace
 from itertools import accumulate, pairwise
-from math import atan2, cos, degrees, dist, pi, radians, sin
+from math import atan2, cos, degrees, dist, pi, radians, sin, tan
 
 import pytest
 
@@ -113,6 +113,11 @@ def _from(origin, uv):
     return uv[0] - origin[0], uv[1] - origin[1]
 
 
+def _corners(result):
+    """The turns every line goes through, by the vertices of the mesh."""
+    return sorted(outcome.corner_vertex_ids for outcome in result.line_outcomes)
+
+
 def _reasons(result):
     return sorted(outcome.reason for outcome in result.line_outcomes)
 
@@ -152,7 +157,7 @@ def _check_refused(source, paths, name, count=1, up=UP):
     """Every path has this name, and the quilts are those without the word."""
     for mode, rows in BUTTONS:
         base, result = (_solved(mesh, mode, rows, up) for mesh in (source, _marked(source, *paths)))
-        assert _reasons(result) == [name] * count
+        assert _reasons(result) == [name] * count and _corners(result) == [()] * count
         assert base.vertices and replace(result, line_outcomes=()) == base
 
 
@@ -204,7 +209,7 @@ def test_a_bend_of_60_degrees_inside_a_chain_is_a_wave_and_between_two_chains_th
     tops = [f"t{i}" for i in range(5)]
     source = _panels({**_row("t", peak), "a": (0., 0.), "b": (4., 0.)}, ["a", "b", *tops[::-1]])
     result = _solved(_marked(source, tops), mode, rows)
-    assert _reasons(result) == [""]
+    assert _reasons(result) == [""] and _corners(result) == [("t2",)]
     _check_line(source, result, tops, (0., 2.), (4., 2.))
     # A gable under two slopes of a roof. Each rake is a Chain of its own, wavy, and only the wall is upright.
     ridge = 2., 2. + 2. * sin(radians(30.)) / cos(radians(30.))
@@ -216,9 +221,77 @@ def test_a_bend_of_60_degrees_inside_a_chain_is_a_wave_and_between_two_chains_th
                      [*names[3:], *(f"{n}-" for n in names[:2:-1])], seams=[*pairwise(names), ("t3", "t3-")])
     result = _solved(_marked(source, names), mode, rows)
     assert _reasons(result) == ["", ""] and {len(o.source_edge_ids) for o in result.line_outcomes} == {3}
+    assert _corners(result) == [(), ()]
     wall, = {o.patch_ids for o in result.line_outcomes}
     _check_line(source, result, names[:4], (0., 2.), ridge, wall)
     _check_line(source, result, names[3:], ridge, (4., 2.), wall)
+    # Under two patches of its own plane, sewn at the ridge, the line of those goes on over it: that one names it.
+    source = _panels({**_row("t", rakes), "a": (0., 0.), "b": (4., 0.), "c": (4., 5.), "r": (2., 5.), "d": (0., 5.)},
+                     ["a", "b", *names[::-1]], [*names[:4], "r", "d"], [*names[3:], "c", "r"],
+                     seams=[*pairwise(names), ("t3", "r")])
+    result = _solved(_marked(source, names), mode, rows)
+    assert _reasons(result) == ["", "", ""] and len(result.assembly.islands) == 1
+    assert {o.corner_vertex_ids: len(o.source_edge_ids) for o in result.line_outcomes} == {(): 3, ("t3",): 6}
+
+
+def _steep(*turns, lean=0.):
+    """A lone wall for each turn, 2 m on the left and 2.2 m on the right, whose wavy top turns by so much at its left
+    corner. The outline of a wall is one Chain. Returns the mesh, and the top and the left side of every wall."""
+    points, faces, walls = {}, [], []
+    for i, turn in enumerate(turns):
+        step = .4, 2. - .4 * tan(radians(turn - 90.))
+        top = [(0., 2.), step, *_wave(step, (4., 2.2), 8), (4., 2.2)]
+        places = {**_row("t", top), "a": (-lean, 0.), "m": (-lean / 2., 1.), "b": (4., 0.)}
+        points.update({f"{i}{name}": (x + 10. * i, z) for name, (x, z) in places.items()})
+        tops, side = [f"{i}t{k}" for k in range(10)], [f"{i}a", f"{i}m", f"{i}t0"]
+        faces.append([side[0], f"{i}b", *tops[::-1], side[1]])
+        walls.append((tops, side))
+    return _panels(points, *faces), walls
+
+
+def _check_steep(source, result, walls, lean=0., tolerance=RESIDUAL_TOLERANCE):
+    """The top and the side of every wall are two lines, and the corner between them stays."""
+    assert _reasons(result) == ["", ""] * len(walls) and _corners(result) == [(), ()] * len(walls)
+    for tops, side in walls:
+        foot = _at(result, side[0])
+        for path, (start, end) in ((tops, ((lean, 2.), (4. + lean, 2.2))), (side, ((0., 0.), (lean, 2.)))):
+            for vertex, share in zip(path, _shares(source, path), strict=True):
+                assert _from(foot, _at(result, vertex)) == pytest.approx(
+                    [a + share * (b - a) for a, b in zip(start, end)], abs=tolerance), vertex
+
+
+@pytest.mark.parametrize("mode, rows", BUTTONS)
+@pytest.mark.parametrize("lean, kind", ((0., "SHARED_A"), (.003, "BRIDGE")))
+def test_the_corner_of_a_lone_wall_ends_the_line_though_the_wave_leaves_it_steeply(lean, kind, mode, rows):
+    source, walls = _steep(105.8, 74., lean=lean)
+    base, result = _solved(source, mode, rows), _solved(_marked(source, *(path for wall in walls for path in wall)), mode, rows)
+    assert len(base.assembly.islands) == 2
+    for run in (run for island in base.constraints for run in island.runs):  # the side stands, and no run of the top does
+        assert run.kind == (kind if run.start.source_vertex_id[1:] == "t0" else "FREE") or run.start.source_vertex_id[1:] in "ab"
+    _check_steep(source, result, walls, lean)
+    _check_untouched(base, result)
+
+
+@pytest.mark.parametrize("mode, rows", BUTTONS)
+@pytest.mark.parametrize("bump", (0., .05))
+def test_the_chamfers_of_an_opening_are_corners_beside_a_side_of_the_solve(bump, mode, rows):
+    # The rim of the window is one Chain: upright, chamfer, top, chamfer, upright, foot. All but the foot is marked.
+    rim = [(1., 1.), (1., 2.), (1.2, 2.2), (1.6, 2.2), (2., 2.2 + bump), (2.4, 2.2), (2.8, 2.2), (3., 2.), (3., 1.), (2., 1.)]
+    points = {**_row("h", rim), "a": (0., 0.), "u": (2., 0.), "b": (4., 0.), "c": (4., 3.), "v": (2., 3.), "d": (0., 3.)}
+    names = [f"h{i}" for i in range(10)]
+    source = _panels(points, ["a", "u", "h9", *names[:5], "v", "d"], ["u", "b", "c", "v", *names[4:]])
+    base, result = _solved(source, mode, rows), _solved(_marked(source, names[:9]), mode, rows)
+    assert {*names} - {vertex for vertex, _ in _sites(base)} == ({*names[2:7]} if bump else set())
+    lines = {(o.reason, len(o.source_edge_ids), o.corner_vertex_ids) for o in result.line_outcomes}
+    if not bump:
+        assert lines == {("", 1, ()), ("", 4, ())} and len(result.line_outcomes) == 5
+        _check_untouched(base, result)
+        _check_line(source, result, names[2:7], _at(base, "h2"), _at(base, "h6"))
+        return
+    # A wavy top has no place in the solve, nor has a chamfer: between the two a turn is a bend of the wave, and named.
+    assert lines == {("", 1, ()), ("", 6, ("h2", "h6"))} and len(result.line_outcomes) == 3
+    _check_untouched(base, result)
+    _check_line(source, result, names[1:8], _at(base, "h1"), _at(base, "h7"))
 
 
 # ------------------------------------------------------------------------------------------ walls round corners
@@ -288,6 +361,21 @@ def test_no_order_name_turn_or_shift_changes_the_line():
     for angle, shift in ((0., 40.), (37., 40.), (-71., -40.)):  # stored as float32: 4 micrometres at 40 m
         mesh = moved(marked, angle, shift)
         _check_three(mesh, _solved(mesh, up=turned(UP, angle)), tops, sides, 1.e-4)
+
+
+def test_no_order_name_turn_or_shift_moves_the_corner_of_a_lone_wall():
+    source, walls = _steep(105.8, 74.)
+    place = {vertex: ref.position for vertex, ref in source.vertices.items()}
+    marked, count = _marked(source, *(path for wall in walls for path in wall)), 0
+    for mesh in (*_orders(marked), *(named(marked, how) for how in NAMES), *(_permuted(marked, seed)[0] for seed in range(3))):
+        by_place = {ref.position: vertex for vertex, ref in mesh.vertices.items()}
+        assert len(by_place) == len(place)
+        _check_steep(mesh, _solved(mesh), [[[by_place[place[vertex]] for vertex in path] for path in wall] for wall in walls])
+        count += 1
+    assert count == 5 + len(NAMES) + 3
+    for angle, shift in ((0., 40.), (37., 40.), (-71., -40.)):
+        mesh = moved(marked, angle, shift)
+        _check_steep(mesh, _solved(mesh, up=turned(UP, angle)), walls, tolerance=1.e-4)
 
 
 @pytest.mark.parametrize("mode, rows", BUTTONS)
@@ -492,12 +580,14 @@ def test_a_closed_path_is_refused():
 
 
 def test_a_path_that_ends_where_it_began_is_refused():
-    # One right corner and six of 45 degrees: the word on the whole outline of a lone panel.
+    # The word on the whole rim of a window with one right corner, c0, and six of 45 degrees; none of its sides is upright.
     steps, places = [1. + sin(pi / 4), 1., 1., 1., 1., 1.], [(0., 0.)]
     for i, step in enumerate(steps):
-        places.append((places[-1][0] + step * cos(pi / 4 * i), places[-1][1] + step * sin(pi / 4 * i)))
-    names = [f"c{i}" for i in range(7)]
-    _check_refused(_panels(_row("c", places), names), [[*names, "c0"]], "LINE_ENDS_MEET")
+        turn = pi / 9 + pi / 4 * i
+        places.append((places[-1][0] + step * cos(turn), places[-1][1] + step * sin(turn)))
+    points = {**_row("c", places), "a": (-4., -3.), "b": (5., -3.), "e": (5., 1.), "d": (5., 5.), "f": (-4., 5.), "w": (-4., 1.)}
+    source = _panels(points, ["a", "b", "e", "c2", "c1", "c0", "c6", "c5", "w"], ["w", "c5", "c4", "c3", "c2", "e", "d", "f"])
+    _check_refused(source, [[*(f"c{i}" for i in range(7)), "c0"]], "LINE_ENDS_MEET")
 
 
 def test_joints_that_cross_on_the_way_to_the_line_refuse_it():

@@ -246,11 +246,11 @@ UNREAD_TOP = {
         "SolveResult": "line_outcomes",
     },
     "straighten-chain S4": {
-        "LineOutcome": "reason",
+        "LineOutcome": "corner_vertex_ids reason",
     },
 }
-UNREAD_TOP_COUNT = 13  # 129 fields the run and the display leave unread; 6 of them until straighten-chain S3 and S4
-KEPT_COUNT = 116  # of the 129
+UNREAD_TOP_COUNT = 14  # 130 fields the run and the display leave unread; 7 of them until straighten-chain S3 and S4
+KEPT_COUNT = 116  # of the 130
 
 
 def _records(layers=LAYERS):
