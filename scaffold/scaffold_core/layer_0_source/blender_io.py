@@ -152,10 +152,8 @@ def _straight_edge_indices(active_object: object) -> list[int]:
     if (attribute.domain, attribute.data_type) != ("EDGE", "BOOLEAN"):
         raise ValueError(f"LINE_ATTRIBUTE_TAKEN {STRAIGHT_ATTRIBUTE} is {attribute.data_type} on {attribute.domain}, "
                          "not BOOLEAN on EDGE")
-    if not getattr(mesh, "is_editmode", False):
-        return [index for index, item in enumerate(attribute.data) if item.value]
     # In Edit Mode attribute.data is empty, and before Blender 4.5 the edit BMesh shows no boolean layer. The temporary
-    # copy has the edges of the mesh itself: no modifier and no shape key changes them.
+    # copy has the word in both modes and the edges of the mesh itself: no modifier and no shape key changes them.
     try:
         copied = active_object.to_mesh().attributes[STRAIGHT_ATTRIBUTE]
         return [index for index, item in enumerate(copied.data) if item.value]
