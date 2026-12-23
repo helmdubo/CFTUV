@@ -760,7 +760,7 @@ ROAD = NS(edges=[NS(vertices=(i, i + 1)) for i in range(9)])  # the edge e3 goes
 ])
 def test_the_status_of_the_lines(host, rows, inner, asked, laid, notes):
     from cftuv import scaffold_uv_operator as uv
-    assert _read_lines(uv, rows, inner, {edge: True for edge in asked.split()}) == (laid, notes)
+    assert _read_lines(uv, rows, inner, asked.split()) == (laid, notes)
 
 
 def _read_lines(uv, rows, inner, word):
@@ -785,31 +785,29 @@ def _read_lines(uv, rows, inner, word):
 ])
 def test_an_asked_edge_on_no_line_is_a_refusal_with_its_reason(host, rows, inner, asked, refusal):
     from cftuv import scaffold_uv_operator as uv
-    word = {edge: True for edge in asked.split()}
     with pytest.raises(ValueError) as caught:
-        _read_lines(uv, rows, inner, word)
+        _read_lines(uv, rows, inner, asked.split())
     assert str(caught.value) == refusal
-    _read_lines(uv, rows, inner, dict.fromkeys(word, False))  # Clear asks for no line
+    _read_lines(uv, rows, inner, ())  # Clear asks for no line
 
 
 def test_an_edge_the_core_asks_nothing_about_is_neither_refused_nor_named(host):
     from cftuv import scaffold_uv_operator as uv
     line = ((_line(("e1",)), "", ()),)
-    assert _read_lines(uv, line, (), {"e1": True, "e4": True}) == (" | 1 straight line, slope 5.71°", [])
+    assert _read_lines(uv, line, (), ("e1", "e4")) == (" | 1 straight line, slope 5.71°", [])
     with pytest.raises(ValueError, match="^LINE_NO_EDGES the selected edges have no length$"):
-        _read_lines(uv, line, ("e8",), {"e4": True})
-    assert _read_lines(uv, line, (), {"e4": False})[1] == []
+        _read_lines(uv, line, ("e8",), ("e4",))
 
 
 @pytest.mark.parametrize("error", [ValueError(), AssertionError(), KeyError(), RuntimeError("")])
 def test_no_refusal_is_without_a_text(host, error):
-    from cftuv import scaffold_uv_operator as uv
+    import bmesh
+    from cftuv import scaffold_uv_operator as uv, scaffold_word
     said = []
-    mesh = NS(total_edge_sel=1, edges=[NS(index=0, select=True)])
-    context = NS(active_object=NS(data=mesh), objects_in_mode=[1], selected_objects=[])
+    context = NS(active_object=NS(data=None), objects_in_mode=[1], selected_objects=[])
     button = NS(clear=False, report=lambda level, text: said.append((level, text)))
-    with patch.object(uv, "_build", side_effect=error), patch.object(uv, "inspection_mode"), \
-            patch.object(uv.bridge, "_include_mesh_record_in_undo"), patch.object(uv.bpy, "ops", create=True):
+    with patch.object(scaffold_word, "press_word", side_effect=error), \
+            patch.object(bmesh, "from_edit_mesh", create=True, return_value=NS(edges=[NS(select=True)])):
         assert uv.HOTSPOTUV_OT_ScaffoldStraight.execute(button, context) == {"CANCELLED"}
     assert said == [({"ERROR"}, f"Straighten changed nothing. {type(error).__name__}")]
 

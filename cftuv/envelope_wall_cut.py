@@ -59,8 +59,8 @@ def _scaffold(*, bevels=False, join_bevels=False, inspection=False, graph=False,
         from scaffold_core.pipeline.quilt_plan import assemble_quilts, prepare_quilts, solve_quilts
         from scaffold_core.layer_5_runtime.uv_transfer import measure_quilt_uvs, check_wall_uvs, read_self_seams, retain_quilt_uvs
         from scaffold_core.layer_5_runtime.uv_transfer import read_lines
-        from scaffold_core.layer_0_source.marks import STRAIGHT_ATTRIBUTE, SourceMark, SourceMarkKind
-        api.read_lines, api.straight, api.mark, api.mark_kind = read_lines, STRAIGHT_ATTRIBUTE, SourceMark, SourceMarkKind
+        from scaffold_core.layer_0_source.marks import STRAIGHT_ATTRIBUTE
+        api.read_lines, api.straight = read_lines, STRAIGHT_ATTRIBUTE
         api.retain, api.place = retain_quilt_uvs, place_quilts
         api.read_self_seams = read_self_seams
         api.prepare_quilts, api.assemble_quilts, api.solve_quilts = prepare_quilts, assemble_quilts, solve_quilts

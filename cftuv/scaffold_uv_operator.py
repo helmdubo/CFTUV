@@ -333,9 +333,8 @@ def _lines(api, mesh, plan, result, info, word):
     read, lines, slopes, notes = api.read_lines(mesh, result, info) if result.line_outcomes else (), [], [], {}
     filters = plan.context.filter_snapshot
     named = [(d.code, d.entity_ids) for d in filters.diagnostics if d.code == "LINE_INNER_EDGE"]
-    said = {edge for edge in word if word[edge]}
-    asked = said.intersection(e for ids in (*(x.source_edge_ids for x in filters.lines), *(ids for _, ids in named)) for e in ids)
-    if said and not asked:
+    asked = {*word}.intersection(e for ids in (*(x.source_edge_ids for x in filters.lines), *(ids for _, ids in named)) for e in ids)
+    if word and not asked:
         raise ValueError("LINE_NO_EDGES the selected edges have no length")
     named += [(" ".join((name, *about)), line.source_edge_ids) for line, name, about in read if name not in ("", "LINE_REPAIR_LOST")]
     for line, name, lost in (row for row in read if row[1] in ("", "LINE_REPAIR_LOST")):
@@ -365,7 +364,7 @@ def _show(mesh, active, render, attribute):
         mesh.attributes.active_index = mesh.attributes.find(attribute)
 
 
-def _prepare(context, straighten_strips, *, trace=None, inspection_api=None, word=()):
+def _prepare(context, straighten_strips, *, trace=None, inspection_api=None):
     """Resolve virtual seams and all local join refusals before inspection or quilt planning."""
     obj = context.active_object
     # Up is the scene's vertical in the space of the mesh. The shape of the mesh never decides it (LAT-8).
@@ -380,10 +379,6 @@ def _prepare(context, straighten_strips, *, trace=None, inspection_api=None, wor
         nonlocal original
         api = inspection_api or bridge._scaffold(bevels=roles is not None, join_bevels=roles is not None, bands=True)
         review = None
-        if word and original is None:  # The word of this press is solved first. It goes on the mesh with the accepted map.
-            original, kind = api.read(context, include_face_strength=False), api.mark_kind.STRAIGHT
-            others = [m for m in original.marks if m.kind is not kind or m.target_id not in word]
-            original = replace(original, marks=(*others, *(api.mark(kind, edge) for edge in word if word[edge])))
         if roles is not None and hasattr(roles, "split"):
             from .scaffold_bevel import RoleReview
             review = RoleReview(obj.data, roles)
@@ -412,7 +407,7 @@ def _unwrap(context, straighten_strips, trace, word=()):
     mesh = obj.data
     _, scale = bridge.height_settings(context)
     density = context.scene.hotspotuv_decal_mesh.keep_texel_density
-    api, prepared, bevel_status, binding, warnings = _prepare(context, straighten_strips, trace=trace, word=word)
+    api, prepared, bevel_status, binding, warnings = _prepare(context, straighten_strips, trace=trace)
     plan = api.assemble_quilts(prepared)
     if trace is not None:
         trace.start(plan.route)
@@ -470,10 +465,6 @@ def _unwrap(context, straighten_strips, trace, word=()):
             attrs.new(hidden, "FLOAT_VECTOR", "CORNER")
         for key, flat in written.items():
             attrs[key].data.foreach_set("vector", flat)
-        if word and (api.straight in attrs or any(word.values())):
-            saved[api.straight] = old = [x.value for x in attrs[api.straight].data] if api.straight in attrs else None
-            said = [word.get(f"e{i}", was) for i, was in enumerate(old or [False] * len(mesh.edges))]
-            (attrs.get(api.straight) or attrs.new(api.straight, "BOOLEAN", "EDGE")).data.foreach_set("value", said)
         mesh[_MAP_MODES] = {k: v for k, v in (modes or {}).items() if k in live} | {hidden: "S" if straighten_strips else "U"}
         if working is not None:
             maps.remove(maps[name])
@@ -488,7 +479,7 @@ def _unwrap(context, straighten_strips, trace, word=()):
         if obj.mode == "OBJECT":
             for key, flat in saved.items():  # By name: a reference is stale once another layer comes or goes.
                 if flat is not None:
-                    attrs[key].data.foreach_set("vector" if key in written else "value", flat)
+                    attrs[key].data.foreach_set("vector", flat)
                 elif key in attrs:
                     attrs.remove(attrs[key])
             mesh.pop(_MAP_MODES, None)
@@ -539,17 +530,16 @@ class HOTSPOTUV_OT_ScaffoldStraight(bpy.types.Operator):
         return context.mode == "EDIT_MESH"
 
     def execute(self, context):
-        mesh = context.active_object.data
+        import bmesh
+        from .scaffold_word import press_word
         try:
-            if len({*context.objects_in_mode, *(o for o in context.selected_objects if o.type == "MESH")}) != 1 or not mesh.total_edge_sel:
+            edges = [i for i, edge in enumerate(bmesh.from_edit_mesh(context.active_object.data).edges) if edge.select]
+            if len({*context.objects_in_mode, *(o for o in context.selected_objects if o.type == "MESH")}) != 1 or not edges:
                 raise ValueError("LINE_NO_EDGES select edges of one mesh, and no other mesh object")
-            bridge._include_mesh_record_in_undo()
-            bpy.ops.object.mode_set(mode="OBJECT")
-            status, level = _build(context, inspection_mode(mesh), word={f"e{e.index}": not self.clear for e in mesh.edges if e.select})
+            status, level = press_word(context, bridge._scaffold(bands=True).straight, "BOOLEAN", "EDGE", dict.fromkeys(edges, not self.clear),
+                                       word={f"e{i}" for i in edges if not self.clear})
         except Exception as exc:
             self.report({"ERROR"}, f"{'Clear' if self.clear else 'Straighten'} changed nothing. {str(exc) or type(exc).__name__}")
             return {"CANCELLED"}
-        finally:
-            bpy.ops.object.mode_set(mode="EDIT")
         self.report({level}, status)
         return {"FINISHED"}

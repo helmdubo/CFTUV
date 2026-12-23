@@ -2,6 +2,7 @@
 
 from contextlib import redirect_stdout
 import io
+from linecache import getline
 from math import atan2, cos, degrees, dist, pi, sin
 from pathlib import Path
 import re
@@ -14,7 +15,7 @@ import bpy
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_scaffold_panel as panel  # noqa: E402
 import cftuv  # noqa: E402
-from cftuv import bevel_faces as bf, bevel_native, scaffold_uv_operator as op  # noqa: E402
+from cftuv import bevel_faces as bf, bevel_native, scaffold_uv_operator as op, scaffold_word  # noqa: E402
 from cftuv.envelope_wall_records import RECORDS  # noqa: E402
 
 NAME = "scaffold_straight"
@@ -513,19 +514,21 @@ def no_step_leaves_half_a_press():
 
     def attempt(stop, error, clear):
         """Raise at this line, counted in the order in which the press first comes to them."""
-        lines, over = {}, []
+        lines, over, files = {}, [], (op.__file__, scaffold_word.__file__)
 
         def step(frame, event, _):
             key = frame.f_code.co_name, frame.f_lineno
             if event == "return" and frame.f_code is op._build.__code__:
                 over.append(True)
-            elif event == "line" and not over and key not in lines and key[0] != "poll":
+            # A bare `try:` does nothing, and Python leaves an inner one out of the outer block: only a trace can raise there.
+            elif event == "line" and not over and key not in lines and key[0] != "poll" and (
+                    getline(frame.f_code.co_filename, frame.f_lineno).strip() != "try:"):
                 lines[key] = None
                 if len(lines) == stop:
                     raise error
             return step
 
-        sys.settrace(lambda frame, event, arg: step if frame.f_code.co_filename == op.__file__ else None)
+        sys.settrace(lambda frame, event, arg: step if frame.f_code.co_filename in files else None)
         try:
             with redirect_stdout(io.StringIO()):
                 assert bpy.ops.hotspotuv.scaffold_straight(clear=clear) == {"FINISHED"}
@@ -542,7 +545,7 @@ def no_step_leaves_half_a_press():
         pick(TOP if clear else [*TOP, (47, 48), (48, 49)])
         before = whole()
         lines = attempt(None, None, clear)
-        assert whole()["attrs"] != before["attrs"] and {name for name, _ in lines} >= {"execute", "_build", "_unwrap", "_lines", "_placed"}
+        assert whole()["attrs"] != before["attrs"] and {name for name, _ in lines} >= {"execute", "press_word", "_build", "_unwrap", "_lines", "_placed"}
         start()
         pick(TOP if clear else [*TOP, (47, 48), (48, 49)])
         assert whole() == before
