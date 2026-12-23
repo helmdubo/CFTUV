@@ -5,7 +5,8 @@ Rules:
 - A line of the user (G0 DD-57) read in the map as written, not on the pins: a press without Blender, from the solve
   over a conformal unwrap between its pins to the fill and the check of the written UV.
 - The line is straight within two steps of float32, and it is a spring: every other side of the patches beside it keeps
-  its length within .2 % and its direction within .1 degrees of the press without the word.
+  its length within .2 % and its direction within .1 degrees of the press without the word. A joint that ends inside
+  the line keeps its direction too, and the largest change of the length of one is what the outcome names.
 - What the fill cannot do has a name, and the name is read from the written map.
 """
 
@@ -30,7 +31,8 @@ from scaffold_core.tests.test_lattice_invariance import moved, turned
 from scaffold_core.tests.test_layer_4_bevels import _permuted
 from scaffold_core.tests.test_names_decide_nothing import named
 from scaffold_core.tests.test_straight_lines import (
-    ROWS, _height, _leaning_wall, _marked, _panels, _planned, _quarter, _room_corner, _row, _shares, _solved, _three, _walls, _wave,
+    ROWS, _crossed, _height, _leaning_wall, _marked, _panels, _planned, _quarter, _room_corner, _row, _shares, _solved, _three,
+    _walls, _wave, _wavy_joint,
 )
 
 np = pytest.importorskip("numpy")
@@ -188,7 +190,7 @@ def _off(press, path):
 
 def _others(base, line, paths):
     """The change of the length and of the direction of every edge around the patches beside the paths, but for those on
-    a path and on a joint that ends inside it."""
+    a path; and whether the edge is of a joint that ends inside one."""
     before, after, changes = _places(base), _places(line), {}
     patches, owners, source = set().union(*(_beside(base, path) for path in paths)), base.result.patch_by_source_face, base.source
     inner = {vertex for path in paths for vertex in path[1:-1]}
@@ -197,23 +199,27 @@ def _others(base, line, paths):
     uses = Counter((edge, owners[key]) for key, face in source.faces.items() for edge in face.edge_ids)
     for (edge, patch), count in uses.items():
         ends = source.edges[edge].vertex_ids
-        if count > 1 or patch not in patches or any(row.issuperset(ends) for row in ({*path} for path in paths)) or \
-                any(row.issuperset(ends) for row in joints):
+        if count > 1 or patch not in patches or any(row.issuperset(ends) for row in ({*path} for path in paths)):
             continue
         ((a, b), (c, d)), ((e, f), (g, h)) = ([min(places[patch, vertex]) for vertex in ends] for places in (before, after))
         turn = atan2((c - a) * (h - f) - (d - b) * (g - e), (c - a) * (g - e) + (d - b) * (h - f))
-        changes[edge, patch] = dist((e, f), (g, h)) / dist((a, b), (c, d)) - 1., degrees(turn)
+        changes[edge, patch] = dist((e, f), (g, h)) / dist((a, b), (c, d)) - 1., degrees(turn), any(row.issuperset(ends) for row in joints)
     return changes
 
 
-def _check_spring(base, line, paths, count):
+def _check_spring(base, line, paths, count, joints=0):
     """The paths are straight, no triangle of the map is flat or turned over, and none of so many other edges around the
-    patches beside them has moved."""
+    patches beside them has moved. So many more, of the joints that end inside them, change their length alone, and the
+    outcome names the one that changes most."""
     assert all(_off(line, path) <= 2. for path in paths) and all(_off(base, path) > 1.e4 for path in paths)
     assert all(quality.valid for quality in line.quality.values()), line.quality
-    changes = _others(base, line, paths)
-    assert len(changes) == count, changes
-    assert all(abs(length) <= LENGTH and abs(turn) <= TURN for length, turn in changes.values()), changes
+    changes = _others(base, line, paths).values()
+    slides = [length for length, _, joint in changes if joint]
+    assert (len(changes) - len(slides), len(slides)) == (count, joints), changes
+    assert all(abs(turn) <= TURN for _, turn, _ in changes), changes
+    assert all(abs(length) <= LENGTH for length, _, joint in changes if not joint), changes
+    named = {outcome.joint_change_percent / 100. for outcome in line.result.line_outcomes}
+    assert max(slides, key=abs, default=0.) == pytest.approx(max(named, key=abs), abs=LENGTH), (slides, named)
 
 
 def _check_energy(source, line, tops, height):
@@ -264,8 +270,21 @@ def test_the_tops_of_three_walls_are_straight_in_the_map_wherever_they_stand(ang
     base, line, paths = _pair(moved(source, angle, shift), *tops, mode=mode, up=turned(UP, angle))
     assert _names(line) == [("", ())]
     path = [*paths[0], *paths[1][1:], *paths[2][1:]]
-    _check_spring(base, line, [path], 48)
+    _check_spring(base, line, [path], 48, joints=2 * 2 * ROWS)  # two joints, each on its two sides
     _check_energy(source, line, tops, _height)
+
+
+@pytest.mark.parametrize("mode", "US")
+@pytest.mark.parametrize("make, change, others, joints", (
+    (lambda: _crossed(2.5, 3.5, (3.1, 2.4)), .25, 8, 4),  # two sides on one leaning line, under the seam and over it
+    (lambda: _crossed(3., 3., (3., 2.1), band=.15), -2. / 3., 8, 4),  # a strip of 15 cm goes to 5 cm
+    (lambda: _wavy_joint((3.1, .7), (2.9, 1.4), (3., 2.1))[:2], -1. / 7., 8, 2)))  # the last edge of a wavy joint
+def test_a_joint_that_ends_inside_a_line_changes_its_length_alone(make, change, others, joints, mode):
+    source, top = make()
+    base, line, paths = _pair(source, top, mode=mode)
+    assert {name for name, _ in _names(line)} == {""}
+    _check_spring(base, line, paths, others, joints)
+    assert all(outcome.joint_change_percent == pytest.approx(100. * change, abs=1.e-3) for outcome in line.result.line_outcomes)
 
 
 def test_a_leaning_side_holds_with_the_vertices_inside_it():
@@ -504,6 +523,8 @@ def test_a_quilt_that_keeps_its_wave_is_named_and_measured_as_it_was():
 
 
 @pytest.mark.parametrize("make, part, reason", ((lambda: _leaning_wall(curved=True), slice(None), "LINE_SIDE_FREE"),
+                                                (lambda: _crossed(3., 2.2), slice(None), "LINE_SIDE_BENDS"),
+                                                (lambda: _crossed(3., 3., band=.15), slice(None), "LINE_SIDE_BENDS"),
                                                 (lambda: _under(.004), slice(4, 6), "LINE_PARTIAL_RUN")))
 def test_a_path_that_was_not_laid_holds_nothing_and_keeps_its_reason(make, part, reason):
     source, top = make()

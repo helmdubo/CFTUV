@@ -171,7 +171,7 @@ def _check_any_order(source, paths):
     for mesh in (*_orders(marked), *(_permuted(marked, seed)[0] for seed in range(3))):
         there = {vertex: name[ref.position] for vertex, ref in mesh.vertices.items()}
         seen.append(sorted((o.reason, tuple(sorted({there[v] for edge in o.source_edge_ids for v in mesh.edges[edge].vertex_ids})),
-                            tuple(there[v] for v in o.corner_vertex_ids)) for o in _solved(mesh).line_outcomes))
+                            tuple(there[v] for v in o.corner_vertex_ids), round(o.joint_change_percent, 6)) for o in _solved(mesh).line_outcomes))
     assert len(seen) == 5 + 3 and all(outcomes == seen[0] for outcomes in seen), seen
     return seen[0]
 
@@ -247,6 +247,43 @@ def test_a_bend_of_60_degrees_inside_a_chain_is_a_wave_and_between_two_chains_th
     result = _solved(_marked(source, names), mode, rows)
     assert _reasons(result) == ["", "", ""] and len(result.assembly.islands) == 1
     assert {o.corner_vertex_ids: len(o.source_edge_ids) for o in result.line_outcomes} == {(): 3, ("t3",): 6}
+
+
+def _gable(turn):
+    """A gable whose two wavy rakes meet with this turn, under two slopes of a roof. Only the gable is upright."""
+    climb = tan(radians(turn / 2.))
+    rakes = [(0., 2.), (.8, 2.2), (1.5, 2.8 - .5 * climb), (2., 2.8), (2.5, 2.8 - .5 * climb), (3.2, 2.2), (4., 2.)]
+    names = [f"t{i}" for i in range(7)]
+    points = {**_row("t", rakes), "a": (0., 0.), "b": (4., 0.), **{f"{name}-": (x, 3., z) for name, (x, z) in zip(names, rakes)}}
+    return _panels(points, ["a", "b", *names[::-1]], [*names[:4], *(f"{n}-" for n in names[3::-1])],
+                   [*names[3:], *(f"{n}-" for n in names[:2:-1])], seams=[*pairwise(names), ("t3", "t3-")]), names
+
+
+def _chamfer(turn):
+    """A lone wall, its outline one Chain, whose top leaves the upright left side with this turn and then is wavy."""
+    foot = .3, 1.6 + .3 / tan(radians(turn))
+    top = [(0., 1.6), foot, (.7, 2.1), *_wave((.7, 2.1), (4., 2.4), 6), (4., 2.4)]
+    names = ["a", *(f"t{i}" for i in range(len(top)))]
+    return _panels({**_row("t", top), "a": (0., 0.), "b": (4., 0.)}, ["a", "b", *names[:0:-1]]), names
+
+
+@pytest.mark.parametrize("make, vertex", ((_gable, "t3"), (_chamfer, "t0")))
+@pytest.mark.parametrize("turn, lines, named_", ((41.9, 1, False), (42., 1, True), (42.1, 2, False)))
+def test_a_turn_as_large_as_a_corner_is_a_tie_wherever_the_mesh_lies(make, vertex, turn, lines, named_):
+    # Between two Chains of a patch, and inside one beside a side of the solve. Over a tie the line goes on, and names it.
+    source, path = make(turn)
+    marked, found = _marked(source, path), []
+    for angle, shift in product(range(0, 360, 13), (0., 7., 40.)):
+        result = _solved(moved(marked, angle, shift), up=turned(UP, angle))
+        found.append((_reasons(result), _corners(result)))
+    assert len(found) == 84 and all(at == ([""] * lines, [(vertex,)] if named_ else [()] * lines) for at in found), found
+    assert [corners for _, _, corners, _ in _check_any_order(source, [path])] == found[0][1]
+
+
+def test_a_steep_turn_over_a_joint_is_named_from_either_wall():
+    # The tops of the two walls climb to their joint, and there the line goes on from one wall into the other.
+    source, path, _ = _wavy_joint((3., 3.6))
+    assert _check_any_order(source, [path]) == [("", tuple(sorted(path)), ("m6",), -44.444444)]
 
 
 def _steep(*turns, lean=0.):
@@ -481,7 +518,8 @@ def test_two_leaning_sides_that_are_one_line_slide_along_it_together(mode, rows)
     _check_line(source, result, path[:7], (0., 2.), (3., 2.))
     _check_line(source, result, path[6:], (3., 2.), (6., 2.))
     _check_untouched(base, result, but=path[1:-1])
-    assert _check_any_order(source, [path]) == [("", tuple(sorted(path)), ())] * 2
+    # Below, 2.4 m of height go to 2 m, and above, 1.6 m go to 2 m: the larger change is the one that is named.
+    assert _check_any_order(source, [path]) == [("", tuple(sorted(path)), (), 25.)] * 2
 
 
 def test_a_strip_that_would_turn_over_refuses_the_path():
@@ -489,7 +527,7 @@ def test_a_strip_that_would_turn_over_refuses_the_path():
     source, path = _crossed(3., 3., (3., 2.3), band=.15)
     _check_refused(source, [path], "LINE_SIDE_BENDS", 2)
     source, path = _crossed(3., 3., (3., 2.1), band=.15)
-    assert _check_any_order(source, [path]) == [("", tuple(sorted(path)), ())] * 2
+    assert _check_any_order(source, [path]) == [("", tuple(sorted(path)), (), -66.666667)] * 2
     result = _solved(_marked(source, path))
     assert _from(_at(result, "b1"), _at(result, "m6")) == pytest.approx((0., .05), abs=RESIDUAL_TOLERANCE)
 
@@ -533,6 +571,12 @@ def test_a_wavy_joint_that_would_turn_refuses_the_path():
     _check_refused(source, [path], "LINE_SIDE_BENDS")
 
 
+def test_a_joint_that_meets_the_line_beyond_its_ends_refuses_the_path():
+    # The last edge of the joint is nearly level: it comes to the height of the line 1 m behind the end of the walls.
+    source, path, _ = _wavy_joint((1., 1.25), (3., 1.5))
+    _check_refused(source, [path], "LINE_SIDE_BENDS")
+
+
 def test_a_wavy_joint_with_a_vertex_inside_its_run_moves_no_end():
     # It is one gentle run, and the vertex inside it has no place: the fill would bend the joint to a new end.
     source, path, _ = _wavy_joint((3.03, 1.05), (3., 2.1))
@@ -568,7 +612,44 @@ def test_no_order_chooses_the_name_or_the_path_that_is_refused():
     source = _panels(points, ["b0", "b1", "m2", "m1", "m0"], ["a0", "a1", "b1", "b0"], ["b1", "b2", "m4", "m3", "m2"], ["a1", "a2", "b2", "b1"],
                      [*seam, "z1", "z0"], seams=[*pairwise(seam), *pairwise(["b0", "b1", "b2"]), ("a1", "b1"), ("b1", "m2")])
     assert _check_any_order(source, [["m0", "m1", "m2"], ["m2", "b1", "a1"]]) == [
-        ("", ("a1", "b1", "m2"), ()), ("", ("m0", "m1", "m2"), ()), ("LINE_SIDE_BENDS", ("a1", "b1", "m0", "m1", "m2"), ())]
+        ("", ("a1", "b1", "m2"), (), 0.), ("", ("m0", "m1", "m2"), (), 0.), ("LINE_SIDE_BENDS", ("a1", "b1", "m0", "m1", "m2"), (), 0.)]
+
+
+def test_two_equal_paths_over_one_seam_each_ask_by_their_own_ends():
+    # Four walls in steps, the marked joint of the middle two between p and q. On its left side the word goes on down a
+    # leaning edge, on its right side up an upright one: two paths of two runs, and at q the joint has to keep both lines.
+    top = [(0., 4.), *_wave((0., 4.), (3., 4.3), 4), (3., 4.3), *_wave((3., 4.3), (6., 4.), 4), (6., 4.)]
+    path = [*(f"t{i}" for i in range(4)), "q", *(f"t{i}" for i in range(5, 9))]
+    points = {**dict(zip(path, top)), "p": (3., 2.), "x": (3.5, 0.), "y": (3., 6.), "a": (0., 0.), "b": (0., 2.), "c": (6., 2.), "d": (6., 6.)}
+    source = _panels(points, ["a", "x", "p", "b"], ["b", "p", *path[4::-1]], ["p", "c", *path[:3:-1]], [*path[4:], "d", "y"],
+                     seams=[("b", "p"), ("p", "q"), *pairwise(path[4:])])
+    assert _check_any_order(source, [path, ["x", "p", "q", "y"]]) == [
+        ("", tuple(sorted(path[4:])), (), 0.), ("LINE_BRANCHES", ("p", "q", "x"), (), 0.), ("LINE_BRANCHES", ("p", "q", "y"), (), 0.),
+        ("LINE_SIDE_BENDS", tuple(sorted(path)), (), 0.)]
+
+
+@pytest.mark.parametrize("mode, rows", BUTTONS)
+@pytest.mark.parametrize("height, change", ((3., -100. / 3.), (1.2, 200. / 3.), (2., 0.)))
+def test_a_line_names_the_change_of_its_joint(height, change, mode, rows):
+    source, path, _ = _wavy_joint((3., height))
+    outcome, = _solved(_marked(source, path), mode, rows).line_outcomes
+    assert outcome.reason == "" and outcome.joint_change_percent == pytest.approx(change, abs=1.e-3)
+    # Marked too, the joint is a line of its own, and slides all the same: it is named by the line that moves it.
+    changes = {len(o.source_edge_ids): o.joint_change_percent for o in _solved(_marked(source, path, ["a1", "m6"]), mode, rows).line_outcomes}
+    assert changes == {12: pytest.approx(change, abs=1.e-3), 1: 0.}
+
+
+@pytest.mark.parametrize("mode, rows", BUTTONS)
+def test_a_line_names_the_joint_that_changes_most(mode, rows):
+    # The second of the two joints between the three walls: from 1.95 m to the line, and the first one from 2.06 m.
+    source, tops, _ = _three()
+    first, second = (100. * (_height(x) / z - 1.) for x, z in POSTS[1:3])
+    assert first == pytest.approx(-2.453, abs=1.e-3) and second == pytest.approx(3.698, abs=1.e-3)
+    for mesh in _orders(_marked(source, *tops)):
+        outcome, = _solved(mesh, mode, rows).line_outcomes
+        assert outcome.joint_change_percent == pytest.approx(second, abs=1.e-3)
+    outcome, = _solved(_marked(source, tops[1]), mode, rows).line_outcomes
+    assert outcome.reason == "" and outcome.joint_change_percent == 0.  # one top, no joint ends inside it
 
 
 # ------------------------------------------------------------------------------------------ the two sides of a seam
