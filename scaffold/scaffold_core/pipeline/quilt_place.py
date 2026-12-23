@@ -18,7 +18,7 @@ from math import fsum, ldexp
 
 from scaffold_core.layer_5_runtime.axis_solve import component_roots
 from scaffold_core.layer_5_runtime.uv_quality import closed, stored_uv
-from scaffold_core.pipeline.height_layout import _area, _edge_keys, _f32, visible_residual
+from scaffold_core.pipeline.height_layout import _area, _edge_keys, _f32, moved_corners, visible_residual
 from scaffold_core.pipeline.seam_plan import _equal
 
 
@@ -132,7 +132,7 @@ def place_quilts(source, result, aligned, fresh, uv, home, areas, scale, retaine
 
     fresh: the verified answer. uv: the map before the press. home: (u, v, scale it was written with).
     areas: of the faces in the mesh. density: the hand gives up its scale."""
-    quilts, banks = defaultdict(list), defaultdict(list)
+    quilts, banks, mute = defaultdict(list), defaultdict(list), moved_corners(source, result)
     for f in (f for f in source.faces if f in result.patch_by_source_face):
         quilts[result.assembly.island_by_patch_id[result.patch_by_source_face[f]]].append(f)
     setting, _ = stored_uv((scale, scale))
@@ -202,8 +202,10 @@ def place_quilts(source, result, aligned, fresh, uv, home, areas, scale, retaine
             turns = _turns(piece, pose, start, weight) if moved or not aligned[key] else ()
             quarter = _quarter(_middle(turns)) if turns else 1
             base = {f: [quarter * p for p in pose[f]] for f in faces}
-            # The corners that the mesh did not move stay where they lay.
-            drift = _middle([(ratio * p - q, w) for p, q, w in _corners(piece, start, base, weight)])
+            # The corners that neither the mesh nor a line moved stay where they lay.
+            votes = [(ratio * p - q, w) for p, q, w in _corners(piece, start, base, weight)]
+            corners = [(f, v) for f in piece for v in source.faces[f].vertex_ids]
+            drift = _middle([x for at, x in zip(corners, votes) if at not in mute] or votes)
             drift = complex(drift.real, 0. if aligned[key] and not moved else drift.imag)
             flat = [p for row in base.values() for p in row]
             drift = 0 if _same(flat, [p + drift for p in flat]) else drift
