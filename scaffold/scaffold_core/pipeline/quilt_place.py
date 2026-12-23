@@ -16,6 +16,7 @@ Rules:
 from __future__ import annotations
 
 from bisect import bisect_left
+from cmath import phase, rect
 from collections import Counter, defaultdict
 from itertools import accumulate, count
 from math import fsum, ldexp
@@ -70,6 +71,11 @@ def _turns(faces, start, goal, weight):
     """What each side of each face was multiplied by."""
     return [((q - goal[f][i-1]) / (p - start[f][i-1]), weight[f])
             for f in faces for i, (p, q) in enumerate(zip(start[f], goal[f])) if p != start[f][i-1]]
+
+
+def _angle(turns, near):
+    """The weighted median of the angles, as a turn. The way back undoes it, but not the medians of the two axes."""
+    return near / abs(near) * rect(1, _middle([(complex(phase(z / near)), w) for z, w in turns]).real)
 
 
 def _quarter(turn):
@@ -249,7 +255,7 @@ def place_quilts(source, result, aligned, fresh, uv, home, areas, scale, retaine
                 return (base, 0, flat) if _same(flat, there) else (base, drift, there)
 
             base, drift, there = posed(1 if upright else _quarter(frame), aligned[key] and not moved)
-            as_it_lay = posed(frame / abs(frame), False) if worded and frame else (base, drift, there)
+            as_it_lay = posed(_angle(turns, frame), False) if worded and frame else (base, drift, there)
             # Nearer than Blender tells apart it is the pose of the answer, and the word leaves no mark.
             if not all(_equal(abs(p - q)) for p, q in zip(there, as_it_lay[2])):
                 (base, drift, _), signed = as_it_lay, -setting

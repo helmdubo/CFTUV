@@ -11,6 +11,7 @@ Rules:
 import cmath
 from itertools import accumulate, product
 from math import cos, hypot, radians, sin
+from random import Random
 from struct import pack, unpack
 from types import SimpleNamespace
 
@@ -512,6 +513,23 @@ def test_the_pose_of_the_word_lasts_while_the_quilt_has_the_same_faces():
     assert m.press(PARTS, _framed(longer, FRAMES[2])) == ()
     m.rows = {**m.rows, "f2": (*m.rows["f2"][:2], (9., 9.), m.rows["f2"][3])}
     assert m.press(PARTS, _framed(longer, FRAMES[2])) == (("PLACE_RESHAPED", "b", ("f2",)),) and _lies(m.rows, longer, PARTS["b"])
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_two_answers_in_turns_do_not_turn_the_pose_of_the_word(seed):
+    # U and S lay the same quilt in two shapes. Whatever one of them does to the turn and the place, the other takes back.
+    rnd = Random(seed)
+    other = {p: (p[0] + rnd.uniform(-.2, .2), p[1] + rnd.uniform(-.2, .2)) for row in WALLS.values() for p in row}
+    bent = {f: tuple(map(other.get, row)) for f, row in WALLS.items()}
+    m = _Map(_loops(3), ONE, WALLS)
+    m.press(PARTS, _framed(WALLS, FRAMES[0]), said=("f0",))
+    lay = m.rows
+    if seed % 2:
+        m.rows = lay = _moved(lay, angle=37, shift=2 - 1j)
+    for _ in range(6):
+        for rows, frames in ((bent, FRAMES[1]), (WALLS, FRAMES[0])):  # the walls in the mesh are the same
+            m.press(PARTS, _framed(rows, frames), areas={f: _area(row) for f, row in WALLS.items()})
+    assert all(abs(p - q) < 1e-5 for f in ("f1", "f2") for a, b in zip(m.rows[f], lay[f]) for p, q in zip(a, b))
 
 
 @pytest.mark.parametrize("off,mark", ((0, 1), (5e-5, 1), (5e-4, -1)))
