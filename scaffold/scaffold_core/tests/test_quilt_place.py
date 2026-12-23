@@ -391,7 +391,7 @@ def test_a_sewn_quilt_passes_a_neighbour_on_its_right_without_a_step():
     assert m.rows["f0"][0] == pytest.approx(lay["f0"][0], abs=2e-6)  # the larger wall leads and takes no gap
 
 
-def test_the_word_opens_also_a_slit_too_narrow_to_see():
+def test_a_cut_opens_also_a_slit_too_narrow_to_see():
     # Four faces around a vertex, sewn at three edges. At the fourth the answer left a slit that Blender takes for sewn.
     loops = {"f0": (0, 1, 4, 3), "f1": (1, 2, 5, 4), "f2": (4, 5, 8, 7), "f3": (3, 4, 7, 6)}
     rows = {f: tuple((v % 3 + 5e-5 * (f == "f3" and v == 3), v // 3) for v in loop) for f, loop in loops.items()}
@@ -399,9 +399,9 @@ def test_the_word_opens_also_a_slit_too_narrow_to_see():
     parts = {"a": ("f0",), "b": ("f1", "f2"), "c": ("f3",)}
     assert m.press(parts, _framed(rows, dict(a=33.2, b=0, c=-9.1), parts), said=("f0",)) == ()
     assert _apart(m, "f0", "f1") and _apart(m, "f2", "f3") and _apart(m, "f0", "f3")
-    # Nobody's word: a switch leaves the slit as it always did.
+    # A cut of a switch opens it as well.
     m = _Map(loops, {"q": tuple(loops)}, rows)
-    assert m.press(parts, rows) == () and _apart(m, "f0", "f1") and _apart(m, "f2", "f3") and not _apart(m, "f0", "f3")
+    assert m.press(parts, rows) == () and _apart(m, "f0", "f1") and _apart(m, "f2", "f3") and _apart(m, "f0", "f3")
 
 
 def test_the_word_leaves_together_what_the_user_laid_together():

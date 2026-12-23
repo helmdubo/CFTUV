@@ -124,14 +124,10 @@ def _larger_first(left):
         del left[key]
 
 
-def _near(first, second):
-    """A turn leaves a rounding error, and that is no gap: these are equal on the scale of the tile."""
-    return all(_equal(abs(x - y)) for p, q in zip(first, second) for x, y in zip(p, q))
-
-
-def _meet(sides, a, others, b, near=closed):
-    """No float32 coordinate tells the two sides of one edge apart."""
-    return a in sides and b in others and near(*zip(*((p, dict(others[b][1])[v]) for v, p in sides[a][1])))
+def _meet(sides, a, others, b):
+    """The two sides of one edge are equal on the scale of the tile: Blender takes them for sewn."""
+    return a in sides and b in others and all(
+        _equal(abs(x - y)) for v, p in sides[a][1] for x, y in zip(p, dict(others[b][1])[v]))
 
 
 def place_quilts(source, result, aligned, fresh, uv, home, areas, scale, retained=(), density=False, said=()):
@@ -163,7 +159,7 @@ def place_quilts(source, result, aligned, fresh, uv, home, areas, scale, retaine
 
     def settle(key, rows, mirrored, back, trials):
         """Where no side lies on a side of another quilt, unless it was the user who laid the two together."""
-        last, near = None, _near if key in spoken else closed
+        last = None
         for trial in trials:
             laid = {f: _f32([(x + trial / 1024 if trial else x, y) for x, y in row]) for f, row in rows.items()}
             sides = _sides(source, rows, laid)
@@ -171,8 +167,7 @@ def place_quilts(source, result, aligned, fresh, uv, home, areas, scale, retaine
                 return False
             if laid == last:
                 notes.append(("PLACE_ROUNDED", key, "HEIGHT_CUT_COLLISION"))
-            elif any(_meet(sides, a, others, b, near)
-                     and (_meet(in_home, a, in_home, b, near) or not _meet(in_map, a, in_map, b, near))
+            elif any(_meet(sides, a, others, b) and (_meet(in_home, a, in_home, b) or not _meet(in_map, a, in_map, b))
                      for a, (edge, _) in sides.items() for b, others in banks[edge]):
                 last = laid
                 continue
