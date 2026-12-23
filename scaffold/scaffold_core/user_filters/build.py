@@ -24,7 +24,8 @@ Rules:
 - cut_inner_corners: before these rules, a SPLIT by the user's word on every
   upright inner corner of two walls. An accepted bevel of any source is no
   wall; between two walls one whole rail of it is cut, the rail whose Chain
-  comes first in Layer 1.
+  comes first in Layer 1. A joint that climbs at the user angle within tau
+  is a tie and is not cut.
 - An inclination within tau of the user angle is a tie: face normals and
   independent neighbours decide it, and a conflict cannot create a seam
   directive. The rounding of a normal decides nothing (rule C).
@@ -33,7 +34,7 @@ Rules:
 
 from __future__ import annotations
 
-from math import acos, cos, degrees, radians, sin
+from math import acos, cos, degrees, radians
 
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
 from scaffold_core.layer_2_geometry.measures import EPSILON, cross, dot, length, normalize
@@ -317,8 +318,8 @@ def _inner_corners(topology, geometry, relations, features, records, up, limit):
 
     bevels = [b for b in features.bevels if b.status is FeatureInstanceStatus.ACCEPTED] if features else []
     walls = {p for p, r in records.items() if r.patch_class is PatchClass.VERTICAL}.difference(b.patch_id for b in bevels)
-    boundary = sin(radians(limit))
-    steep = {c for c, facts in geometry.chain_facts.items() if abs(dot(facts.chord_direction, up)) > boundary}
+    climbs = {c: 90.0 - _inclination(facts.chord_direction, up) for c, facts in geometry.chain_facts.items()}
+    steep = {c for c, climb in climbs.items() if climb > limit and not _same_inclination(climb, limit)}
     cut = {a.chain_id for a in relations.patch_adjacencies.values()
            if a.dihedral_kind is DihedralKind.CONCAVE and a.chain_id in steep
            and walls.issuperset((a.first_patch_id, a.second_patch_id))}

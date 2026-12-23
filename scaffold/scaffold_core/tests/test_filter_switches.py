@@ -350,6 +350,20 @@ def test_a_joint_is_steep_against_the_angle_of_the_classes(bevel, angle, cut):
     assert len(_cut(context)) == cut
 
 
+@pytest.mark.parametrize("climb, cut", [(44.9, 0), (45., 0), (45.1, 1)])
+@pytest.mark.parametrize("bevel", [False, True])
+def test_a_joint_at_the_angle_of_the_classes_is_not_steep_wherever_the_mesh_lies(bevel, climb, cut):
+    x, z = 2 * cos(radians(climb)), 2 * sin(radians(climb))
+    source = _groove(((0, 0), (x, z)), ((1.5, 0), (1.5 + x, z)) if bevel else None)
+    found = []
+    for degrees, offset in product(range(0, 360, 13), (0., 7., 40.)):
+        context, _ = _filtered(moved(source, degrees, offset), turned(UP, degrees), cut_inner_corners=True)
+        kinds = [c.patch_class for c in context.filter_snapshot.patch_classes if not c.is_bevel]
+        assert kinds == [PatchClass.VERTICAL] * 2 and len(_rails(context)) == bevel
+        found.append(len(_cut(context)))
+    assert len(found) == 84 and set(found) == {cut}
+
+
 def test_the_rail_is_the_one_whose_chain_comes_first_in_layer_1():
     source, sides = _round_room(1, rows=2), set()
     rows = {}
