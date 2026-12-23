@@ -472,7 +472,7 @@ def test_a_repair_that_would_move_a_side_beside_the_line_is_refused_and_the_quil
 # ------------------------------------------------------------------------------------------ read from the written map
 
 
-@pytest.mark.parametrize("steps, name", ((1, ""), (20, "LINE_NOT_STRAIGHT")))
+@pytest.mark.parametrize("steps, name", ((1, ""), (1.5, ""), (2.6, "LINE_NOT_STRAIGHT"), (20, "LINE_NOT_STRAIGHT")))
 def test_the_name_is_of_the_map_as_written_and_not_of_the_solve(steps, name):
     _, line, (path,) = _pair(*_under())
     assert _names(line) == [("", ())] * 2
