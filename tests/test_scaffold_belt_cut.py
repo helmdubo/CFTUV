@@ -684,6 +684,8 @@ def test_the_switch_of_the_texel_density_reaches_the_place(host, keep):
      " | UV edits lost on faces f7, f12: an island keeps its place, not its shape. Ctrl+Z restores them"),
     ((("PLACE_RESHAPED", "plain", ("f7", "f12", "f3")), ("PLACE_RESHAPED", "b", ("f0", "f1", "f2", "f4"))), "WARNING",
      " | UV edits lost on faces f7, f12, f3, f0, f1 +2 more: an island keeps its place, not its shape. Ctrl+Z restores them"),
+    ((("PLACE_SOLVED_ANEW", "a", ("f0", "f3")), ("PLACE_SOLVED_ANEW", "b", ("f7",))), "WARNING",
+     " | Cut or joined, the island has a slightly different shape on faces f0, f3, f7"),
     ((("PLACE_ROUNDED", "plain", "HEIGHT_CUT_COLLISION"),), "WARNING",
      " | Too far from 0,0 for fine detail: plain. Move them closer and unwrap again. Ctrl+Z restores the old UVs"),
 ])

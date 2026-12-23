@@ -334,6 +334,8 @@ def _place_lines(notes):
                        ("PLACE_UNRECORDED", "UVs that Scaffold did not write are replaced on faces {}")):
         if faces := [f for code, _, detail in notes if code == lost for f in detail]:
             lines.append(line.format(_some(faces)) + ". Ctrl+Z restores them")
+    if faces := [f for code, _, detail in notes if code == "PLACE_SOLVED_ANEW" for f in detail]:
+        lines.append(f"Cut or joined, the island has a slightly different shape on faces {_some(faces)}")
     if far := sorted({key for code, key, _ in notes if code == "PLACE_ROUNDED"}):
         lines.append(f"Too far from 0,0 for fine detail: {', '.join(far)}. Move them closer and unwrap again. Ctrl+Z restores the old UVs")
     scales = [f"{detail:.3g}" for code, _, detail in notes if code == "PLACE_SCALED"]

@@ -5,6 +5,8 @@ Rules:
 - Place a verified quilt where the user left it in the working map. Similarities only: no shape comes from the map.
 - Home is the answer the map was written from, with the scale of the setting then. Map against home is the hand of the
   user, whatever became of the mesh, the cuts or the setting since.
+- What the word of this press cut or joined is solved in another frame, and the user did not ask for a turn: it keeps
+  the turn it had, and its home is the new answer. A switch or an edit of the mesh gives the pose of the answer.
 - The exact half of the mesh area and the float32 step decide, and the order of the mesh breaks a tie.
 - A sewn quilt goes where its largest part lies, so of the parts of a cut one the largest stays: `_larger_first` at both.
 """
@@ -122,16 +124,22 @@ def _larger_first(left):
         del left[key]
 
 
-def _meet(sides, a, others, b):
+def _near(first, second):
+    """A turn leaves a rounding error, and that is no gap: these are equal on the scale of the tile."""
+    return all(_equal(abs(x - y)) for p, q in zip(first, second) for x, y in zip(p, q))
+
+
+def _meet(sides, a, others, b, near=closed):
     """No float32 coordinate tells the two sides of one edge apart."""
-    return a in sides and b in others and closed(*zip(*((p, dict(others[b][1])[v]) for v, p in sides[a][1])))
+    return a in sides and b in others and near(*zip(*((p, dict(others[b][1])[v]) for v, p in sides[a][1])))
 
 
-def place_quilts(source, result, aligned, fresh, uv, home, areas, scale, retained=(), density=False):
+def place_quilts(source, result, aligned, fresh, uv, home, areas, scale, retained=(), density=False, said=()):
     """The rows of the map, the rows of its home and the notes (code, quilt, detail). All rows are read from float32.
 
     fresh: the verified answer. uv: the map before the press. home: (u, v, scale it was written with).
-    areas: of the faces in the mesh. density: the hand gives up its scale."""
+    areas: of the faces in the mesh. density: the hand gives up its scale.
+    said: the faces whose word this press changed."""
     quilts, banks = defaultdict(list), defaultdict(list)
     for f in (f for f in source.faces if f in result.patch_by_source_face):
         quilts[result.assembly.island_by_patch_id[result.patch_by_source_face[f]]].append(f)
@@ -144,6 +152,9 @@ def place_quilts(source, result, aligned, fresh, uv, home, areas, scale, retaine
     old, piece_of = _sewn(in_home, weight), _sewn({a: (in_map[a], in_home[a]) for a in in_map}, weight)
     placed, written, notes, waiting, members = {}, {}, [], {}, Counter(old.values())
 
+    parted = {old[f] for f in said if f in weight}
+    spoken = {key for key, faces in quilts.items() if not parted.isdisjoint(map(old.get, faces))}
+
     def take(sides, rows, back):
         for a, (edge, _) in sides.items():
             banks[edge].append((a, sides))
@@ -152,7 +163,7 @@ def place_quilts(source, result, aligned, fresh, uv, home, areas, scale, retaine
 
     def settle(key, rows, mirrored, back, trials):
         """Where no side lies on a side of another quilt, unless it was the user who laid the two together."""
-        last = None
+        last, near = None, _near if key in spoken else closed
         for trial in trials:
             laid = {f: _f32([(x + trial / 1024 if trial else x, y) for x, y in row]) for f, row in rows.items()}
             sides = _sides(source, rows, laid)
@@ -160,7 +171,8 @@ def place_quilts(source, result, aligned, fresh, uv, home, areas, scale, retaine
                 return False
             if laid == last:
                 notes.append(("PLACE_ROUNDED", key, "HEIGHT_CUT_COLLISION"))
-            elif any(_meet(sides, a, others, b) and (_meet(in_home, a, in_home, b) or not _meet(in_map, a, in_map, b))
+            elif any(_meet(sides, a, others, b, near)
+                     and (_meet(in_home, a, in_home, b, near) or not _meet(in_map, a, in_map, b, near))
                      for a, (edge, _) in sides.items() for b, others in banks[edge]):
                 last = laid
                 continue
@@ -199,16 +211,23 @@ def place_quilts(source, result, aligned, fresh, uv, home, areas, scale, retaine
             piece, unit, hand = next(iter(hands.values()))
             (turn, shift, mirrored), moved, ratio = hand, hand != (1, 0, False), setting / unit
             # A chart without a height of its own may be solved in another frame than the last time.
-            turns = _turns(piece, pose, start, weight) if moved or not aligned[key] else ()
-            quarter = _quarter(_middle(turns)) if turns else 1
+            free = moved or key in spoken
+            turns = _turns(piece, pose, start, weight) if free or not aligned[key] else ()
+            frame = _middle(turns) if turns else 1
+            quarter = frame / abs(frame) if key in spoken and frame else _quarter(frame)
             base = {f: [quarter * p for p in pose[f]] for f in faces}
             # The corners that the mesh did not move stay where they lay.
             drift = _middle([(ratio * p - q, w) for p, q, w in _corners(piece, start, base, weight)])
-            drift = complex(drift.real, 0. if aligned[key] and not moved else drift.imag)
+            drift = complex(drift.real, 0. if aligned[key] and not free else drift.imag)
             flat = [p for row in base.values() for p in row]
             drift = 0 if _same(flat, [p + drift for p in flat]) else drift
+            if key in spoken and (changed := tuple(f for f in piece if any(  # home against answer: no hand is in it
+                    visible_residual(abs(p + drift - ratio * q), setting) for p, q in zip(base[f], start[f])))):
+                notes.append(("PLACE_SOLVED_ANEW", key, changed))
+            if free:
+                back = {f: _pairs(row) for f, row in (pose if key in spoken else base).items()}
             if moved:
-                back, size = {f: _pairs(row) for f, row in base.items()}, abs(turn) if density else 1
+                size = abs(turn) if density else 1
                 # Another scale grows the quilt around its own middle.
                 shift += (1 - ratio / size) * turn * _mean([(p, weight[f]) for f in piece for p in start[f]])
                 turn /= size
