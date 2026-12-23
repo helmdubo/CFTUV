@@ -582,6 +582,16 @@ def test_a_joint_that_meets_the_line_beyond_its_ends_refuses_the_path():
     _check_refused(source, [path], "LINE_SIDE_BENDS")
 
 
+def test_a_joint_whose_line_goes_through_the_end_of_the_path_refuses_it_wherever_the_mesh_lies():
+    # The last edge of the joint and the right end of the line are on one line of 45 degrees.
+    source, path, _ = _wavy_joint((4.4, .4), (5.5, 1.5))
+    _check_refused(source, [path], "LINE_SIDE_BENDS")
+    marked, found = _marked(source, path), []
+    for angle, shift in product(range(0, 360, 13), (0., 7., 40.)):
+        found.append(_reasons(_solved(moved(marked, angle, shift), up=turned(UP, angle))))
+    assert len(found) == 84 and all(reasons == ["LINE_SIDE_BENDS"] for reasons in found), found
+
+
 def test_a_wavy_joint_with_a_vertex_inside_its_run_moves_no_end():
     # It is one gentle run, and the vertex inside it has no place: the fill would bend the joint to a new end.
     source, path, _ = _wavy_joint((3.03, 1.05), (3., 2.1))

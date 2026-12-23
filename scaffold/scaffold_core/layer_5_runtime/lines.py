@@ -174,7 +174,7 @@ def _crossing(side, line):
     if turn := (bx - ax) * (qy - py) - (by - ay) * (qx - px):
         slide = ((px - ax) * (qy - py) - (py - ay) * (qx - px)) / turn
         spot = ax + slide * (bx - ax), ay + slide * (by - ay)
-        return spot if 0. < _share(line, (line[0], spot)) < 1. else None
+        return spot if 0. < _share(line, (line[0], spot)) < 1. and not any(same_place(spot, end) for end in line) else None
 
 
 def _share(old, new):
