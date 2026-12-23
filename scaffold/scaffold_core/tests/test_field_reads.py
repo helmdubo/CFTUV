@@ -241,9 +241,14 @@ UNREAD_TOP = {
         # signed_angle_radians: a copy of PatchAdjacency.signed_angle_radians, its only reader; both go together.
         "StitchDecision": "signed_angle_radians",
     },
+    # The word on straight edges (G0 DD-57) reaches the snapshot; the skeleton of the next slice reads it.
+    "straighten-chain S2": {
+        "FilterSnapshot": "lines",
+        "LineDirective": "patch_chain_id source_edge_ids",
+    },
 }
-UNREAD_TOP_COUNT = 7  # 124 fields the run and the display leave unread
-KEPT_COUNT = 117  # of the 124
+UNREAD_TOP_COUNT = 10  # 127 fields the run and the display leave unread; 3 of them until straighten-chain S2
+KEPT_COUNT = 117  # of the 127
 
 
 def _records(layers=LAYERS):
