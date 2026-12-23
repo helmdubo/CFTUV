@@ -16,11 +16,11 @@ file when a gate closes. A test holds it to 60 lines.
 ## For the user to look at
 
 - PR #68, E:/testscene.blend rounded_wall.001, button U: walls one piece, upright edges 0.0017° (main 9.33°), sloped end apart, Joints "panel cut off: second frame of the ring"; stretch 1.0109 on one face.
-- PR #80, Structure Overlay, layer Lattice: Seed, Ring, Odd cycle and the stars of defects are gone; a colour is the group of a line inside its support (`Along longest`, `Square to it`).
 - PR #82, Structure Overlay: no bevel is guessed from the shape (rounded_wall_noise_top.001, Horizontal_Seams, walls.002, .006). Button S straightens a bent strip whose end two triangles share; on a bad shape its quilt is named BROKEN; an object without one good quilt is refused.
+- PR #87, switches Walls Apart and Cut Inner Corners under Keep Texel Density. After a switch there and back a roof stays beside its walls; Ctrl+Z returns the old layout. Scene: E:/CFTUV-builds/2026-12-22/filter-switches/look/switches.blend.
 - PR #86, U and S write into one working map: a quilt stays where the user put it (shift, turn, mirror, scale; switch Keep Texel Density). A stretch along one axis and moved vertices are lost, named in the report. Scene: E:/CFTUV-builds/2026-12-22/quilt-place/look/place.blend.
 - PR #84, buttons U and S: a bad quilt is written and named in the report, `BROKEN island:1/f12 …`; the others are as usual. building, building.005: a thin triangle f300 stretches 24.7 (was 1.33).
-- PR #83, UV editor: the panel Refine Active UV is gone; an accepted press of U or S drops the hidden attributes of old marks, the maps stay.
+- PR #80, Structure Overlay, layer Lattice: Seed, Ring, Odd cycle and the stars of defects are gone; a colour is the group of a line inside its support (`Along longest`, `Square to it`).
 
 ## Open, the user's word
 

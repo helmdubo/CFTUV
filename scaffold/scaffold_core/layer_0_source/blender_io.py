@@ -104,7 +104,7 @@ def read_source_mesh_from_blender(context: object, *, include_face_strength: boo
             marks.append(SourceMark(kind=SourceMarkKind.SEAM, target_id=edge_id))
         if getattr(edge, "use_edge_sharp", False):
             marks.append(SourceMark(kind=SourceMarkKind.SHARP, target_id=edge_id))
-    marks.extend(SourceMark(SourceMarkKind.STRAIGHT, SourceEdgeId(f"e{i}")) for i in _straight_edge_indices(active_object))
+    marks.extend(SourceMark(SourceMarkKind.STRAIGHT, SourceEdgeId(f"e{i}")) for i in straight_edge_indices(active_object))
 
     mesh_name = getattr(mesh, "name", "mesh")
     object_name = getattr(active_object, "name", mesh_name)
@@ -142,7 +142,7 @@ def _face_strength_values(mesh: object) -> list[int] | None:
     return [int(item.value) for item in attribute.data]
 
 
-def _straight_edge_indices(active_object: object) -> list[int]:
+def straight_edge_indices(active_object: object) -> list[int]:
     """The edges the user calls straight. Another attribute under that name is refused: the word would be lost."""
 
     mesh = active_object.data

@@ -87,6 +87,7 @@ from .envelope_request_policy import ENVELOPE_PRODUCT_UV_POLICY_ITEMS, ENVELOPE_
 from .envelope_source_preflight import reject_source, zero_length_edge_refusal, zero_length_refusal_in_faces
 from .envelope_wall_operator import HOTSPOTUV_OT_MoveWallCut, HOTSPOTUV_OT_SeparateWallCopy
 from .scaffold_uv_operator import HOTSPOTUV_OT_UnwrapScaffold
+from .scaffold_uv_operator import HOTSPOTUV_OT_ScaffoldStraight
 from .scaffold_graph import HOTSPOTUV_OT_InspectUVGraph
 from .scaffold_overlay import HOTSPOTUV_OT_StructureOverlay, close as close_structure_overlay, recovery_handlers
 from .envelope_width_adjust import WIDTH_NOT_POSITIVE, width_refusal
@@ -114,6 +115,11 @@ def _uv_mapping_changed(self, _context):
         close_structure_overlay()
 
 
+def _filter_changed(self, _context):
+    """The open Structure Overlay shows the seams of the old switch."""
+    close_structure_overlay()
+
+
 class HOTSPOTUV_DecalMeshSettings(bpy.types.PropertyGroup):
     uv_mapping_mode: EnumProperty(
         name="UV Mapping",
@@ -131,6 +137,20 @@ class HOTSPOTUV_DecalMeshSettings(bpy.types.PropertyGroup):
         description="On: every island is unwrapped at the scale of the settings, a scale set by hand is erased. "
                     "Off: a scale set by hand is kept",
         default=False,
+    )
+    walls_apart: BoolProperty(
+        name="Walls Apart",
+        description="On: a straight seam of a wall with a horizontal patch is a cut. "
+                    "Off: it may be sewn, a roof lies with its walls. Stored in the scene",
+        default=True,
+        update=_filter_changed,
+    )
+    cut_inner_corners: BoolProperty(
+        name="Cut Inner Corners",
+        description="On: every upright joint of two walls at an inner corner is a cut. "
+                    "Off: it may be sewn. Stored in the scene",
+        default=False,
+        update=_filter_changed,
     )
     uv_height_mode: EnumProperty(
         name="Height in V",
@@ -705,6 +725,7 @@ def _both_status(face_build, arrays, receipt, wings_off: str, split=None) -> str
 
 _CLASSES = (HOTSPOTUV_DecalMeshSettings, HOTSPOTUV_OT_BuildEnvelopeDecalMesh, HOTSPOTUV_OT_RebindDecal, HOTSPOTUV_OT_MoveWallCut,
             HOTSPOTUV_OT_SeparateWallCopy,
+            HOTSPOTUV_OT_ScaffoldStraight,
             HOTSPOTUV_OT_UnwrapScaffold, HOTSPOTUV_OT_InspectUVGraph, HOTSPOTUV_OT_StructureOverlay,
             HOTSPOTUV_OT_SelectBevelFaces, HOTSPOTUV_OT_SeamBevel, HOTSPOTUV_OT_ReviewBevel, HOTSPOTUV_OT_BevelRole)
 

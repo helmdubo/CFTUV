@@ -244,24 +244,38 @@ def read_self_seams(mesh, result):
                                   measure_self_seams(result, coords), strict=True)]
 
 
+def _lined_faces(result):
+    """The faces of the quilts with a laid line. Nobody else pays for the lines."""
+    quilts = {line.island_id for line in result.line_outcomes if not line.reason}
+    return [f for f, patch in result.patch_by_source_face.items() if result.assembly.island_by_patch_id[patch] in quilts]
+
+
 def _corners(mesh, result):
-    """The face, the vertex and the UV of every loop of the quilts in the active map."""
+    """The face, the vertex and the UV of every loop of these quilts in the active map."""
     uv = mesh.uv_layers.active.uv
     return {i: (f, mesh.loops[i].vertex_index, tuple(uv[i].vector))
-            for f in result.patch_by_source_face for i in mesh.polygons[_polygon_index(f)].loop_indices}
+            for f in _lined_faces(result) for i in mesh.polygons[_polygon_index(f)].loop_indices}
+
+
+def _turned(result, corners, cells):
+    near = [k for k, cell in enumerate(cells) if cell[0] in corners]
+    for k, cell in zip(near, turn_diagonals(result, corners, [cells[k] for k in near])):
+        cells[k] = cell
+    return cells
 
 
 def read_lines(mesh, result, info):
     """Every line of the user by the UV as written: its outcome, a name, what the name is about. No name: straight.
 
     A path that was not laid keeps its reason. LINE_REPAIR_LOST, straight: the faces the slope repair of its quilt stood
-    for. LINE_NOT_STRAIGHT: the verdict of the quilt and the line of its fill; a BROKEN quilt has no good map for a line.
+    for. LINE_NOT_STRAIGHT: the verdict of the quilt and the line of its fill; a BROKEN quilt has no good map for a line,
+    and a RETAINED one was not solved with it, straight as its old map may be.
     """
     standing = set().union(*standing_lines(result, _corners(mesh, result)).values())
     lines = [(number in standing, line, info["quality"][line.island_id], info["lost_slopes"].get(line.island_id, ()))
              for number, line in enumerate(result.line_outcomes)]
     return [(line, line.reason, ()) if line.reason else
-            (line, "LINE_REPAIR_LOST" if lost else "", lost) if stands and quilt["verdict"] != "BROKEN" else
+            (line, "LINE_REPAIR_LOST" if lost else "", lost) if stands and quilt["verdict"] not in ("BROKEN", "RETAINED") else
             (line, "LINE_NOT_STRAIGHT", (quilt["verdict"], quilt["refinement"])) for stands, line, quilt, lost in lines]
 
 
@@ -363,7 +377,7 @@ def _measure_charts(mesh, result, island_ids, *, fill=None):
         raw = []
         cells = [tuple(tri.loops) for tri in mesh.loop_triangles]
         if getattr(result, "line_outcomes", ()):
-            cells = turn_diagonals(result, _corners(mesh, result), cells)
+            cells = _turned(result, _corners(mesh, result), cells)
 
         def triangles():
             for index, (tri, loops) in enumerate(zip(mesh.loop_triangles, cells)):
@@ -506,8 +520,8 @@ def _apply_layout(bm, result, layout, *, constrained, strip_rows, summary, wall_
         triangles = defaultdict(list)
         cells = bm.calc_loop_triangles()
         if getattr(result, "line_outcomes", ()):
-            cells = turn_diagonals(result, {loop: (key, vertex, point) for key, f in faces.items()
-                                            for loop, vertex, point in zip(f.loops, vertices[key], uv[key])}, cells)
+            cells = _turned(result, {loop: (key, vertex, point) for key in _lined_faces(result)
+                                     for loop, vertex, point in zip(faces[key].loops, vertices[key], uv[key])}, cells)
         for tri in cells:
             key = f"f{tri[0].face.index}"
             if key in faces:

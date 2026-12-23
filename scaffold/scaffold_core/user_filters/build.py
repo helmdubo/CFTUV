@@ -42,7 +42,7 @@ from math import acos, cos, degrees, radians
 
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
 from scaffold_core.layer_0_source.marks import SourceMarkKind
-from scaffold_core.layer_2_geometry.measures import EPSILON, cross, dot, length, normalize
+from scaffold_core.layer_2_geometry.measures import EPSILON, cross, dot, length, normalize, vertex_vector
 from scaffold_core.layer_3_relations.model import DihedralKind
 from scaffold_core.layer_3_relations.roundoff import structural_match, uncertain_near
 from scaffold_core.layer_4_features.model import (
@@ -320,9 +320,11 @@ def build_filter_snapshot(topology, geometry, relations, features, options: Filt
 
 
 def with_line_directives(filters: FilterSnapshot, source, topology) -> FilterSnapshot:
-    """The marked edges of every Chain and the side they are meant on. A marked edge on no Chain is named."""
+    """The marked edges of every Chain and the side they are meant on. A marked edge on no Chain is named.
+    An edge without length has no direction, no run holds it, and it is asked nothing."""
 
-    marked = dict.fromkeys(m.target_id for m in source.marks if m.kind is SourceMarkKind.STRAIGHT and m.value)
+    marked = dict.fromkeys(m.target_id for m in source.marks if m.kind is SourceMarkKind.STRAIGHT and m.value
+                           and any(normalize(vertex_vector(source.vertices, *source.edges[m.target_id].vertex_ids))))
     walls = {r.patch_id for r in filters.patch_classes if r.patch_class is PatchClass.VERTICAL}
     uses = {chain_id: [] for chain_id in topology.chains}
     for use in topology.patch_chains.values():

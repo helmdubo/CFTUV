@@ -285,3 +285,23 @@ def test_local_chain_id_alone_cannot_identify_the_full_mesh_seam(monkeypatch):
     monkeypatch.setattr(wall_cut, "run_pass_2_features", drift)
     with pytest.raises(ValueError, match="WALL_CUT_STRUCTURE_CHANGED"):
         plan_wall_cut(source, {"e_v0"})
+
+
+@pytest.mark.parametrize("cut", ("e_b0_t0", "e_b2_t2"))
+def test_the_word_over_two_caps_is_one_line_of_the_wall_on_its_own(cut):
+    # The full mesh reads two sides on the top of the first wall, the wall on its own reads one: the ids of its sides differ.
+    ring, heights = [(0, 0), (2, 0), (4, 0), (4, 4), (0, 4)], (3, 3.4, 3, 3, 3)
+    points = {f"{row}{i}": (*at, 0 if row == "b" else heights[i]) for i, at in enumerate(ring) for row in "bt"}
+    points.update(o0=(0, -3, 3), o1=(2, -3, 3.4), o2=(4, -3, 3))
+    faces = {f"wall{i}": (f"b{i}", f"b{(i + 1) % 5}", f"t{(i + 1) % 5}", f"t{i}") for i in range(5)}
+    faces.update(cap0=("t0", "t1", "o1", "o0"), cap1=("t1", "t2", "o2", "o1"))
+    source = _mesh("two_caps", points, faces, [*((f"b{i}", f"t{i}") for i in (0, 2, 3, 4)), ("t0", "t1"), ("t1", "t2"), ("t1", "o1")])
+    tops = {"e_t0_t1", "e_t1_t2"}
+    plan = plan_wall_cut(replace(source, marks=(*source.marks, *(SourceMark(SourceMarkKind.STRAIGHT, e) for e in tops))), {cut})
+    assert len(plan.context.filter_snapshot.lines) == 2
+    line, = plan.result.line_outcomes
+    assert (line.reason, {*line.source_edge_ids}) == ("", tops)
+    wall, = {run.start.patch_id for quilt in plan.result.constraints for run in quilt.runs if run.run_id in line.run_ids}
+    (_, a), (_, b), (_, c) = ({pin.uv for pin in plan.result.vertices if pin.source_vertex_id == f"t{i}"
+                              and pin.patch_id == wall}.pop() for i in range(3))
+    assert (a, b, c) == pytest.approx((3, 3, 3))

@@ -157,9 +157,10 @@ KEPT = {
     # height layer_5_runtime/relief_fill.py seed_levels; patch_id layer_5_runtime/relief_fill.py seed_levels; source
     # layer_5_runtime/quilt_fill.py _fit p.source; vertex_id layer_5_runtime/relief_fill.py seed_levels
     "LevelAnchor": "height patch_id source vertex_id",
-    # island_id layer_5_runtime/lines.py held_sites; reason layer_5_runtime/lines.py standing_lines; run_ids
-    # layer_5_runtime/lines.py held_sites: the fill and the check of the written UV
-    "LineOutcome": "island_id reason run_ids",
+    # corner_vertex_ids cftuv/scaffold_uv_operator.py _lines; island_id layer_5_runtime/uv_transfer.py read_lines;
+    # joint_change_percent cftuv/scaffold_uv_operator.py _lines; reason layer_5_runtime/lines.py standing_lines; run_ids
+    # layer_5_runtime/lines.py held_sites; source_edge_ids cftuv/scaffold_uv_operator.py _lines
+    "LineOutcome": "corner_vertex_ids island_id joint_change_percent reason run_ids source_edge_ids",
     # openings pipeline/seam_plan.py cycle_proposals
     "PanelRing": "openings",
     # reason: the JSON of the UV graph, pipeline/display/uv_graph.py build_uv_graph (asdict), decision of
@@ -244,14 +245,9 @@ UNREAD_TOP = {
         # signed_angle_radians: a copy of PatchAdjacency.signed_angle_radians, its only reader; both go together.
         "StitchDecision": "signed_angle_radians",
     },
-    # The outcome of every line of the user (G0 DD-57): the button names the patches, the edges and the corners of each,
-    # and by how much its worst joint changed.
-    "straighten-chain S4": {
-        "LineOutcome": "corner_vertex_ids joint_change_percent patch_ids source_edge_ids",
-    },
 }
-UNREAD_TOP_COUNT = 11  # 131 fields the run and the display leave unread; 4 of them until straighten-chain S4
-KEPT_COUNT = 120  # of the 131
+UNREAD_TOP_COUNT = 7  # 130 fields the run and the display leave unread
+KEPT_COUNT = 123  # of the 130
 
 
 def _records(layers=LAYERS):

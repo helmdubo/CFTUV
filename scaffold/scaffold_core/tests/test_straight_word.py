@@ -29,6 +29,7 @@ from scaffold_core.tests.fixtures.cylinder_tube import make_segmented_cylinder_t
 from scaffold_core.tests.fixtures.non_manifold import make_three_quad_non_manifold_source
 from scaffold_core.tests.fixtures.perforated_wall import make_perforated_wall_source
 from scaffold_core.tests.fixtures.quad_ladders import make_quad_grid_with_inner_seam_source
+from scaffold_core.tests.fixtures.strip_patches import _mesh
 from scaffold_core.tests.test_bevel_joins import _orders
 from scaffold_core.tests.test_blender_io import _fake_context
 from scaffold_core.tests.test_filter_switches import (
@@ -256,3 +257,20 @@ def test_only_the_reader_of_the_mesh_and_the_filter_stage_name_the_mark():
     assert {layer: any(name.startswith(layer) for name in files) for layer in ("layer_1", "layer_2", "layer_3", "layer_4")}
     named_in = {name for name, text in files.items() if "SourceMarkKind.STRAIGHT" in text and not name.startswith("tests/")}
     assert named_in == {"layer_0_source/blender_io.py", "user_filters/build.py"}
+
+
+@pytest.mark.parametrize("gap", (0., 1e-12))
+def test_an_edge_without_length_is_asked_nothing(gap):
+    # Two quads side by side. The vertices 2 and 3 on the seam and 7 and 8 inside the right quad lie at one place.
+    at = {0: (0, 0), 1: (0, 2), 2: (2, 2), 3: (2, 2 + gap), 4: (2, 0), 5: (4, 2), 6: (4, 0), 7: (3, 1), 8: (3, 1 + gap)}
+    points = {f"v{i}": (x, 0, z) for i, (x, z) in at.items()}
+    faces = {"left": ("v0", "v4", "v3", "v2", "v1"), "below": ("v4", "v6", "v7", "v8", "v3"), "above": ("v3", "v8", "v7", "v6", "v5")}
+    source = _mesh("doubled", points, faces, [("v3", "v4"), ("v2", "v3")])
+    none = {"e_v2_v3", "e_v7_v8"}
+    context, solved = _filtered(_word(source), UP)
+    said = {e for _, edges in _said(context) for e in edges}
+    inner, = (d.entity_ids for d in context.filter_snapshot.diagnostics if d.code == INNER)
+    assert none < source.edges.keys() == {*said, *inner} | none and none.isdisjoint((*said, *inner))
+    # It is the very edge that no run holds, so the solve has an answer for all that is asked.
+    held = {e for run in context.relation_snapshot.patch_chain_directional_evidence for e in run.source_edge_ids}
+    assert held == said
