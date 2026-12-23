@@ -292,6 +292,12 @@ def _verify(api, mesh, plan, result, info, notes, trace):
             ("Overlapping face pairs across patches", between)) if count]
 
 
+def _said_straight(filters):
+    """The edges with the word that the core knows: on a Chain, and inside a patch, where a line may have lain before."""
+    inner = [d.entity_ids for d in filters.diagnostics if d.code == "LINE_INNER_EDGE"]
+    return {edge for edges in (*(line.source_edge_ids for line in filters.lines), *inner) for edge in edges}
+
+
 def _placed(api, mesh, plan, result, info, name, working, scale, density, cleared):
     """What the home and the map will hold, by attribute, and what the report says of the place. Writes nothing."""
     def rows(key, width):
@@ -301,10 +307,11 @@ def _placed(api, mesh, plan, result, info, name, working, scale, density, cleare
     placed, hidden = rows(name, 2), home_name(working or name)
     home, notes = {f: [(*p, scale) for p in row] for f, row in placed.items()}, ()
     if working is not None:
+        word = _said_straight(plan.context.filter_snapshot).union(cleared)
         placed, home, notes = api.place(
             plan.context.source_snapshot, result, {key: row["aligned"] for key, row in info["layout"]["charts"].items()},
             placed, rows(working, 2), rows(hidden, 3), {f"f{p.index}": p.area for p in mesh.polygons}, scale,
-            retained=[key for key, row in info["quality"].items() if row["verdict"] == "RETAINED"], density=density, cleared=cleared)
+            retained=[key for key, row in info["quality"].items() if row["verdict"] == "RETAINED"], density=density, word=word)
     elif hidden in mesh.attributes and hidden not in _homes(mesh):
         raise ValueError(f"SCAFFOLD_UV_HOME_NAME_TAKEN {hidden}")
     return {key: array("f", [x for p in mesh.polygons for point in table[f"f{p.index}"] for x in point])
@@ -333,7 +340,7 @@ def _lines(read, mesh, plan, result, word):
     lines, slopes, joint, notes = [], [], 0., {}
     filters = plan.context.filter_snapshot
     named = [(d.code, d.entity_ids) for d in filters.diagnostics if d.code == "LINE_INNER_EDGE"]
-    asked = {*word}.intersection(e for ids in (*(x.source_edge_ids for x in filters.lines), *(ids for _, ids in named)) for e in ids)
+    asked = _said_straight(filters).intersection(word)
     if word and not asked:
         raise ValueError("LINE_NO_EDGES the selected edges have no length")
     named += [(" ".join((name, *about)), line.source_edge_ids) for line, name, about in read if name not in ("", "LINE_REPAIR_LOST")]

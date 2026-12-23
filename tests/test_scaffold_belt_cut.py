@@ -630,7 +630,7 @@ def test_a_press_on_the_working_map_writes_into_it(host, straighten):
     assert _verdicts(capture) == dict(plain="RETAINED", profile="ACCEPTED")
     args, options = h.api.place.call_args
     assert args == (h.raw.source_snapshot, h.result, dict(plain=False, profile=False), {"f0": [(7., 8.)]},
-                    {"f0": [(3., 4.)]}, {"f0": [(3., 3., 1.)]}, {"f0": .5}, 1.) and options == dict(retained=["plain"], density=False, cleared=[])
+                    {"f0": [(3., 4.)]}, {"f0": [(3., 3., 1.)]}, {"f0": .5}, 1.) and options == dict(retained=["plain"], density=False, word=set())
     assert h.layers.events == ["new", "write", "remove"]  # the answer is checked beside the map, never in it
     render, artist = h.layers
     assert (render.name, render.active_render, render.uv) == ("Render", True, (1., 2.))
@@ -660,12 +660,15 @@ def test_the_switch_of_the_texel_density_reaches_the_place(host, keep):
     assert h.api.place.call_args.kwargs["density"] is keep
 
 
-def test_the_edges_that_lose_the_word_reach_the_place_and_only_the_others_are_asked_for(host, monkeypatch):
+def test_the_edges_of_every_word_reach_the_place_and_only_the_pressed_ones_are_asked_for(host, monkeypatch):
     from cftuv import scaffold_uv_operator as uv
     h, lines = host("plain", working=True), Mock(return_value=("", []))
     monkeypatch.setattr(uv, "_lines", lines)
+    # The filter knows e1 and e4 on Chains, and e5 inside a patch: where the seam under a line went, its corners go back too.
+    h.plan.context.filter_snapshot = NS(lines=[NS(source_edge_ids=("e1",)), NS(source_edge_ids=("e4",))], diagnostics=[
+        NS(code="LINE_INNER_EDGE", entity_ids=("e5",)), NS(code="ELSE", entity_ids=("e6",))])
     uv._build(h.ctx, False, word={"e1": True, "e2": False})
-    assert h.api.place.call_args.kwargs["cleared"] == ["e2"] and lines.call_args.args[-1] == {"e1"}
+    assert h.api.place.call_args.kwargs["word"] == {"e1", "e2", "e4", "e5"} and lines.call_args.args[-1] == {"e1"}
 
 
 @pytest.mark.parametrize("notes, level, line", [

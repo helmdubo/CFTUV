@@ -7,14 +7,12 @@ Rules:
 - The word votes neither when its line comes nor when it goes: rounds of Straighten and Clear leave the foot where it was.
 """
 
-from dataclasses import replace
 from itertools import pairwise
 from math import dist, pi, sin
 from types import SimpleNamespace as Record
 
 import pytest
 
-from scaffold_core.layer_0_source.marks import SourceMark, SourceMarkKind
 from scaffold_core.layer_5_runtime import uv_transfer
 from scaffold_core.layer_5_runtime.uv_quality import storage_step
 from scaffold_core.pipeline import height_layout
@@ -57,7 +55,8 @@ def _foot(source, tops, foot, mode="U", up=UP, aligned=True):
     was, fresh = _rows(base), _rows(line)
     area = dict.fromkeys(was, 1.)  # of one size, so that the many corners of the wave are the many here too
     now, _, notes = place_quilts(line.source, line.result, line.aligned, fresh,
-                                 was, {face: [(*uv, 1.) for uv in row] for face, row in was.items()}, area, 1.)
+                                 was, {face: [(*uv, 1.) for uv in row] for face, row in was.items()}, area, 1.,
+                                 word={edge for outcome in line.result.line_outcomes for edge in outcome.source_edge_ids})
     assert now != was and not notes
     wanted, moved = {name[vertex] for vertex in foot}, []
     for rows in (fresh, now):
@@ -135,19 +134,19 @@ def _grid(top):
 
 
 def _rounds(hand, foot, *presses):
-    """How far the foot goes in five rounds of these presses, each a mesh and the edges that it is the first to call straight no more.
+    """How far the foot goes in five rounds of these presses, each a mesh and the edges that are called straight or were until it.
     The user laid the quilt by hand after the first one."""
     pressed = []
-    for source, cleared in presses:
+    for source, word in presses:
         press, edges = _laid(source, "U", UP), dict(zip(source.edges, named(source, "of Blender").edges))
-        pressed.append((press, _rows(press), [edges[edge] for edge in cleared]))
+        pressed.append((press, _rows(press), {edges[edge] for edge in word}))
     first, fresh, _ = pressed[0]
     name = dict(zip(presses[0][0].vertices, first.source.vertices))
     corners = [(f, i) for f, ref in first.source.faces.items() for i, v in enumerate(ref.vertex_ids) if v in {name[v] for v in foot}]
     rows, home = _moved(fresh, **hand), {f: [(*uv, 1.) for uv in row] for f, row in fresh.items()}
     before, moved = [rows[f][i] for f, i in corners], []
-    for press, fresh, cleared in (pressed[1:] + pressed[:1]) * 5:
-        rows, home, notes = place_quilts(press.source, press.result, press.aligned, fresh, rows, home, dict.fromkeys(rows, 1.), 1., cleared=cleared)
+    for press, fresh, word in (pressed[1:] + pressed[:1]) * 5:
+        rows, home, notes = place_quilts(press.source, press.result, press.aligned, fresh, rows, home, dict.fromkeys(rows, 1.), 1., word=word)
         moved.append(max(dist(rows[f][i], uv) for (f, i), uv in zip(corners, before)))
         assert not notes
     return pressed, moved
@@ -161,11 +160,11 @@ HANDS = [dict(), dict(angle=90, shift=5 + 1j), dict(angle=30, shift=5 + 1j)]
 def test_the_quilt_stands_while_the_word_comes_and_goes(top, hand):
     source, tops, foot = _grid(top)
     edges = _path(source, tops)
-    (_, (line, *_)), moved = _rounds(hand, foot, (source, edges), (_marked(source, tops), ()))
+    (_, (line, *_)), moved = _rounds(hand, foot, (source, edges), (_marked(source, tops), edges))
     assert {outcome.reason for outcome in line.result.line_outcomes} == {""}
     assert max(moved) <= 2 * storage_step(9.), moved  # the noise of the turn by 30, and it does not grow
     # The word leaves in two parts. In between it lies on a part of a side, and that is refused or a shorter line.
-    _, moved = _rounds(hand, foot, (source, edges[5:]), (_marked(source, tops), ()), (_marked(source, tops[5:]), edges[:5]))
+    _, moved = _rounds(hand, foot, (source, edges[5:]), (_marked(source, tops), edges), (_marked(source, tops[5:]), edges))
     assert max(moved) <= 2 * storage_step(9.), moved
 
 
@@ -181,7 +180,8 @@ def test_a_quilt_without_the_word_is_placed_as_if_nobody_had_said_it():
     home, before, laid = {f: [(*uv, 1.) for uv in row] for f, row in was.items()}, _moved(was, 90, shift=5 + 1j), []
     for source in (higher, _marked(higher, tops)):
         press = _laid(source, "U", UP)
-        rows, _, _ = place_quilts(press.source, press.result, press.aligned, _rows(press), before, home, dict.fromkeys(was, 1.), 1.)
+        rows, _, _ = place_quilts(press.source, press.result, press.aligned, _rows(press), before, home, dict.fromkeys(was, 1.), 1.,
+                                  word={edge for line in press.result.line_outcomes for edge in line.source_edge_ids})
         laid.append([rows[f] for f in was][96:])
     assert len(laid[0]) == 96 and laid[0] == laid[1] != [before[f] for f in was][96:]
 
@@ -193,12 +193,11 @@ def test_where_nothing_of_the_old_quilt_kept_its_place_all_of_it_votes():
     m = _Map(_loops(3), {"line": ("f0",), "large": ("f1", "f2")}, {**walls, "f0": tuple((u - 3., v) for u, v in walls["f0"])})
     edge, = (key for key, ref in m.source.edges.items() if {*ref.vertex_ids} == {1, 3})
     result = _result(dict.fromkeys(walls, "large"))
-    source = replace(m.source, marks=(SourceMark(SourceMarkKind.STRAIGHT, edge),))
     result.vertices = [Record(patch_id="f0", vertex_id=v, source_vertex_id=v) for v in range(4)]
     result.vertex_by_face_corner, result.constraints = {(f, v): v for f, loop in _loops(3).items() for v in loop}, ()
-    assert moved_corners(source, result, {edge}, {"large"}) >= {(f, v) for f, v in result.vertex_by_face_corner if f != "f0"}
+    assert moved_corners(m.source, result, {edge}, {"large"}) >= {(f, v) for f, v in result.vertex_by_face_corner if f != "f0"}
     fresh = {f: tuple((u + 4., v) for u, v in row) for f, row in walls.items()}
-    now, _, _ = place_quilts(source, result, {"large": True}, fresh, m.rows, m.home, dict.fromkeys(walls, 1.), 1.)
+    now, _, _ = place_quilts(m.source, result, {"large": True}, fresh, m.rows, m.home, dict.fromkeys(walls, 1.), 1., word={edge})
     assert _near(now, walls)
 
 

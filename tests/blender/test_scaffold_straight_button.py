@@ -259,6 +259,9 @@ def exactly_the_selected_edges():
     with patch.object(op, "_build", side_effect=AssertionError("a press")):
         press(clear=True, refused="LINE_NO_WORD no selected edge is called straight")
     pick(second + TOP[:2])
+    with patch.object(op, "_build", side_effect=ValueError("ASKED")) as build:
+        press(clear=True, refused="ASKED")
+    assert build.call_args.kwargs["word"] == {f"e{i}": False for i in first[:2]}
     press(clear=True)
     bpy.ops.object.mode_set(mode="OBJECT")
     assert said(mesh) == sorted({*first[2:]} - {*chosen})
@@ -336,6 +339,27 @@ def rounds_leave_the_quilt(straighten):
                 now = places(mesh, range(0, 119, 7), range(96))
                 assert max(map(dist, now, before)) <= noise, (angle, clear, max(map(dist, now, before)))
                 assert (off(places(mesh, range(6, 119, 7), range(96))) < STRAIGHT) is not clear
+
+
+def the_seam_of_a_line_goes(straighten):
+    """The line lay on the seam between a wall and the course above. Without the seam it is inside the patch, and its corners go back."""
+    points = [(i / 4, 0., z) for i in range(17) for top in (2. + .3 * sin(pi * i / 16),) for z in (*(top * j / 6 for j in range(7)), 3.)]
+    faces = [(8 * i + j, 8 * i + j + 8, 8 * i + j + 9, 8 * i + j + 1) for i in range(16) for j in range(7)]
+    top = [(8 * i + 6, 8 * i + 14) for i in range(16)]
+    mesh = mesh_of(shell(points, faces, top)).data
+    unwrap(straighten)
+    for item in mesh.uv_layers.active.uv:
+        item.vector = 3. - item.vector.y, 1. + item.vector.x
+    pick(top)
+    press()
+    bpy.ops.object.mode_set(mode="OBJECT")
+    line, foot = (lambda row=row: places(mesh, row, range(112)) for row in (range(6, 136, 8), range(0, 136, 8)))
+    before = foot()
+    assert off(line()) < STRAIGHT
+    for edge in edges_of(mesh, top):
+        mesh.edges[edge].use_seam = False
+    text, _ = unwrap(straighten)
+    assert "LINE_INNER_EDGE" in text and off(line()) > WAVE and foot() == before, (text, max(map(dist, foot(), before)))
 
 
 def undone(straighten, first):
@@ -778,6 +802,7 @@ def run():
         straight_and_back(straighten)
         moved_islands_stay(straighten)
         rounds_leave_the_quilt(straighten)
+        the_seam_of_a_line_goes(straighten)
         for first in (False,) if straighten else MODES:
             undone(straighten, first)
         for worked in MODES:
