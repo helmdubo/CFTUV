@@ -250,13 +250,13 @@ def standing_lines(result, corners):
         if span and all(abs((x - a[0]) * dy - (y - a[1]) * dx) <= 2 * step * span for _, (x, y) in places):
             for place in places:
                 on[place].add(number)
-    return {key: on[vertex, uv] for key, (_, vertex, uv) in corners.items() if (vertex, uv) in on}
+    return {key: on[vertex, uv] for key, (_, vertex, uv) in corners.items()}
 
 
 def turn_diagonals(result, corners, cells):
     """The triangles of a map by their corners, each one flat on a standing line taken over its other diagonal, off the line."""
     on, cells = standing_lines(result, corners), list(cells)
-    flat = {k for k, cell in enumerate(cells) if set.intersection(*(on.get(corner, set()) for corner in cell))}
+    flat = {k for k, cell in enumerate(cells) if set.intersection(*(on[corner] for corner in cell))}
     beside = {edge: k for k, cell in enumerate(cells) for edge in zip(cell, cell[1:] + cell[:1])}
     ready = [k for k in range(len(cells)) if k not in flat]
     while flat and ready:
