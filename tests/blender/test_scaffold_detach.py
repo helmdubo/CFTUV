@@ -18,6 +18,7 @@ import test_scaffold_apart_word as word
 from test_scaffold_apart_word import NAME, activate, corners, islands, op, pick, press, read, say, spelled, walls
 import cftuv
 from cftuv import scaffold_apart as apart
+from cftuv.scaffold_word import press_word
 
 STEP = 1 / 1024  # the gap of a fresh cut
 FAULT = "TEST_FAULT"
@@ -402,6 +403,24 @@ def no_working_map():
             assert [tuple(item.vector) for item in mesh.uv_layers["UVMap"].uv] == [(i % 7, i % 5) for i in range(len(mesh.loops))]
 
 
+def any_word():
+    """The shared step of every word: another attribute, on edges. To take off a word that is not there leaves no attribute."""
+    obj = walls()
+    press(obj)
+    edit(obj, [])
+    before = state()
+    for value, names in ((False, ()), (True, ("probe",)), (False, ("probe",))):
+        with contextlib.redirect_stdout(io.StringIO()):
+            status, level = press_word(bpy.context, "probe", "BOOLEAN", "EDGE", {3: value})
+        assert status.startswith("Scaffold | 1 island") and level in ("INFO", "WARNING")
+        same(state(), before, but=("names",))
+        assert state()["names"] == sorted([*before["names"], *((name, "BOOLEAN", "EDGE") for name in names)])
+        leave()
+        assert not names or [i for i, item in enumerate(obj.data.attributes["probe"].data) if item.value] == [3] * value
+        edit(obj, [])
+    leave()
+
+
 def refused_by_name():
     """Nothing selected, a name that is taken, a word that is not there, two meshes in Edit Mode."""
     obj = walls()
@@ -514,6 +533,7 @@ def run():
     undone()
     refusals()
     no_working_map()
+    any_word()
     refused_by_name()
     labels()
     the_panel()
