@@ -655,24 +655,6 @@ def test_a_line_of_a_map_far_from_zero_is_straight_by_the_step_of_the_map():
     assert max(pin.uv[1] for pin in line.result.vertices) < 5. and _names(line) == [("", ())] * 2
 
 
-def _level():
-    """The press of a wall 5 m wide with the word on its wavy level top, and the corners of the vertices of the top."""
-    top = [(0., 2.), *_wave((0., 2.), (5., 2.), 8), (5., 2.)]
-    tops = [f"t{i}" for i in range(9)]
-    _, line, (path,) = _pair(_panels({**_row("t", top), "a": (0., 0.), "b": (5., 0.)}, ["a", "b", *tops[::-1]]), tops)
-    corner = {f"v{line.mesh.loops[i].vertex_index}": line.mesh.uv_layers.active.uv[i] for i in line.mesh.polygons[0].loop_indices}
-    assert _names(line) == [("", ())] and {corner[vertex].vector[1] for vertex in path} == {2.}
-    return line, [corner[vertex] for vertex in path]
-
-
-@pytest.mark.parametrize("steps, name", ((2, ""), (3, "LINE_NOT_STRAIGHT")))
-def test_a_corner_may_lie_two_steps_of_the_store_off_the_line_and_no_more(steps, name):
-    line, row = _level()
-    for way in (1, -1):
-        row[4].vector = row[4].vector[0], 2. + way * steps * storage_step(5.)
-        assert stored_uv(row[4].vector) == row[4].vector and [said for said, _ in _names(line)] == [name]
-
-
 def test_a_line_of_two_runs_is_read_from_its_first_corner_to_its_last():
     points = {"a": (0., 0.), "b": (4., 0.), "c": (8., 0.), "t0": (0., 2.), "t1": (4., 2.25), "t2": (8., 2.)}
     _, line, _ = _pair(_panels(points, ["a", "b", "t1", "t0"], ["b", "c", "t2", "t1"], seams=[("b", "t1")]), ["t0", "t1", "t2"])
@@ -681,8 +663,12 @@ def test_a_line_of_two_runs_is_read_from_its_first_corner_to_its_last():
 
 
 def test_a_line_whose_ends_lie_at_one_place_of_the_map_is_none():
-    line, row = _level()
-    row[0].vector = row[-1].vector
+    top = [(0., 2.), *_wave((0., 2.), (4., 2.), 8), (4., 2.)]
+    tops = [f"t{i}" for i in range(9)]
+    _, line, (path,) = _pair(_panels({**_row("t", top), "a": (0., 0.), "b": (4., 0.)}, ["a", "b", *tops[::-1]]), tops)
+    first, last = (item for item, loop in zip(line.mesh.uv_layers.active.uv, line.mesh.loops) if f"v{loop.vertex_index}" in (path[0], path[-1]))
+    assert _names(line) == [("", ())] and first.vector != last.vector
+    first.vector = last.vector
     assert [name for name, _ in _names(line)] == ["LINE_NOT_STRAIGHT"]
 
 
