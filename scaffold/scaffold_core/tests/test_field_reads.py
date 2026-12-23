@@ -244,13 +244,14 @@ UNREAD_TOP = {
         # signed_angle_radians: a copy of PatchAdjacency.signed_angle_radians, its only reader; both go together.
         "StitchDecision": "signed_angle_radians",
     },
-    # The outcome of every line of the user (G0 DD-57): the button names the patches, the edges and the corners of each.
+    # The outcome of every line of the user (G0 DD-57): the button names the patches, the edges and the corners of each,
+    # and by how much its worst joint changed.
     "straighten-chain S4": {
-        "LineOutcome": "corner_vertex_ids patch_ids source_edge_ids",
+        "LineOutcome": "corner_vertex_ids joint_change_percent patch_ids source_edge_ids",
     },
 }
-UNREAD_TOP_COUNT = 10  # 130 fields the run and the display leave unread; 3 of them until straighten-chain S4
-KEPT_COUNT = 120  # of the 130
+UNREAD_TOP_COUNT = 11  # 131 fields the run and the display leave unread; 4 of them until straighten-chain S4
+KEPT_COUNT = 120  # of the 131
 
 
 def _records(layers=LAYERS):

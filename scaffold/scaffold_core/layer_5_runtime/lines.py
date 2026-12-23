@@ -38,6 +38,7 @@ class LineOutcome:
     run_ids: tuple[str, ...]  # in the walk of the path
     reason: str  # empty: laid. Else every name, in the order of the alphabet, a space between
     corner_vertex_ids: tuple[str, ...]  # source vertices where the line laid goes on over a turn as large as a corner's
+    joint_change_percent: float  # of the length of a side that ends inside the line laid, the one that changes most; else 0
 
 
 class _Quilt:
@@ -72,12 +73,12 @@ def lay_lines(skeletons, directives, relations, evidence_by_id, sewn):
         refused = True
         while refused:  # the others are laid anew without a refused path
             lines = [path for path, reason in reasons.items() if not reason]
-            places, refused = _places(lines, quilt)
+            places, refused, changes = _places(lines, quilt)
             reasons.update(refused)
         result.append(_with_lines(quilt, lines, places) if lines else skeleton)
         outcomes += [LineOutcome(skeleton.island_id, tuple(dict.fromkeys(quilt.runs[run].patch_id for run in path)),
                                  tuple(edge for run in path for edge in words[run]), path, reason,
-                                 () if reason else tuple(bends[run] for run in path if run in bends))
+                                 () if reason else tuple(bends[run] for run in path if run in bends), changes.get(path, 0.))
                      for path, reason in reasons.items()]
     return result, tuple(outcomes)
 
@@ -112,14 +113,14 @@ def _paths(words, relations, runs, sewn, standing):
 
 
 def _places(paths, quilt):
-    """The place of every node of the lines, and every name of a path that cannot be laid. Two lines cross where their
-    ends as solved say, and none is asked before all have crossed: no order decides."""
+    """The place of every node of the lines, every name of a path that cannot be laid, the change of a side by each in per
+    cent. Two lines cross where their ends as solved say, and none is asked before all have crossed: no order decides."""
     at, runs, ends = quilt.at, quilt.runs, quilt.ends
     nodes = {path: (ends[path[0]][0], *(ends[run][1] for run in path)) for path in sorted(paths, key=len)}
     names = defaultdict(set, {path: {"LINE_END_FREE"} for path, on in nodes.items() if not at.keys() >= {on[0], on[-1]}})
     nodes = {path: on for path, on in nodes.items() if path not in names}
     places = {node: at[node] for on in nodes.values() for node in (on[0], on[-1])}
-    over, sides = defaultdict(list), defaultdict(list)
+    over, sides, changes = defaultdict(list), defaultdict(list), {}
     for edge, path in ((edge, path) for path in nodes for run in path for edge in runs[run].source_edge_ids):
         over[edge].append(path)
     # The own line of a side goes through the ends of the longest path over it, or else through its own ends.
@@ -151,7 +152,9 @@ def _places(paths, quilt):
         shares = [_share(line, (line[0], spot)) for spot in spots]
         if any(after <= before for before, after in pairwise(shares)):
             names[path].add("LINE_JOINTS_OUT_OF_ORDER")
-        if any(_share((at[tip], at[node]), (now[tip], now[node])) <= 0. for tip, node in sides[path]):
+        slides = sorted(_share((at[tip], at[node]), (now[tip], now[node])) for tip, node in sides[path]) or [1.]
+        changes[path] = 100. * (max(slides, key=lambda share: abs(share - 1.)) - 1.)
+        if slides[0] <= 0.:
             names[path].add("LINE_SIDE_BENDS")
         if path not in names and not all(same_place(spot, (px + share * (qx - px), py + share * (qy - py)))
                                          for spot, share in zip(spots, shares)):
@@ -164,7 +167,7 @@ def _places(paths, quilt):
             for k in range(i + 1, j):
                 share = (walked[k] - walked[i]) / (walked[j] - walked[i])
                 places[on[k]] = ax + share * (bx - ax), ay + share * (by - ay)
-    return places, {path: " ".join(sorted(found)) for path, found in names.items()}
+    return places, {path: " ".join(sorted(found)) for path, found in names.items()}, changes
 
 
 def _crossing(side, line):
