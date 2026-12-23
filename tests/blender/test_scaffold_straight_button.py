@@ -365,13 +365,15 @@ def refusals(straighten, worked):
     pick(TOP)
     press(refused=rf"LINE_NOT_STRAIGHT {'RETAINED' if worked else 'BROKEN'} SOURCE_CONTACT_MOVED (e\d+, )+e\d+ \+3 more: the island cannot hold it")
 
-    for domain, kind in (("POINT", "FLOAT"), ("EDGE", "INT"), ("CORNER", "BOOLEAN")):
+    for domain, kind in (("POINT", "FLOAT"), ("EDGE", "INT"), ("CORNER", "BOOLEAN"), ("FACE", "BOOLEAN"), ("CORNER", "FLOAT_VECTOR"),
+                         ("POINT", "FLOAT_COLOR"), ("EDGE", "STRING")):
         mesh = mesh_of(walls(), sheet()).data
         if worked:
             unwrap(straighten)
-        for i, item in enumerate(mesh.attributes.new(NAME, kind, domain).data):
+        data = mesh.attributes.new(NAME, kind, domain).data
+        for i, item in enumerate(data if kind in ("FLOAT", "INT", "BOOLEAN") else ()):
             item.value = i % 2
-        pick(TOP)
+        pick([tuple(edge.vertices) for edge in mesh.edges])  # more edges than the mesh has vertices or faces
         for clear in (False, True):
             press(clear, refused=f"LINE_ATTRIBUTE_TAKEN {NAME} is {kind} on {domain}, ")
 
