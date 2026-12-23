@@ -29,6 +29,7 @@
   в `_verify` пояса в `coupled` и квилт вне плана в `unmeasured`; в `retain_quilt_uvs` `source_degenerate`; `RELIEF_STATION_MOVED`;
 - отчёт нажатия называет каждую отдельную фаску, без предела длины строки (`BEVEL_JOIN_APART_BY_USER`);
 - Move Wall UV Cut отказывает у стены с записью разреза, которую сдвинули руками (`WALL_CUT_UV_EDITED`): мог бы сохранять место (раздел 2.2, Place);
+- `ext_up_01` с гранями в обратном порядке: U и S отказывают объекту, `BEVEL_JOIN_DETACHED`; на других порядках граней нет (аудит PR #87);
 - слой 1: ребро грани с чужой вершиной даёт безымянный `KeyError` (из Blender такой вход не приходит);
 - квилт только с `reference_rows` связан с семьёй по высоте, но может взять прежнюю карту (`_verify`, `coupled`);
 - `tools/blender_scaffold_facade.py` и `blender_scaffold_variants.py`: KeyError на квилте из плоских граней.
