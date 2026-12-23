@@ -365,8 +365,13 @@ def test_what_the_word_cuts_and_joins_keeps_its_turn(hand, aligned, frames):
     assert m.press(PARTS, alone, aligned=aligned, said=("f0",)) == ()
     assert all(_lies(m.rows, lay, faces) for faces in PARTS.values())
     assert _apart(m, "f0", "f1")
-    # The home is the pose of the answer, so the next press has nothing to turn, whichever word it hears.
-    assert {f: tuple(p[:2] for p in row) for f, row in m.home.items()} == _stored(alone)
+    # The home holds the pose that the word left, without the hand. The next press has nothing to turn, whichever word it hears.
+    home = {f: tuple(p[:2] for p in row) for f, row in m.home.items()}
+    for q, faces in PARTS.items():
+        (a, b), (c, d) = ((complex(*x) for x in rows[faces[0]][:2]) for rows in (home, WALLS))
+        # Marked is what a press without the word would lay in another way: at another height too, but no quarter of a floor.
+        marked = frames[q] or not hand if aligned else frames[q] % 90
+        assert abs((b - a) / (d - c) - 1) < 1e-5 and {s for f in faces for *_, s in m.home[f]} == {-1 if marked else 1}
     cut = _bits(m.rows)
     for said in ((), (), ("f0",)):
         assert m.press(PARTS, alone, aligned=aligned, said=said) == () and _bits(m.rows) == cut
@@ -429,6 +434,72 @@ def test_what_a_switch_cuts_gets_the_pose_of_the_answer(hand, frames):
         turn = (complex(*b) - complex(*a)) / (complex(*d) - complex(*c))
         assert abs(turn**4 - 1) < 1e-4 and (hand or abs(turn - 1) < 1e-5)
         assert not _lies(m.rows, lay, ("f0",)) or frames["a"] == 180 and hand
+
+
+ROOF = _row(0, .3, 2., 2.4)  # f0 a scrap, f1 the roof, f2 a wall that is a quilt of its own
+WHOLE, CUT = {"q": ("f0", "f1"), "w": ("f2",)}, {"a": ("f0",), "b": ("f1",), "w": ("f2",)}
+OFF = {"a": ("f0",), "s": ("f1", "f2")}
+
+
+def _turn(m, f, rows=ROOF):
+    (a, b), (c, d) = ((complex(*p) for p in row[:2]) for row in (m.rows[f], rows[f]))
+    return (b - a) / (d - c)
+
+
+@pytest.mark.parametrize("angle", (33.2, 90, 180))
+@pytest.mark.parametrize("said,hand", ((("f0",), None), ((), None), (("f0",), dict(shift=.4 - 2j)), (("f0",), dict(angle=90, shift=1j))))
+def test_a_switch_after_the_word_leaves_the_other_wall_upright(said, angle, hand):
+    # By itself the roof is solved in another frame. The word keeps it as it lay, and that turn is not a hand.
+    alone = _framed(ROOF, dict(a=0, b=angle, w=0), CUT)
+    m = _Map(_loops(3), WHOLE, _framed(ROOF, dict(q=0, w=0), WHOLE))
+    m.press(CUT, alone, said=said)
+    assert not said or _turn(m, "f1") == pytest.approx(1, abs=1e-5)
+    if hand:
+        m.rows = _moved(m.rows, **hand, only=("f1",))
+    m.press(CUT, alone)
+    turned = 1j if hand and "angle" in hand else 1
+    assert not said or _turn(m, "f1") == pytest.approx(turned, abs=1e-5)
+    m.press(OFF, _framed(ROOF, dict(a=0, s=0), OFF))  # Walls Apart off: the roof leads the wall, by the hand alone
+    assert all(_turn(m, f) == pytest.approx(turned, abs=1e-5) for f in ("f1", "f2"))
+    m.press(CUT, alone)  # and on again: of the roof the layout decides, of the wall too
+    assert abs(_turn(m, "f2") - turned) < 1e-5
+
+
+def test_a_switch_and_the_word_at_one_press_leave_the_other_wall_upright():
+    m = _Map(_loops(3), WHOLE, _framed(ROOF, dict(q=0, w=0), WHOLE))
+    lay = m.rows
+    m.press(OFF, _framed(ROOF, dict(a=-9.1, s=0), OFF), said=("f0",))
+    assert _turn(m, "f0") == pytest.approx(1, abs=1e-5) and _apart(m, "f0", "f1")
+    m.press(WHOLE, _framed(ROOF, dict(q=0, w=0), WHOLE), said=("f0",))
+    assert _lies(m.rows, lay, ("f0", "f1"))
+    # The roof stood askew by the hand of the layout alone, and the switch joined the wall to it: the pose of the answer.
+    m = _Map(_loops(3), WHOLE, _framed(ROOF, dict(q=33.2, w=0), WHOLE))
+    m.press(OFF, _framed(ROOF, dict(a=0, s=0), OFF), said=("f0",))
+    assert _turn(m, "f2") == pytest.approx(1, abs=1e-5)
+
+
+def test_the_pose_of_the_word_lasts_while_the_quilt_has_the_same_faces():
+    m = _Map(_loops(3), ONE, WALLS)
+    m.press(PARTS, _framed(WALLS, FRAMES[0]), said=("f0",))
+    lay = m.rows
+    for frames in (FRAMES[1], FRAMES[2], FRAMES[0]):  # the other button, an object turned in the scene
+        assert m.press(PARTS, _framed(WALLS, frames)) == () and all(_lies(m.rows, lay, faces) for faces in PARTS.values())
+    longer = _row(0, .7, 1.1, 2.6)
+    m.press(PARTS, _framed(longer, FRAMES[1]))
+    assert _lies(m.rows, longer, PARTS["b"]) and _lies(m.rows, lay, ("f0",))
+    # One dragged corner cuts no quilt.
+    m.rows = {**m.rows, "f2": (*m.rows["f2"][:2], (9., 9.), m.rows["f2"][3])}
+    assert m.press(PARTS, _framed(longer, FRAMES[2])) == (("PLACE_RESHAPED", "b", ("f2",)),) and _lies(m.rows, longer, PARTS["b"])
+
+
+def test_the_word_that_turns_nothing_leaves_no_mark():
+    # Alone the walls stand as they stood: later they follow the layout, as if no word had been.
+    m = _Map(_loops(3), ONE, WALLS)
+    m.press(PARTS, WALLS, said=("f0",))
+    assert {s for row in m.home.values() for *_, s in row} == {1}
+    higher = _row(0, .7, 1.1, 2., low=.25, high=.75)
+    m.press(PARTS, higher)
+    assert m.rows["f1"] == _stored(higher)["f1"]
 
 
 def test_a_part_that_is_solved_in_another_shape_keeps_its_turn_too():
@@ -554,7 +625,7 @@ def _circles(loops, walls, areas, off, on, hand):
                                   dict(angle=37, size=.7, shift=3.3 + 1.7j)), ids=str)
 @pytest.mark.parametrize("name", CIRCLES)
 def test_a_quilt_cut_and_sewn_again_does_not_walk_by_the_gap(name, hand):
-    # The sewn quilt goes where its largest part lies. Pushed off a smaller one, that part made a place of the gap.
+    # The sewn quilt goes where its largest part lies, whichever part was pushed off at the cut.
     loops, walls, areas, off, on, still = CIRCLES[name]
     first, rounds = _circles(loops, walls, dict(zip(loops, areas)), off, on, hand)
     # No map holds an oblique turn exactly: there a rounding error is left, and it does not add up.
@@ -564,6 +635,36 @@ def test_a_quilt_cut_and_sewn_again_does_not_walk_by_the_gap(name, hand):
     assert all(alike(rows, first, still) for rows in rounds[0])
     assert still not in on.values() or all(_bits(rounds[0][0])[f] == _bits(first)[f] for f in still)
     assert rounds[0][0] != rounds[0][1] and alike(rounds[0][1], first, off.get("x"))
+
+
+def _whole(n, *alone):
+    return {f"q{f}": (f,) for f in alone} | {"r": rest for rest in (tuple(f"f{k}" for k in range(n) if f"f{k}" not in alone),) if rest}
+
+
+@pytest.mark.parametrize("hand", (dict(), dict(angle=90, shift=5 + 1j), dict(shift=-8j, mirrored=True), dict(size=.5)), ids=str)
+@pytest.mark.parametrize("widths", ((3, 2, 4), (4, 2, 3), (2, 3, 4), (4, 3, 2), (2, 2, 2)), ids=str)
+@pytest.mark.parametrize("one,two", (("f0", "f2"), ("f2", "f0"), ("f1", "f0"), ("f1", "f2")))
+@pytest.mark.parametrize("word", (True, False))
+def test_a_circle_of_two_parts_leaves_no_gap_behind(hand, widths, one, two, word):
+    # Pushed off by a gap, a part may be the largest one when it is sewn again. The gap is no place of its own.
+    walls = _row(0, *accumulate(w / 4 for w in widths))
+    m = _Map(_loops(3), _whole(3), walls)
+    m.rows = first = _moved(m.rows, **hand)
+    seen = []
+    for _ in range(3):
+        for alone, face in (((one,), one), ((one, two), two), ((one, two), two), ((two,), one), ((), two)):
+            assert m.press(_whole(3, *alone), walls, said=(face,) * word) == ()
+            seen.append(m.rows)
+        assert _near(m.rows, first)
+    assert all(map(_near, seen[:10], seen[5:])) and seen[1] == seen[2] and not _near(seen[2], seen[4])
+
+
+def test_a_part_that_the_user_moved_by_one_gap_stays_there():
+    # The larger wall is one pixel of a 1K texture to the right by the hand of the user. The seam comes to it.
+    m = _Map(_loops(2), {"a": ("f0",), "b": ("f1",)}, _row(0, 1, 3))
+    m.rows = lay = {**m.rows, "f1": _moved({"f1": m.rows["f1"]}, shift=1 / 1024)["f1"]}
+    m.press({"q": ("f0", "f1")}, _row(0, 1, 3))
+    assert m.rows["f1"] == lay["f1"] and not _apart(m, "f0", "f1")
 
 
 def test_two_equal_parts_turned_and_forty_metres_away_are_cut_like_the_ones_at_zero():
