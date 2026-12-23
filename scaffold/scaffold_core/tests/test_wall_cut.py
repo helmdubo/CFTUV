@@ -301,6 +301,7 @@ def test_the_word_over_two_caps_is_one_line_of_the_wall_on_its_own(cut):
     assert len(plan.context.filter_snapshot.lines) == 2
     line, = plan.result.line_outcomes
     assert (line.reason, {*line.source_edge_ids}) == ("", tops)
+    wall, = {run.start.patch_id for quilt in plan.result.constraints for run in quilt.runs if run.run_id in line.run_ids}
     (_, a), (_, b), (_, c) = ({pin.uv for pin in plan.result.vertices if pin.source_vertex_id == f"t{i}"
-                              and pin.patch_id == line.patch_ids[0]}.pop() for i in range(3))
+                              and pin.patch_id == wall}.pop() for i in range(3))
     assert (a, b, c) == pytest.approx((3, 3, 3))

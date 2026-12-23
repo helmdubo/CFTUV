@@ -324,7 +324,7 @@ def with_line_directives(filters: FilterSnapshot, source, topology) -> FilterSna
     An edge without length has no direction, no run holds it, and it is asked nothing."""
 
     marked = dict.fromkeys(m.target_id for m in source.marks if m.kind is SourceMarkKind.STRAIGHT and m.value
-                           and length(vertex_vector(source.vertices, *source.edges[m.target_id].vertex_ids)) > EPSILON)
+                           and any(normalize(vertex_vector(source.vertices, *source.edges[m.target_id].vertex_ids))))
     walls = {r.patch_id for r in filters.patch_classes if r.patch_class is PatchClass.VERTICAL}
     uses = {chain_id: [] for chain_id in topology.chains}
     for use in topology.patch_chains.values():
