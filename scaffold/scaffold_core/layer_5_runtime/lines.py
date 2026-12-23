@@ -44,16 +44,13 @@ class _Quilt:
     """One solved skeleton by its nodes."""
 
     def __init__(self, skeleton, evidence_by_id):
-        self.skeleton, self.beside = skeleton, defaultdict(list)
+        self.skeleton = skeleton
         self.runs = {run: evidence_by_id[run] for run in skeleton.axis_role_by_run}  # in source order
         kinds = {run: run_kind(skeleton, run) for run in self.runs}
         self.standing = {run: kind for run, kind in kinds.items() if kind in ("SHARED_A", "SHARED_B", "BRIDGE")}
         self.oblique = {run for run, kind in kinds.items() if kind == "OBLIQUE"}
         self.bent = {run for run, kind in kinds.items() if kind == "FREE" and len(self.runs[run].source_edge_ids) > 1}
         self.ends = {run: tuple(skeleton.node_by_run_end[run, role] for role in ("START", "END")) for run in self.runs}
-        for run, ends in self.ends.items():
-            for node in ends:
-                self.beside[node].append(run)
         self.solved = skeleton.axis_a.coordinate_by_node.keys() & skeleton.axis_b.coordinate_by_node.keys()
         a, b = ({**skeleton.frame_coordinates.get(axis.axis, {}), **axis.coordinate_by_node}
                 for axis in (skeleton.axis_a, skeleton.axis_b))
@@ -74,7 +71,7 @@ def lay_lines(skeletons, directives, relations, evidence_by_id, sewn):
             lines = [path for path, reason in reasons.items() if not reason]
             places, refused, changes = _places(lines, quilt)
             reasons.update(refused)
-        result.append(_with_lines(quilt, lines, places) if lines else skeleton)
+        result.append(_with_lines(quilt, lines, places))
         outcomes += [LineOutcome(skeleton.island_id, tuple(edge for run in path for edge in words[run]), path, reason,
                                  () if reason else tuple(bends[run] for run in path if run in bends), changes.get(path, 0.))
                      for path, reason in reasons.items()]
@@ -128,7 +125,7 @@ def _places(paths, quilt):
            if at.keys() >= {*(pair := nodes[path][::len(path)] if path else ends[run])}}
     for path, on in nodes.items():
         for node in on[1:-1]:
-            beside = [run for run in quilt.beside[node] if run in own and path not in over[runs[run].source_edge_ids[0]]]
+            beside = [run for run in own if node in ends[run] and path not in over[runs[run].source_edge_ids[0]]]
             spots = [_crossing([at[tip] for tip in own[run]], (at[on[0]], at[on[-1]])) for run in beside]
             # Nothing places the vertices inside a wavy run, so they would not go along: the end of that one stays.
             spots += [at[node] for run in beside if run in quilt.bent and not longest[run]]
