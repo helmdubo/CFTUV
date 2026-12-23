@@ -249,7 +249,9 @@ def place_quilts(source, result, aligned, fresh, uv, home, areas, scale, retaine
                 return (base, 0, flat) if _same(flat, there) else (base, drift, there)
 
             base, drift, there = posed(1 if upright else _quarter(frame), aligned[key] and not moved)
-            if worded and frame and not _same(there, (as_it_lay := posed(frame / abs(frame), False))[2]):
+            as_it_lay = posed(frame / abs(frame), False) if worded and frame else (base, drift, there)
+            # Nearer than Blender tells apart it is the pose of the answer, and the word leaves no mark.
+            if not all(_equal(abs(p - q)) for p, q in zip(there, as_it_lay[2])):
                 (base, drift, _), signed = as_it_lay, -setting
             if key in spoken and (changed := tuple(f for f in piece if any(  # home against answer: no hand is in it
                     visible_residual(abs(p + drift - ratio * q), setting) for p, q in zip(base[f], start[f])))):

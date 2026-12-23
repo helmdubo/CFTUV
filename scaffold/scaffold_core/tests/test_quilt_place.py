@@ -514,11 +514,17 @@ def test_the_pose_of_the_word_lasts_while_the_quilt_has_the_same_faces():
     assert m.press(PARTS, _framed(longer, FRAMES[2])) == (("PLACE_RESHAPED", "b", ("f2",)),) and _lies(m.rows, longer, PARTS["b"])
 
 
-def test_the_word_that_turns_nothing_leaves_no_mark():
-    # Alone the walls stand as they stood: later they follow the layout, as if no word had been.
+@pytest.mark.parametrize("off,mark", ((0, 1), (5e-5, 1), (5e-4, -1)))
+def test_the_word_that_turns_nothing_leaves_no_mark(off, mark):
+    # Alone the walls stand as they stood, or so near that Blender sees no difference: no pose of the word is left.
+    alone = _row(0, .7, 1.1, 2., low=off, high=.5 + off)
     m = _Map(_loops(3), ONE, WALLS)
-    m.press(PARTS, WALLS, said=("f0",))
-    assert {s for row in m.home.values() for *_, s in row} == {1}
+    m.press(PARTS, alone, said=("f0",))
+    assert {s for row in m.home.values() for *_, s in row} == {mark}
+    assert m.rows["f1"] == _stored(alone if mark > 0 else WALLS)["f1"]
+    if mark < 0:
+        return
+    # Later they follow the layout, as if no word had been.
     higher = _row(0, .7, 1.1, 2., low=.25, high=.75)
     m.press(PARTS, higher)
     assert m.rows["f1"] == _stored(higher)["f1"]
