@@ -121,7 +121,7 @@ def resolve_seams(context, proposals):
             k = d.chain_id
             if k not in scope.chain_ids or (k in claimed and claimed[k] != d):
                 raise ValueError(f"SEAM_PROPOSAL_CONFLICT {k}")
-            if k in rules and not _can_replace(kind, rules[k], d):
+            if k in rules and rules[k] != d and not _can_replace(kind, rules[k], d):
                 reason = "BEVEL_JOIN_CONFLICT" if kind == "JOIN_BEVELS" else "SEAM_DIRECTIVE_CONFLICT"
                 raise ValueError(f"{reason} {k}")
             claimed[k] = updates[k] = d
