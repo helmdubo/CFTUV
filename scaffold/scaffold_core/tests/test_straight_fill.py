@@ -351,6 +351,21 @@ def test_a_bowed_joint_that_slides_keeps_the_direction_of_its_every_edge(mode):
     assert all(abs(turn) < 1.e-3 and length == pytest.approx(2. / 2.3 - 1., abs=1.e-5) for length, turn, _ in slides), slides
 
 
+def test_an_arc_between_the_two_ends_of_the_line_keeps_its_shape():
+    # A flat lens stands on the wall: its foot is the line, and its head goes from one end of the line to the other.
+    points = _row("t", [(x, 2. + d) for x, d in enumerate((0., .03, .04, .03, 0.))]) | _row("r", [(.5 * i, 2. + .15 * sin(pi * i / 8)) for i in range(8)])
+    tops, arc = [f"t{i}" for i in range(5)], [f"r{i}" for i in range(7, 0, -1)]
+    del points["r0"]
+    source = _panels({**points, "a": (0., 0.), "b": (4., 0.)}, ["a", "b", *tops[::-1]], [*tops, *arc], seams=[*pairwise(tops)])
+    base, line, _ = _pair(source, tops)
+    name = dict(zip(source.vertices, base.source.vertices))
+    before, after = _places(base), _places(line)
+    assert _names(line) == [("", ())] * 2 and len(line.result.line_outcomes[0].run_ids) == 1
+    for (patch, vertex), places in before.items():
+        if vertex in {name[key] for key in arc}:
+            assert min(after[patch, vertex]) == pytest.approx(min(places), abs=2. * storage_step(4.))
+
+
 def test_a_leaning_side_holds_with_the_vertices_inside_it():
     # A wall by columns: a vertex of its leaning foot under every one of the top, and nothing but its ends has a place
     # in the solve. Without a rigid frame the fill would bend it under the new top.

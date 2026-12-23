@@ -1037,6 +1037,30 @@ def test_two_lines_give_the_place_of_a_node_that_has_none():
     assert _ends(after, evidence)["m6"] == pytest.approx((3., 2. + .1 / 3.), abs=RESIDUAL_TOLERANCE)
 
 
+def test_the_far_bank_of_a_cut_seam_is_no_line_and_keeps_its_shape():
+    # One wall over two. The line is laid on the two; the right half of the seam is cut, and there the upper wall has its own corner.
+    top = [(x, 2. + d) for x, d in enumerate((0., .03, .04, .03, 0., .03, .04, .03, 0.))]
+    tops = [f"t{i}" for i in range(9)]
+    points = {**_row("t", top), "a": (0., 0.), "b": (4., 0.), "c": (8., 0.), "y": (0., 4.), "z": (8., 4.)}
+    source = _panels(points, ["a", "b", *tops[4::-1]], ["b", "c", *tops[:3:-1]], [*tops, "z", "y"], seams=[*pairwise(tops), ("b", "t4")])
+    plan, (skeleton,) = _planned(_marked(source, tops)), _solved(source).skeletons
+    runs = {e.id: e for e in plan.relations.patch_chain_directional_evidence}
+    upper, = {e.patch_id for e in runs.values() if e.start_source_vertex_id == "z"}
+    bank, = (e for e in runs.values() if e.patch_id == upper and "t8" == e.end_source_vertex_id)
+    ends = {(run, role): "apart" if runs[run].patch_id == upper and "t8" == getattr(runs[run], f"{role.lower()}_source_vertex_id") else node
+            for (run, role), node in skeleton.node_by_run_end.items()}
+    corner = skeleton.node_by_run_end[bank.id, "END"]
+    axes = [replace(axis, coordinate_by_node={**axis.coordinate_by_node, "apart": axis.coordinate_by_node[corner] + by},
+                    component_by_node={**axis.component_by_node, "apart": axis.component_by_node[corner]})
+            for axis, by in ((skeleton.axis_a, 0.), (skeleton.axis_b, .5))]
+    lower = [line for line in plan.context.filter_snapshot.lines if line.patch_chain_id not in {e.patch_chain_id for e in runs.values() if e.patch_id == upper}]
+    (after,), outcomes = lay_lines(
+        [replace(skeleton, node_by_run_end=ends, axis_a=axes[0], axis_b=axes[1])], lower, plan.relations, runs,
+        plan.topology.stitched_chain_ids - {bank.parent_chain_id}, plan.context.geometry_facts)
+    assert [(o.reason, len(o.source_edge_ids)) for o in outcomes] == [("", 8)] and len(bank.source_edge_ids) == 4
+    assert after.released_kind_by_run[bank.id] == "FREE" and [*map(abs, after.bridge_vector_by_run[bank.id])] == pytest.approx([4., .5])
+
+
 def test_the_record_of_a_run_on_the_line_is_that_of_its_new_ends():
     # The two tops climb to their joint by 4 mm: neither is level, and on the line both are.
     points = {"a": (0., 0.), "b": (4., 0.), "c": (8., 0.), "t0": (0., 2.), "t1": (4., 2.00390625), "t2": (8., 2.)}
