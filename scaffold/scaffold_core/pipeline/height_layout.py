@@ -202,8 +202,7 @@ def _transverse_rise(faces, points, heights, uv, limits):
 
 
 def moved_corners(source, result):
-    """The corners, by face and vertex, that a line of the user may move: in its quilt all but the pins off the inside of
-    the line and off the sides that end there. They have no vote in the place of the quilt."""
+    """The corners, by face and vertex, that a line of the user may move: they have no vote in the place of their quilt."""
     moved, owner, quilts = set(), result.patch_by_source_face, result.assembly.island_by_patch_id
     for line in (line for line in getattr(result, "line_outcomes", ()) if not line.reason):
         on = Counter(v for edge in line.source_edge_ids for v in source.edges[edge].vertex_ids)
@@ -237,8 +236,8 @@ def _placement(faces, points, heights, uv, ratio, *, profile=False, descending_c
         magnitude = hypot(dx, dy)
         if magnitude > 0.5:
             dx, dy = dx * ratio / magnitude, dy * ratio / magnitude
-            offset = _median([(heights[at[1]] - (dx * x + dy * y), weight)
-                              for _, _, weight, a, b, p, q in anchors for at, (x, y) in ((a, p), (b, q)) if at not in moved])
+            offset = _median([(heights[vid] - (dx * x + dy * y), weight)
+                              for _, _, weight, a, b, p, q in anchors for (f, vid), (x, y) in ((a, p), (b, q)) if (f, vid) not in moved])
             return dx, dy, offset, None
 
     elif fit := _inclined_edges(faces, heights, uv, ratio, moved):
@@ -517,7 +516,7 @@ def make_height_layout(source: SourceMeshSnapshot, result: SolveResult, *, mode=
         charts[result.assembly.island_by_patch_id[patch]][fid] = faces[fid]
     pinned = {(p.patch_id, p.source_vertex_id) for p in result.vertices
               if p.island_id in wall_islands and p.pinned} if wall_islands else set()
-    anchors_by_island = defaultdict(list)
+    anchors_by_island, moved = defaultdict(list), moved_corners(source, result)
     if belt_anchors:
         try:
             for p, a, b in belt_anchors:
@@ -528,8 +527,6 @@ def make_height_layout(source: SourceMeshSnapshot, result: SolveResult, *, mode=
                     raise ValueError
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError("BELT_HEIGHT_INVALID_ANCHORS") from exc
-
-    moved = moved_corners(source, result)
 
     def layout(uv):
         raw = uv

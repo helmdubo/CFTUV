@@ -202,7 +202,7 @@ def place_quilts(source, result, aligned, fresh, uv, home, areas, scale, retaine
             turns = _turns(piece, pose, start, weight) if moved or not aligned[key] else ()
             quarter = _quarter(_middle(turns)) if turns else 1
             base = {f: [quarter * p for p in pose[f]] for f in faces}
-            # The corners that neither the mesh nor a line moved stay where they lay.
+            # The corners that the mesh did not move stay where they lay.
             votes = [(ratio * p - q, w) for p, q, w in _corners(piece, start, base, weight)]
             corners = [(f, v) for f in piece for v in source.faces[f].vertex_ids]
             drift = _middle([x for at, x in zip(corners, votes) if at not in mute] or votes)
