@@ -253,9 +253,9 @@ def _unwrap(source, straighten=False):
 
 
 def _in_the_working_map():
-    """The cut writes its wall without the scale of the setting, so the wall loses its home in that map, and only it.
+    """The cut writes the home of its wall as a button does: its answer and the scale it has, 1 without a height.
 
-    The next unwrap sets it by height again, and does not take the other scale for the hand of the user."""
+    So the next unwrap finds no hand of the user: neither the other place nor the other scale is one."""
     from contextlib import contextmanager
     from cftuv import envelope_wall_cut as cut
     from cftuv.scaffold_uv_operator import home_name
@@ -316,7 +316,8 @@ def _in_the_working_map():
     after = _history_state()
     changed = {i for i, (a, b) in enumerate(zip(after["uv"], laid)) if a != b}
     assert changed and changed <= set(wall)
-    assert after["homes"][key] == [(0., 0., 0.) if i in wall else row for i, row in enumerate(before["homes"][key])]
+    assert after["homes"][key] == [(*after["uv"][i], 1.) if i in wall else row
+                                   for i, row in enumerate(before["homes"][key])]
     assert bpy.ops.ed.undo() == {"FINISHED"}
     _same(_history_state(), before)
     assert bpy.ops.ed.redo() == {"FINISHED"}
@@ -324,7 +325,9 @@ def _in_the_working_map():
 
     source = bpy.context.active_object
     again = _unwrap(source)
-    assert [again[i] for i in wall] == [first[i] for i in wall] and again != after["uv"]
+    # The height and the scale are those of the first press. Along U the wall follows its corners.
+    along, = {round(again[i][0] - first[i][0], 6) for i in wall}
+    assert [again[i][1] for i in wall] == [first[i][1] for i in wall] and again != after["uv"] and abs(along) < 2.
     assert [p for i, p in enumerate(again) if i not in wall] == [p for i, p in enumerate(laid) if i not in wall]
     assert len(source.data.uv_layers) == 1
     print("WALL_HOME_OK", flush=True)
@@ -396,12 +399,13 @@ def _an_interrupt_leaves_nothing():
         writer(*args)
         interrupt()
 
-    # (6, 1) has no decal yet, (1, 1) moves the one there is. Every place is past the write of the UVs.
+    # (6, 1) has no decal yet, (1, 1) moves the one there is. Every place is past the write of the UVs, all but the
+    # first past the one of the home.
     for corner, create, name, stop, more in (
             ((6, 1), False, "_verify_uv", interrupt, ()),
-            ((6, 1), False, "_include_mesh_record_in_undo", interrupt, {"source"}),
-            ((6, 1), True, "_write_records", written, {"source", "children", "meshes"}),
-            ((1, 1), False, "_write_records", written, {"source", "children"})):
+            ((6, 1), False, "_include_mesh_record_in_undo", interrupt, {"homes", "source"}),
+            ((6, 1), True, "_write_records", written, {"homes", "source", "children", "meshes"}),
+            ((1, 1), False, "_write_records", written, {"homes", "source", "children"})):
         _edit(source, corner)
         before = _history_state()
         with patch.object(cut, name, side_effect=stop):
@@ -412,7 +416,7 @@ def _an_interrupt_leaves_nothing():
             else:
                 raise AssertionError("the interrupt was swallowed")
         spoiled = seen.pop()
-        assert not seen and all(spoiled[key] != before[key] for key in {"uv", "homes", *more}), (name, corner)
+        assert not seen and all(spoiled[key] != before[key] for key in {"uv", *more}), (name, corner)
         _same(_history_state(), before)
         bpy.ops.object.mode_set(mode="OBJECT")
     assert set(source.children) == {target}
@@ -476,6 +480,46 @@ def _after_an_unwrap():
 
 
 THIRD = 1 / 3
+
+
+def _a_wall_moved_by_hand():
+    """A wall that the user moved stays there: a press after the cut keeps the place, and the next cut is refused."""
+    from cftuv.scaffold_uv_operator import home_name
+
+    decals = bpy.context.scene.hotspotuv_decal_mesh
+    for height, size in (("OFF", 1.), ("WORLD", 1.), ("WORLD", 2.), ("NEAREST", 1.)):
+        decals.uv_height_mode = height
+        for unwrap_first in (False, True):
+            source = _fixture(fresh=True)
+            source.scale = (size,) * 3
+            bpy.context.view_layer.update()
+            _unwrap(source)
+            _cut(source, (4, 1))
+            if unwrap_first:
+                _unwrap(source)
+            mesh = source.data
+            wall = [i for p in mesh.polygons if abs(p.normal.z) < .5 and p.center.x > 3 for i in p.loop_indices]
+            uv = mesh.uv_layers.active.uv
+            unit = mesh.attributes[home_name("Scaffold")].data[wall[0]].vector[2]
+            for i in wall:
+                u, v = uv[i].vector
+                uv[i].vector = 5. - v, 3. + u
+            laid, rows, still = [tuple(uv[i].vector) for i in wall], _rows(source), unwrap_first
+            for _ in range(2):
+                new = _unwrap(source)
+                new = [new[i] for i in wall]
+                if still:
+                    assert new == laid
+                elif unit == .25:  # it opens elsewhere: one wall of four goes to the other end
+                    assert sum(max(abs(a - b) for a, b in zip(p, q)) < 1e-5 for p, q in zip(new, laid)) == 12
+                else:  # a quarter of the size, in the middle of the place
+                    assert unit == 1. and height == "OFF" and all(
+                        min(p[k] for p in laid) < p[k] < max(p[k] for p in laid) for p in new for k in (0, 1))
+                assert _rows(source) == rows
+                _will_not_cut(source, "WALL_CUT_UV_EDITED", lambda: _edit(source, (6, 1)))
+                laid, still = new, True
+    decals.uv_height_mode = "OFF"
+    print("WALL_BY_HAND_OK", flush=True)
 
 
 def _belt(*, window=False, chamfer=False):
@@ -797,6 +841,7 @@ if __name__ == "__main__":
             _in_the_working_map()
             _an_interrupt_leaves_nothing()
             _after_an_unwrap()
+            _a_wall_moved_by_hand()
             _a_wall_that_changed()
             _record_and_map_are_one()
             _run(Path(directory) / "rooms.blend")

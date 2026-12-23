@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import bmesh
 import bpy
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -1132,10 +1133,34 @@ def _working_map():
     assert bpy.ops.object.join() == {"FINISHED"}
     mesh = house.data
     assert len(mesh.loops) == 56 and _uv(mesh)[:28] == before
-    _press()
+    assert "replaced" not in _press()[0]
     _grew_in_place(mesh, before)
     assert layers() == ["UVMap", "Lightmap", "Scaffold"] and all(row[2] == .25 for row in _home(mesh))
     assert len(set(_uv(mesh)[28:])) > 8
+
+    # UVs that no button wrote are laid anew as well, but not in silence: the face is one that the user laid, or it came
+    # with an object whose own map has the name of the working one.
+    mesh, before = _started()
+    bm = bmesh.new()
+    bm.from_mesh(mesh)
+    face = bm.faces.new([bm.verts.new(p) for p in ((20, 0, 0), (22, 0, 0), (22, 0, 3), (20, 0, 3))])
+    for loop, place in zip(face.loops, ((9., 9.), (9.5, 9.), (9.5, 9.75), (9., 9.75))):
+        loop[bm.loops.layers.uv["Scaffold"]].uv = place
+    bm.to_mesh(mesh)
+    bm.free()
+    text, level = _press()
+    assert " | UVs that Scaffold did not write are replaced on faces f7. Ctrl+Z " in text and level == "WARNING", text
+    _grew_in_place(mesh, before)
+    assert "replaced" not in _press()[0]
+    mesh, before = _started()
+    working = bpy.context.active_object
+    for i, point in enumerate(_house().uv_layers.new(name="Scaffold").uv):
+        point.vector = 20. + i // 4 + (i % 4 in (1, 2)), 30. + (i % 4 > 1)
+    working.select_set(True)
+    house = bpy.context.active_object
+    assert bpy.ops.object.join() == {"FINISHED"} and _uv(house.data)[28:] == before
+    text, level = _press()
+    assert " are replaced on faces f0, f1, f2, f3, f4 +2 more. Ctrl+Z " in text and level == "WARNING", text
 
     # A shared mesh is refused.
     mesh, before = _started()
@@ -1304,9 +1329,6 @@ def _no_step_leaves_half_a_press():
     from cftuv import scaffold_uv_operator as uv
 
     old = {".cftuv_ref_" + "ab" * 12, ".cftuv_last_" + "ab" * 12, _home_of("Gone")}
-    # A tracer that raises at the first line of a with block goes past its __exit__. No line that does nothing can fail.
-    empty = {n for n, text in enumerate(Path(uv.__file__).read_text(encoding="utf8").splitlines(), 1) if text.strip() == "pass"}
-    assert len(empty) == 1
 
     def litter(mesh):
         for name in sorted(old - set(mesh.attributes.keys())):
@@ -1335,7 +1357,7 @@ def _no_step_leaves_half_a_press():
                 armed.append(True)
             elif event == "return" and frame.f_code is uv._unwrap.__code__:
                 armed.clear()
-            elif event == "line" and (armed or frame.f_code is uv._unwrap.__code__) and frame.f_lineno not in empty:
+            elif event == "line" and (armed or frame.f_code is uv._unwrap.__code__):
                 lines.append(f"{frame.f_code.co_name}:{frame.f_lineno}")
                 if len(lines) == stop:
                     raise error

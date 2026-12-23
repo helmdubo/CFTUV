@@ -169,6 +169,25 @@ def test_an_edge_that_the_user_dragged_does_not_scale_the_wall(count):
             assert m.rows == _stored(walls)
 
 
+@pytest.mark.parametrize("vertices", ((0, 3, 4), (0, 3, 5), (2, 3, 4)))
+def test_three_dragged_vertices_of_eight_do_not_move_the_others(vertices):
+    # The middle U and the middle V of the sides come from different sides here. The nearer half says how it lies.
+    m, by = _Map(_loops(3), ONE, WALLS), dict(zip(vertices, ((.375, .25), (-.3, .45), (.2, -.6))))
+    placed = _moved(m.rows, angle=37, size=1.7, shift=3 - 2j)
+    m.rows = _stored({f: tuple((p[0] + by[v][0], p[1] + by[v][1]) if v in by else p for v, p in zip(loop, placed[f]))
+                      for f, loop in _loops(3).items()})
+    (code, *_), = m.press(ONE, WALLS)
+    assert code == "PLACE_RESHAPED" and _near(m.rows, placed)
+
+
+@pytest.mark.parametrize("size, by, named", ((50., .02, False), (50., .2, True), (.02, .0005, True), (.02, 1e-5, False)))
+def test_an_edit_counts_in_millimetres_of_the_mesh_at_the_scale_of_the_hand(size, by, named):
+    m = _Map(_loops(3), ONE, WALLS)
+    m.rows = _moved(m.rows, size=size)
+    m.rows["f2"] = ((m.rows["f2"][0]), (m.rows["f2"][1][0], m.rows["f2"][1][1] - by), *m.rows["f2"][2:])
+    assert m.press(ONE, WALLS) == ((("PLACE_RESHAPED", "q", ("f2",)),) if named else ())
+
+
 def test_a_mirror_is_read_from_the_whole_and_not_from_one_far_vertex():
     # Least squares over all corners would mirror this quilt: one vertex went far across it.
     m = _Map(_loops(3), ONE, _row(0, 1, 2, 3))
@@ -196,13 +215,16 @@ def test_a_mirror_along_the_diagonal_of_triangles_is_a_mirror():
     assert m.rows == {f: tuple((v, 2 * u) for u, v in row) for f, row in chart.items()}
 
 
+@pytest.mark.parametrize("at_zero", (None, 0, 1))
 @pytest.mark.parametrize("mirrored", (False, True))
-def test_a_bent_triangle_keeps_its_side(mirrored):
-    # Any two of its corners fit a similarity and a mirrored one alike, up to noise: the third says which.
+def test_a_bent_triangle_keeps_its_side(mirrored, at_zero):
+    # Any two of its corners fit a similarity and a mirrored one alike, up to noise: the third says which. The noise of
+    # a corner at 0 is the one of the whole triangle.
     chart = {"f0": ((0., 0.), (1.3, .2), (.4, .9))}
     for angle in range(0, 360, 15):
         m = _Map({"f0": (0, 1, 2)}, {"q": ("f0",)}, chart)
-        (a, b, c), = _moved(m.rows, angle, .7, 5 + 5j, mirrored).values()
+        there = -complex(*_moved(m.rows, angle, .7, 0j, mirrored)["f0"][at_zero]) if at_zero is not None else 5 + 5j
+        (a, b, c), = _moved(m.rows, angle, .7, there, mirrored).values()
         m.rows = {"f0": (a, b, (c[0] + .05, c[1]))}
         assert m.press({"q": ("f0",)}, chart) == (("PLACE_RESHAPED", "q", ("f0",)),)
         (a, b, c), = m.rows.values()
@@ -460,15 +482,51 @@ def test_a_quilt_without_a_home_or_without_area_is_new():
     for flat in (lambda u, v: (u, 0.), lambda u, v: (0., 0.)):
         m = _Map(_loops(3), ONE, {f: tuple(flat(*p) for p in row) for f, row in WALLS.items()}, areas={})
         assert m.press(ONE, WALLS) == (("PLACE_NEW", "q", None),) and m.rows == _stored(WALLS)
-    # One unwritten corner is enough: the wall cut writes no home, and a new face of Blender has none.
-    m.rows = _moved(m.rows, shift=4)
-    m.home = {f: ((0., 0., 0.), *row[1:]) for f, row in m.home.items()}
+    # One unwritten corner is enough: Blender filled a hole, copied what it could and left the rest at 0.
+    m.rows, m.home = ({f: ((0.,) * len(row[0]), *row[1:]) for f, row in rows.items()}
+                      for rows in (_moved(m.rows, shift=4), m.home))
     assert m.press(ONE, WALLS) == (("PLACE_NEW", "q", None),) and m.rows == _stored(WALLS)
     assert m.home == {f: tuple((*p, 1.) for p in row) for f, row in _stored(WALLS).items()}
     # A part that has one places the others.
     m.rows = _moved(m.rows, shift=4)
-    m.home = {**m.home, "f2": ((0., 0., 0.),) * 4}
+    m.home, m.rows = {**m.home, "f2": ((0., 0., 0.),) * 4}, {**m.rows, "f2": ((0., 0.),) * 4}
     assert m.press(ONE, LONGER) == () and _near(m.rows, _moved(_stored(LONGER), shift=4))
+
+
+@pytest.mark.parametrize("corners", (1, 4))
+def test_a_face_that_no_button_wrote_is_named_where_its_uvs_are_replaced(corners):
+    # The user laid it, or a primitive of Blender, or it came with another object. The map alone does not tell which.
+    apart = {"a": ("f0",), "b": ("f1", "f2")}
+    for quilts, faces in ((ONE, ("f2",)), (apart, ("f2",)), (apart, ("f1", "f2")), (ONE, ("f0", "f1", "f2"))):
+        walls = _stored(WALLS) if quilts is ONE else _moved(_stored(WALLS), shift=3, only=quilts["b"])
+        m = _Map(_loops(3), quilts, walls)
+
+        def lost(rows):
+            m.home.update({f: ((0., 0., 0.),) * corners + m.home[f][corners:] for f in faces})
+            m.rows = {**m.rows, **{f: rows[f] for f in faces}}
+            notes = m.press(quilts, walls)
+            assert m.rows == walls and m.press(quilts, walls) == ()
+            return [n for n in notes if n[0] != "PLACE_NEW"]
+
+        assert lost(walls) == []
+        assert lost(_moved(walls, shift=9 + 9j)) == [("PLACE_UNRECORDED", "q" if quilts is ONE else "b", faces)]
+        # A new face without area has nothing to lose, though the user moved it with its quilt.
+        assert lost(dict.fromkeys(faces, ((9., 9.),) * 4)) == []
+
+
+@pytest.mark.parametrize("density", (False, True))
+def test_a_quilt_drawn_into_a_point_has_no_place(density):
+    # Its last wall still has area. The hand of the others is a scale of 0.
+    m = _Map(_loops(3), ONE, WALLS)
+    m.rows = {f: tuple((9., 9.) if v < 6 else p for v, p in zip(loop, m.rows[f])) for f, loop in _loops(3).items()}
+    assert _area(m.rows["f2"]) and [n[0] for n in m.press(ONE, WALLS, density=density)] == ["PLACE_RESHAPED", "PLACE_NEW"]
+    assert m.rows == _stored(WALLS)
+
+
+def test_a_quilt_without_area_in_the_mesh_has_no_weight():
+    m = _Map(_loops(3), ONE, WALLS)
+    m.rows = _moved(m.rows, shift=4)
+    assert m.press(ONE, WALLS, areas=dict.fromkeys(WALLS, 0.)) == (("PLACE_NEW", "q", None),) and m.rows == _stored(WALLS)
 
 
 def test_a_small_old_quilt_laid_flat_is_named_in_the_merged_one():
