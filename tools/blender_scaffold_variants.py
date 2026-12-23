@@ -305,6 +305,7 @@ def relation_tables(plan, face_ids, vertex_ids, result):
 
 def _observe(unwrap, operator, mesh, straight, row, ids=None):
     maps = set(mesh.uv_layers.keys())
+    working = operator._working(mesh)  # the press writes into it, else into a new map
     verify, captures = operator._verify, []
 
     def observe(api, target, plan, result, info, *args, **kwargs):
@@ -333,7 +334,8 @@ def _observe(unwrap, operator, mesh, straight, row, ids=None):
     if row.get("outcome") != ["FINISHED"]:
         row["errors"].append("rejected")
     elif (not mesh.uv_layers.active or set(mesh.uv_layers.keys()) != maps | {mesh.uv_layers.active.name}
-          or mesh.uv_layers.active.name in maps or _uv(mesh) != capture[2]):
+          or (mesh.uv_layers.active.name != working if working else mesh.uv_layers.active.name in maps)
+          or (_uv(mesh) != capture[2] and not working)):
         row["errors"].append("final_map")
     return capture
 
@@ -360,6 +362,7 @@ def _run(bpy, operator, scene, straight, tag, row):
     ctx.view_layer.update()
     mesh = obj.data
     names = set(mesh.uv_layers.keys())
+    names -= {operator._working(mesh)}  # the working map is the one the press rewrites; every other map stays
     original = _source(ctx, obj, names)
     try:
         result, info, uv, tris = _observe(bpy.ops.hotspotuv.unwrap_scaffold, operator, mesh, straight, row, ids)

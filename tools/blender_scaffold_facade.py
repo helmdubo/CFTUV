@@ -121,6 +121,7 @@ def _run(bpy, operator, scene, straight, row):
     ctx.view_layer.objects.active = obj
     ctx.view_layer.update()
     mesh = obj.data
+    working = operator._working(mesh)  # a map of the button with its home: the press writes into it, else into a new one
     original = _source(mesh)
     verify = operator._verify
     captures = []
@@ -137,16 +138,18 @@ def _run(bpy, operator, scene, straight, row):
     finally:
         current = _source(mesh)
         added = current["maps"].keys() - original["maps"].keys()
-        for name in added:
-            del current["maps"][name]
+        for name in added | {working}:
+            current["maps"].pop(name, None)
+            original["maps"].pop(name, None)
         row["source_unchanged"] = current == original
         if not row["source_unchanged"]:
             row["errors"].append("source_changed")
-    if outcome != {"FINISHED"} or added != {mesh.uv_layers.active.name}:
-        raise ValueError("Expected one new active map")
+    if outcome != {"FINISHED"} or mesh.uv_layers.active.name != (working or next(iter(added), None)) or (
+            added != (set() if working else {mesh.uv_layers.active.name})):
+        raise ValueError("Expected the working map or one new active map")
     (plan, result, records, verified), = captures
     uv = _uv(mesh.uv_layers.active)
-    if uv != verified or len(uv) != len(mesh.loops):
+    if (uv != verified and not working) or len(uv) != len(mesh.loops):  # the place of the hand moves a working map
         raise ValueError("Final loop UVs differ from the verified map")
     if records.keys() != {q.id for q in result.assembly.islands}:
         raise ValueError("Incomplete quilt quality readback")

@@ -55,9 +55,10 @@ def _scaffold(*, bevels=False, join_bevels=False, inspection=False, graph=False,
                               axis=resolve_height_axis, quality=measure_uv_quality)
         if not (bands or bevels or inspection):
             return api
+        from scaffold_core.pipeline.quilt_place import place_quilts
         from scaffold_core.pipeline.quilt_plan import assemble_quilts, prepare_quilts, solve_quilts
         from scaffold_core.layer_5_runtime.uv_transfer import measure_quilt_uvs, check_wall_uvs, read_self_seams, retain_quilt_uvs
-        api.retain = retain_quilt_uvs
+        api.retain, api.place = retain_quilt_uvs, place_quilts
         api.read_self_seams = read_self_seams
         api.prepare_quilts, api.assemble_quilts, api.solve_quilts = prepare_quilts, assemble_quilts, solve_quilts
         api.measure, api.check_walls = measure_quilt_uvs, check_wall_uvs
@@ -250,17 +251,25 @@ def _write_records(data, namespace, rows):
 
 
 @contextmanager
-def _editing(obj, bm, identity):
+def _editing(obj, bm, identity, faces):
     import bmesh
+    from .scaffold_uv_operator import home_name
 
     data = obj.data
     groups = {bmesh.types.BMVert: bm.verts, bmesh.types.BMEdge: bm.edges, bmesh.types.BMFace: bm.faces}
     history = [(groups[type(v)], v.index) for v in bm.select_history]
     active = bm.faces.active.index if bm.faces.active else None
     old = data.get(records.RECORDS)
+    layers = bm.loops.layers
+    home = layers.float_vector.get(home_name(layers.uv.active.name)) if layers.uv.active else None
+    homes = [(loop, loop[home].copy()) for i in faces for loop in bm.faces[i].loops] if home else ()
     namespace, column, fresh = identity
     if fresh:
         mesh_identity._install(data, bm, namespace, column)
+
+    def write_home(scale):
+        for loop, _ in homes:
+            loop[home] = (*loop[layers.uv.active].uv, scale)
 
     def restore_selection():
         bm.select_history.clear()
@@ -272,8 +281,10 @@ def _editing(obj, bm, identity):
         bmesh.update_edit_mesh(data, destructive=False)
 
     try:
-        yield restore_selection
-    except Exception:
+        yield restore_selection, write_home
+    except BaseException:
+        for loop, row in homes:
+            loop[home] = row
         if old is None and records.RECORDS in data:
             del data[records.RECORDS]
         elif old is not None and data.get(records.RECORDS) != old:
@@ -306,7 +317,7 @@ def _commit(context, source, bm, result, wall, identity, create_decal, layout=No
     token = previous["token"] if previous else ""
     stage = None
     try:
-        with _editing(source, bm, identity) as restore_selection:
+        with _editing(source, bm, identity, wall.faces) as (restore_selection, write_home):
             binding = mesh_identity.capture(source, wall.cut, None)
             if existing or create_decal:
                 _check_destination(source, wall, existing, binding)
@@ -314,6 +325,7 @@ def _commit(context, source, bm, result, wall, identity, create_decal, layout=No
                 stage = prepare_wall_decal(context, source, wall.cut, existing, binding)
             with _scaffold().stage(context, result, preserve_flags=True, layout=layout) as info:
                 _verify_uv(bm, wall, check_border=layout is not None)
+                write_home(info["layout"]["scale"] if layout else 1.)  # As a button does. Without a height the wall has its own size.
                 if stage:
                     child = stage.publish()
                     if existing is None:
@@ -325,7 +337,7 @@ def _commit(context, source, bm, result, wall, identity, create_decal, layout=No
                 restore_selection()
                 if not stage:
                     _include_mesh_record_in_undo()
-    except Exception:
+    except BaseException:
         if stage:
             stage.rollback()
         raise

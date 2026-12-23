@@ -120,10 +120,17 @@ class HOTSPOTUV_DecalMeshSettings(bpy.types.PropertyGroup):
         description="Choose the UV mapping command shown in Hotspot UV",
         items=(
             ("LEGACY", "Legacy", "Solve Phase 1 Preview on the active UV map"),
-            ("SCAFFOLD", "Scaffold", "Unwrap the active mesh to a new UV map using the shared island skeleton"),
+            ("SCAFFOLD", "Scaffold", "Unwrap the active mesh with the shared island skeleton into the working map the "
+                                     "button made; another active map is left alone and a new one is created"),
         ),
         default="LEGACY",
         update=_uv_mapping_changed,
+    )
+    keep_texel_density: BoolProperty(
+        name="Keep Texel Density",
+        description="On: every island is unwrapped at the scale of the settings, a scale set by hand is erased. "
+                    "Off: a scale set by hand is kept",
+        default=False,
     )
     uv_height_mode: EnumProperty(
         name="Height in V",
