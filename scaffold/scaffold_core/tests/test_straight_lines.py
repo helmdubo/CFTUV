@@ -249,6 +249,37 @@ def test_a_bend_of_60_degrees_inside_a_chain_is_a_wave_and_between_two_chains_th
     assert {o.corner_vertex_ids: len(o.source_edge_ids) for o in result.line_outcomes} == {(): 3, ("t3",): 6}
 
 
+def _gable(turn):
+    """A gable whose two wavy rakes meet with this turn, under two slopes of a roof. Only the gable is upright."""
+    climb = tan(radians(turn / 2.))
+    rakes = [(0., 2.), (.8, 2.2), (1.5, 2.8 - .5 * climb), (2., 2.8), (2.5, 2.8 - .5 * climb), (3.2, 2.2), (4., 2.)]
+    names = [f"t{i}" for i in range(7)]
+    points = {**_row("t", rakes), "a": (0., 0.), "b": (4., 0.), **{f"{name}-": (x, 3., z) for name, (x, z) in zip(names, rakes)}}
+    return _panels(points, ["a", "b", *names[::-1]], [*names[:4], *(f"{n}-" for n in names[3::-1])],
+                   [*names[3:], *(f"{n}-" for n in names[:2:-1])], seams=[*pairwise(names), ("t3", "t3-")]), names
+
+
+def _chamfer(turn):
+    """A lone wall, its outline one Chain, whose top leaves the upright left side with this turn and then is wavy."""
+    foot = .3, 1.6 + .3 / tan(radians(turn))
+    top = [(0., 1.6), foot, (.7, 2.1), *_wave((.7, 2.1), (4., 2.4), 6), (4., 2.4)]
+    names = ["a", *(f"t{i}" for i in range(len(top)))]
+    return _panels({**_row("t", top), "a": (0., 0.), "b": (4., 0.)}, ["a", "b", *names[:0:-1]]), names
+
+
+@pytest.mark.parametrize("make, vertex", ((_gable, "t3"), (_chamfer, "t0")))
+@pytest.mark.parametrize("turn, lines, named_", ((41.9, 1, False), (42., 1, True), (42.1, 2, False)))
+def test_a_turn_as_large_as_a_corner_is_a_tie_wherever_the_mesh_lies(make, vertex, turn, lines, named_):
+    # Between two Chains of a patch, and inside one beside a side of the solve. Over a tie the line goes on, and names it.
+    source, path = make(turn)
+    marked, found = _marked(source, path), []
+    for angle, shift in product(range(0, 360, 13), (0., 7., 40.)):
+        result = _solved(moved(marked, angle, shift), up=turned(UP, angle))
+        found.append((_reasons(result), _corners(result)))
+    assert len(found) == 84 and all(at == ([""] * lines, [(vertex,)] if named_ else [()] * lines) for at in found), found
+    assert [corners for _, _, corners in _check_any_order(source, [path])] == found[0][1]
+
+
 def _steep(*turns, lean=0.):
     """A lone wall for each turn, 2 m on the left and 2.2 m on the right, whose wavy top turns by so much at its left
     corner. The outline of a wall is one Chain. Returns the mesh, and the top and the left side of every wall."""

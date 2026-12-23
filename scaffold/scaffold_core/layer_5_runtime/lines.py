@@ -22,7 +22,7 @@ from math import dist, pi
 
 from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind, walks
 from scaffold_core.layer_3_relations.model import RunCornerKind
-from scaffold_core.layer_3_relations.roundoff import is_surface_corner
+from scaffold_core.layer_3_relations.roundoff import SURFACE_CORNER_MIN_TURN, structural_match
 from scaffold_core.layer_5_runtime.axis_solve import component_roots
 from scaffold_core.layer_5_runtime.constraints import run_kind, same_place
 from scaffold_core.layer_5_runtime.uv_quality import storage_step
@@ -86,21 +86,23 @@ def _paths(words, relations, runs, sewn, standing):
     """The paths of the marked runs, each with the name of its refusal, or an empty one. A path goes on from the end
     of one run into the next: never onto the other side of its own Chain, over a cut, a RIGHT corner or a surface
     corner between two Chains of one patch or beside a run that stands in the solve. And where a path goes on over any
-    other turn as large: the vertex, by the run that ends there."""
+    other turn as large, or over a tie with that of a corner: the vertex, by the run that ends there."""
     whole = dict.fromkeys(run for run, edges in words.items() if len(edges) == len(runs[run].source_edge_ids))
     steps, bends = [], {}
     for node in relations.run_endpoint_junctions:
         for pair in relations.line_lattice.node_relations[node.id]:
             a, b = runs[pair.first_run_id], runs[pair.second_run_id]
-            turns = pair.angle is not None and is_surface_corner(pair.angle - pi)
-            stops = (turns and (a.patch_chain_id != b.patch_chain_id or not standing.isdisjoint((a.id, b.id)))
+            turn = 0. if pair.angle is None else abs(pair.angle - pi)
+            # Within tau of the turn of a corner it is both as large and no larger: such a tie ends no path.
+            large, no_larger = (structural_match(way * (SURFACE_CORNER_MIN_TURN - turn), 0.) for way in (1, -1))
+            stops = (not no_larger and (a.patch_chain_id != b.patch_chain_id or not standing.isdisjoint((a.id, b.id)))
                      if pair.kind is LatticeRelationKind.CORNER else
                      pair.kind is LatticeRelationKind.SAME_CHAIN or pair.hinge_chain_id not in sewn)
             if not stops and pair.angle_kind is not RunCornerKind.RIGHT:
                 onward = [(one.id, other.id) for one, other in ((a, b), (b, a)) if whole.keys() >= {one.id, other.id}
                           and one.end_source_vertex_id == node.source_vertex_id == other.start_source_vertex_id]
                 steps += onward
-                bends.update((run, node.source_vertex_id) for run, _ in onward if turns)
+                bends.update((run, node.source_vertex_id) for run, _ in onward if large)
     roots = component_roots(steps, whole)
     forked = {roots[run] for side in zip(*steps) for run, count in Counter(side).items() if count > 1}
     walked = walks([run for run in whole if roots[run] not in forked], dict(steps))
