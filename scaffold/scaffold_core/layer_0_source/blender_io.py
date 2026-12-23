@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from scaffold_core.ids import SourceEdgeId, SourceFaceId, SourceMeshId, SourceVertexId
 from scaffold_core.layer_0_source.marks import (
+    APART_ATTRIBUTE,
     FACE_STRENGTH_ATTRIBUTE,
     FACE_STRENGTH_BY_VALUE,
     STRAIGHT_ATTRIBUTE,
@@ -105,6 +106,7 @@ def read_source_mesh_from_blender(context: object, *, include_face_strength: boo
         if getattr(edge, "use_edge_sharp", False):
             marks.append(SourceMark(kind=SourceMarkKind.SHARP, target_id=edge_id))
     marks.extend(SourceMark(SourceMarkKind.STRAIGHT, SourceEdgeId(f"e{i}")) for i in _straight_edge_indices(mesh))
+    marks.extend(SourceMark(SourceMarkKind.APART, SourceFaceId(f"f{i}"), n) for i, n in enumerate(_apart_numbers(mesh)) if n)
 
     mesh_name = getattr(mesh, "name", "mesh")
     object_name = getattr(active_object, "name", mesh_name)
@@ -118,13 +120,13 @@ def read_source_mesh_from_blender(context: object, *, include_face_strength: boo
     )
 
 
-def _face_strength_values(mesh: object) -> list[int] | None:
-    """Raw per-polygon values of Blender's FACE-domain int Face Strength attribute, if any."""
+def _face_strength_values(mesh: object, name: str = FACE_STRENGTH_ATTRIBUTE) -> list[int] | None:
+    """Raw per-polygon values of a FACE-domain int attribute, by default Blender's Face Strength, if any."""
 
     attributes = getattr(mesh, "attributes", None)
     if attributes is None:
         return None
-    attribute = attributes.get(FACE_STRENGTH_ATTRIBUTE)
+    attribute = attributes.get(name)
     if attribute is None:
         return None
     if getattr(attribute, "domain", None) != "FACE" or getattr(attribute, "data_type", None) != "INT":
@@ -135,11 +137,23 @@ def _face_strength_values(mesh: object) -> list[int] | None:
         import bmesh
 
         edit_mesh = bmesh.from_edit_mesh(mesh)
-        layer = edit_mesh.faces.layers.int.get(FACE_STRENGTH_ATTRIBUTE)
+        layer = edit_mesh.faces.layers.int.get(name)
         if layer is None:
             return None
         return [int(face[layer]) for face in edit_mesh.faces]
     return [int(item.value) for item in attribute.data]
+
+
+def _apart_numbers(mesh: object) -> list[int]:
+    """The user's group of every face. Another attribute under that name is refused: the word would be lost."""
+
+    attribute = getattr(mesh, "attributes", {}).get(APART_ATTRIBUTE)
+    if attribute is None:
+        return []
+    if (attribute.domain, attribute.data_type) != ("FACE", "INT"):
+        raise ValueError(f"APART_ATTRIBUTE_TAKEN {APART_ATTRIBUTE} is {attribute.data_type} on {attribute.domain}, "
+                         "not INT on FACE")
+    return _face_strength_values(mesh, APART_ATTRIBUTE)
 
 
 def _straight_edge_indices(mesh: object) -> list[int]:

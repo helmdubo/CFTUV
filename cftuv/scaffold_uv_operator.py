@@ -286,6 +286,26 @@ def _verify(api, mesh, plan, result, info, notes, trace):
             ("Overlapping face pairs across patches", between)) if count]
 
 
+_APART = {  # What became of the user's cuts, in the words of the report.
+    "APART_MIXED": "Patches detached only in part, the larger area decides: {}",
+    "APART_BEVEL_CONTACT": "Bevels and their corners are not detached from each other: {}",
+    "BEVEL_JOIN_APART_BY_USER": "Bevels beside a cut lie apart: {}",
+}
+
+
+def _some(faces):
+    return ", ".join(faces[:5]) + (f" +{len(faces) - 5} more" if len(faces) > 5 else "")
+
+
+def _apart_lines(notes, patches):
+    """One warning for each code: the first faces of the patches its notes name. The console has every note in full."""
+    lines = []
+    for code, line in _APART.items():
+        if named := [note.split()[1] for note in notes if note.startswith(f"{code} ")]:
+            lines.append(line.format(_some([patches[patch].source_face_ids[0] for patch in named])))
+    return lines
+
+
 def _placed(api, mesh, plan, result, info, name, working, scale, density):
     """What the home and the map will hold, by attribute, and what the report says of the place. Writes nothing."""
     def rows(key, width):
@@ -313,8 +333,7 @@ def _place_lines(notes):
     for lost, line in (("PLACE_RESHAPED", "UV edits lost on faces {}: an island keeps its place, not its shape"),
                        ("PLACE_UNRECORDED", "UVs that Scaffold did not write are replaced on faces {}")):
         if faces := [f for code, _, detail in notes if code == lost for f in detail]:
-            more = f" +{len(faces) - 5} more" if len(faces) > 5 else ""
-            lines.append(line.format(", ".join(faces[:5]) + more) + ". Ctrl+Z restores them")
+            lines.append(line.format(_some(faces)) + ". Ctrl+Z restores them")
     if far := sorted({key for code, key, _ in notes if code == "PLACE_ROUNDED"}):
         lines.append(f"Too far from 0,0 for fine detail: {', '.join(far)}. Move them closer and unwrap again. Ctrl+Z restores the old UVs")
     scales = [f"{detail:.3g}" for code, _, detail in notes if code == "PLACE_SCALED"]
@@ -377,7 +396,8 @@ def _unwrap(context, straighten_strips, trace):
     if trace is not None:
         trace.start(plan.route)
     result, rows_info, notes = bridge.solve_rows(api, plan, enabled=True)
-    warnings.extend(n for n in notes if n.startswith("BEVEL_JOIN_APART_BY_USER "))
+    notes += tuple(f"{d.code} {p}" for d in plan.context.filter_snapshot.diagnostics if d.code in _APART for p in d.entity_ids)
+    warnings.extend(_apart_lines(notes, plan.context.topology_snapshot.patches))
     if result.patch_by_source_face.keys() != plan.context.source_snapshot.faces.keys():
         raise ValueError("SCAFFOLD_UV_INCOMPLETE")
     layout = api.layout(plan.context.source_snapshot, result, mode="NEAREST", matrix_world=tuple(map(tuple, obj.matrix_world)),
