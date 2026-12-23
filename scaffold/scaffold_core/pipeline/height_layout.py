@@ -201,17 +201,14 @@ def _transverse_rise(faces, points, heights, uv, limits):
     return signs.pop() if len(sides) == 2 and len(signs) == 1 else None
 
 
-def moved_corners(source, result):
-    """The corners, by face and vertex, that a line of the user may move: they have no vote in the place of their quilt."""
-    moved, owner, quilts = set(), result.patch_by_source_face, result.assembly.island_by_patch_id
-    for line in (line for line in getattr(result, "line_outcomes", ()) if not line.reason):
-        on = Counter(v for edge in line.source_edge_ids for v in source.edges[edge].vertex_ids)
-        slid = {(s.patch_id, s.vertex_id) for quilt in result.constraints for run in quilt.runs for s in run.stations
-                if s and max(on[run.start.source_vertex_id], on[run.end.source_vertex_id]) > 1}
-        kept = {(p.patch_id, p.vertex_id) for p in result.vertices if on[p.source_vertex_id] < 2} - slid
-        moved.update((f, v) for (f, v), corner in result.vertex_by_face_corner.items()
-                     if quilts[owner[f]] == line.island_id and (owner[f], corner) not in kept)
-    return moved
+def moved_corners(source, result, edges, quilts):
+    """The corners of these quilts, by face and vertex, that a line on these edges moves: they do not say how a quilt stands."""
+    on, owner = Counter(v for edge in edges for v in source.edges[edge].vertex_ids), result.patch_by_source_face
+    slid = {(s.patch_id, s.vertex_id) for quilt in result.constraints for run in quilt.runs for s in run.stations
+            if s and max(on[run.start.source_vertex_id], on[run.end.source_vertex_id]) > 1}
+    kept = {(p.patch_id, p.vertex_id) for p in result.vertices if on[p.source_vertex_id] < 2} - slid
+    return {(f, v) for (f, v), corner in result.vertex_by_face_corner.items()
+            if result.assembly.island_by_patch_id[owner[f]] in quilts and (owner[f], corner) not in kept}
 
 
 def _placement(faces, points, heights, uv, ratio, *, profile=False, descending_cut=False, moved=frozenset()):
@@ -516,7 +513,9 @@ def make_height_layout(source: SourceMeshSnapshot, result: SolveResult, *, mode=
         charts[result.assembly.island_by_patch_id[patch]][fid] = faces[fid]
     pinned = {(p.patch_id, p.source_vertex_id) for p in result.vertices
               if p.island_id in wall_islands and p.pinned} if wall_islands else set()
-    anchors_by_island, moved = defaultdict(list), moved_corners(source, result)
+    anchors_by_island, moved = defaultdict(list), set().union(*(
+        moved_corners(source, result, line.source_edge_ids, {line.island_id})
+        for line in getattr(result, "line_outcomes", ()) if not line.reason))
     if belt_anchors:
         try:
             for p, a, b in belt_anchors:

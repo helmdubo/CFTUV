@@ -293,6 +293,27 @@ def moved_islands_stay(straighten):
     assert len(mesh.uv_layers) == 1
 
 
+def rounds_leave_the_quilt(straighten):
+    """Most corners of a wall in many rows go with its top. Straighten and Clear, again and again: the foot stays."""
+    for angle, noise in ((None, 0.), (90, 0.), (30, 1e-6)):
+        points = [(i / 4, 0., j / 6 * (2. + .3 * sin(pi * i / 16))) for i in range(17) for j in range(7)]
+        faces = [(7 * i + j, 7 * i + j + 7, 7 * i + j + 8, 7 * i + j + 1) for i in range(16) for j in range(6)]
+        mesh, top = mesh_of(shell(points, faces)).data, [(7 * i + 6, 7 * i + 13) for i in range(16)]
+        unwrap(straighten)
+        for item in mesh.uv_layers.active.uv if angle else ():
+            (u, v), (c, s) = item.vector, (0., 1.) if angle == 90 else (cos(pi / 6), sin(pi / 6))
+            item.vector = c * u - s * v + 3., s * u + c * v + 1.
+        before = places(mesh, range(0, 119, 7), range(96))
+        for _ in range(5):
+            for clear in MODES:
+                pick(top)
+                press(clear)
+                bpy.ops.object.mode_set(mode="OBJECT")
+                now = places(mesh, range(0, 119, 7), range(96))
+                assert max(map(dist, now, before)) <= noise, (angle, clear, max(map(dist, now, before)))
+                assert (off(places(mesh, range(6, 119, 7), range(96))) < STRAIGHT) is not clear
+
+
 def undone(straighten, first):
     """Ctrl+Z takes back the map, its home, the recorded mode and the word together, and redo gives them. first: the press
     makes the first map of the mesh."""
@@ -713,6 +734,7 @@ def run():
     for straighten in MODES:
         straight_and_back(straighten)
         moved_islands_stay(straighten)
+        rounds_leave_the_quilt(straighten)
         for first in (False,) if straighten else MODES:
             undone(straighten, first)
         for worked in MODES:

@@ -292,7 +292,7 @@ def _verify(api, mesh, plan, result, info, notes, trace):
             ("Overlapping face pairs across patches", between)) if count]
 
 
-def _placed(api, mesh, plan, result, info, name, working, scale, density):
+def _placed(api, mesh, plan, result, info, name, working, scale, density, cleared):
     """What the home and the map will hold, by attribute, and what the report says of the place. Writes nothing."""
     def rows(key, width):
         points = list(zip(*[iter(_read(mesh, key))] * width))
@@ -304,7 +304,7 @@ def _placed(api, mesh, plan, result, info, name, working, scale, density):
         placed, home, notes = api.place(
             plan.context.source_snapshot, result, {key: row["aligned"] for key, row in info["layout"]["charts"].items()},
             placed, rows(working, 2), rows(hidden, 3), {f"f{p.index}": p.area for p in mesh.polygons}, scale,
-            retained=[key for key, row in info["quality"].items() if row["verdict"] == "RETAINED"], density=density)
+            retained=[key for key, row in info["quality"].items() if row["verdict"] == "RETAINED"], density=density, cleared=cleared)
     elif hidden in mesh.attributes and hidden not in _homes(mesh):
         raise ValueError(f"SCAFFOLD_UV_HOME_NAME_TAKEN {hidden}")
     return {key: array("f", [x for p in mesh.polygons for point in table[f"f{p.index}"] for x in point])
@@ -449,8 +449,9 @@ def _unwrap(context, straighten_strips, trace, word=()):
         if curved:
             warnings.append(f"{len(curved)} strips not straightened: {', '.join(curved[:3])}")
         issues = _verify(api, mesh, plan, result, info, notes, trace)
-        laid, named = _lines(api, mesh, plan, result, info, word)
-        written, (lines, scaled) = _placed(api, mesh, plan, result, info, name, working, scale, density)
+        laid, named = _lines(api, mesh, plan, result, info, {edge for edge in word if word[edge]})
+        written, (lines, scaled) = _placed(api, mesh, plan, result, info, name, working, scale, density,
+                                           [edge for edge in word if not word[edge]])
         lines, scaled = lines + named, laid + scaled
         broken = _broken_lines(info["quality"])
         warnings[:0] = broken + lines
@@ -540,7 +541,7 @@ class HOTSPOTUV_OT_ScaffoldStraight(bpy.types.Operator):
             if len({*context.objects_in_mode, *(o for o in context.selected_objects if o.type == "MESH")}) != 1 or not edges:
                 raise ValueError("LINE_NO_EDGES select edges of one mesh, and no other mesh object")
             status, level = press_word(context, bridge._scaffold(bands=True).straight, "BOOLEAN", "EDGE", dict.fromkeys(edges, not self.clear),
-                                       word={f"e{i}" for i in edges if not self.clear})
+                                       word={f"e{i}": not self.clear for i in edges})
         except Exception as exc:
             self.report({"ERROR"}, f"{'Clear' if self.clear else 'Straighten'} changed nothing. {str(exc) or type(exc).__name__}")
             return {"CANCELLED"}

@@ -4,22 +4,32 @@ Layer: tests
 Rules:
 - A line of the user (G0 DD-57) moves no foot: the quilt stands at the height, the turn and the U it has without the word.
 - A press without Blender up to the rows of the map. The map before it is the one that the press without the word wrote.
+- The word votes neither when its line comes nor when it goes: rounds of Straighten and Clear leave the foot where it was.
 """
 
+from dataclasses import replace
 from itertools import pairwise
+from math import dist, pi, sin
 from types import SimpleNamespace as Record
 
 import pytest
 
+from scaffold_core.layer_0_source.marks import SourceMark, SourceMarkKind
 from scaffold_core.layer_5_runtime import uv_transfer
 from scaffold_core.layer_5_runtime.uv_quality import storage_step
 from scaffold_core.pipeline.height_layout import make_height_layout, moved_corners
 from scaffold_core.pipeline.quilt_place import place_quilts
 from scaffold_core.tests.test_filter_switches import UP
 from scaffold_core.tests.test_names_decide_nothing import named
-from scaffold_core.tests.test_quilt_place import _loops, _Map, _near, _result, _row as _charts
+from scaffold_core.tests.test_quilt_place import _loops, _Map, _moved, _near, _result, _row as _charts
 from scaffold_core.tests.test_straight_fill import IDENTITY, _names, _pair, _press, _under
 from scaffold_core.tests.test_straight_lines import _marked, _panels, _row, _solved, _three, _walls, _wave
+
+
+def _path(source, vertices):
+    """The edges of a path of vertices."""
+    named_by = {frozenset(ref.vertex_ids): edge for edge, ref in source.edges.items()}
+    return [named_by[frozenset(pair)] for pair in pairwise(vertices)]
 
 
 def _rows(press):
@@ -116,6 +126,48 @@ def test_a_floor_with_a_straight_edge_stays_where_it_lay(mode):
     assert max(stays) <= 2., stays
 
 
+def _grid(top):
+    """A wall 4 m long in 16 x 6 quads, its rows level or going along with the top."""
+    points = {f"v{i}_{j}": (i / 4, z * j / 6) for i in range(17) for z in (2. + top(i / 4),) for j in range(7)}
+    faces = [[f"v{i}_{j}", f"v{i + 1}_{j}", f"v{i + 1}_{j + 1}", f"v{i}_{j + 1}"] for i in range(16) for j in range(6)]
+    return _panels(points, *faces), [f"v{i}_6" for i in range(17)], [f"v{i}_0" for i in range(17)]
+
+
+def _rounds(hand, foot, *presses):
+    """How far the foot goes in five rounds of these presses, each a mesh and the edges that it is the first to call straight no more.
+    The user laid the quilt by hand after the first one."""
+    pressed = []
+    for source, cleared in presses:
+        press, edges = _laid(source, "U", UP), dict(zip(source.edges, named(source, "of Blender").edges))
+        pressed.append((press, _rows(press), [edges[edge] for edge in cleared]))
+    first, fresh, _ = pressed[0]
+    name = dict(zip(presses[0][0].vertices, first.source.vertices))
+    corners = [(f, i) for f, ref in first.source.faces.items() for i, v in enumerate(ref.vertex_ids) if v in {name[v] for v in foot}]
+    rows, home = _moved(fresh, **hand), {f: [(*uv, 1.) for uv in row] for f, row in fresh.items()}
+    before, moved = [rows[f][i] for f, i in corners], []
+    for press, fresh, cleared in (pressed[1:] + pressed[:1]) * 5:
+        rows, home, notes = place_quilts(press.source, press.result, press.aligned, fresh, rows, home, dict.fromkeys(rows, 1.), 1., cleared=cleared)
+        moved.append(max(dist(rows[f][i], uv) for (f, i), uv in zip(corners, before)))
+        assert not notes
+    return pressed, moved
+
+
+HANDS = [dict(), dict(angle=90, shift=5 + 1j), dict(angle=30, shift=5 + 1j)]
+
+
+@pytest.mark.parametrize("hand", HANDS, ids=("where it was", "turned by 90", "turned by 30"))
+@pytest.mark.parametrize("top", (lambda x: .3 * (x == 1.), lambda x: .3 * sin(pi * x / 4)), ids=("bump", "hump"))
+def test_the_quilt_stands_while_the_word_comes_and_goes(top, hand):
+    source, tops, foot = _grid(top)
+    edges = _path(source, tops)
+    (_, (line, *_)), moved = _rounds(hand, foot, (source, edges), (_marked(source, tops), ()))
+    assert {outcome.reason for outcome in line.result.line_outcomes} == {""}
+    assert max(moved) <= 2 * storage_step(9.), moved  # the noise of the turn by 30, and it does not grow
+    # The word leaves in two parts. In between it lies on a part of a side, and that is refused or a shorter line.
+    _, moved = _rounds(hand, foot, (source, edges[5:]), (_marked(source, tops), ()), (_marked(source, tops[5:]), edges[:5]))
+    assert max(moved) <= 2 * storage_step(9.), moved
+
+
 def test_where_nothing_of_the_old_quilt_kept_its_place_all_of_it_votes():
     """The small wall f0 with the line is sewn to the larger quilt f1 f2, whose corners are all left to the fill: that one
     places the new quilt, and it has no other corners than these."""
@@ -123,12 +175,12 @@ def test_where_nothing_of_the_old_quilt_kept_its_place_all_of_it_votes():
     m = _Map(_loops(3), {"line": ("f0",), "large": ("f1", "f2")}, {**walls, "f0": tuple((u - 3., v) for u, v in walls["f0"])})
     edge, = (key for key, ref in m.source.edges.items() if {*ref.vertex_ids} == {1, 3})
     result = _result(dict.fromkeys(walls, "large"))
-    result.line_outcomes = [Record(reason="", island_id="large", source_edge_ids=(edge,))]
+    source = replace(m.source, marks=(SourceMark(SourceMarkKind.STRAIGHT, edge),))
     result.vertices = [Record(patch_id="f0", vertex_id=v, source_vertex_id=v) for v in range(4)]
     result.vertex_by_face_corner, result.constraints = {(f, v): v for f, loop in _loops(3).items() for v in loop}, ()
-    assert moved_corners(m.source, result) >= {(f, v) for f, v in result.vertex_by_face_corner if f != "f0"}
+    assert moved_corners(source, result, {edge}, {"large"}) >= {(f, v) for f, v in result.vertex_by_face_corner if f != "f0"}
     fresh = {f: tuple((u + 4., v) for u, v in row) for f, row in walls.items()}
-    now, _, _ = place_quilts(m.source, result, {"large": True}, fresh, m.rows, m.home, dict.fromkeys(walls, 1.), 1.)
+    now, _, _ = place_quilts(source, result, {"large": True}, fresh, m.rows, m.home, dict.fromkeys(walls, 1.), 1.)
     assert _near(now, walls)
 
 
@@ -141,12 +193,13 @@ def _two_quilts():
     return first, source, _solved(_marked(source, tops[0], [f"o{v}" for v in others[0][3:6]]))
 
 
-def test_only_a_laid_line_moves_corners_and_only_in_its_quilt():
+def test_a_line_moves_corners_in_its_quilt_only_and_not_the_foot():
     first, source, result = _two_quilts()
     assert sorted(outcome.reason for outcome in result.line_outcomes) == ["", "LINE_PARTIAL_RUN"]
-    moved = moved_corners(source, result)
+    line, = (outcome for outcome in result.line_outcomes if not outcome.reason)
+    moved = moved_corners(source, result, line.source_edge_ids, {line.island_id})
     assert moved and {v for _, v in moved} <= first.vertices.keys() and {f"{v[:-1]}0" for _, v in moved}.isdisjoint(v for _, v in moved)
-    assert moved_corners(source, _solved(source)) == set()
+    assert moved_corners(source, result, line.source_edge_ids, ()) == set()
 
 
 def test_only_the_quilt_with_a_laid_line_is_asked_about_it(monkeypatch):

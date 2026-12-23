@@ -16,6 +16,7 @@ from collections import Counter, defaultdict
 from itertools import accumulate, count
 from math import fsum, ldexp
 
+from scaffold_core.layer_0_source.marks import SourceMarkKind
 from scaffold_core.layer_5_runtime.axis_solve import component_roots
 from scaffold_core.layer_5_runtime.uv_quality import closed, stored_uv
 from scaffold_core.pipeline.height_layout import _area, _edge_keys, _f32, moved_corners, visible_residual
@@ -127,14 +128,18 @@ def _meet(sides, a, others, b):
     return a in sides and b in others and closed(*zip(*((p, dict(others[b][1])[v]) for v, p in sides[a][1])))
 
 
-def place_quilts(source, result, aligned, fresh, uv, home, areas, scale, retained=(), density=False):
+def place_quilts(source, result, aligned, fresh, uv, home, areas, scale, retained=(), density=False, cleared=()):
     """The rows of the map, the rows of its home and the notes (code, quilt, detail). All rows are read from float32.
 
     fresh: the verified answer. uv: the map before the press. home: (u, v, scale it was written with).
-    areas: of the faces in the mesh. density: the hand gives up its scale."""
-    quilts, banks, mute = defaultdict(list), defaultdict(list), moved_corners(source, result)
+    areas: of the faces in the mesh. density: the hand gives up its scale. cleared: the edges that the user calls straight no more."""
+    quilts, banks = defaultdict(list), defaultdict(list)
     for f in (f for f in source.faces if f in result.patch_by_source_face):
         quilts[result.assembly.island_by_patch_id[result.patch_by_source_face[f]]].append(f)
+    # The word votes neither when its line comes nor when it goes, or every round would move the quilt.
+    word = {*cleared, *(mark.target_id for mark in source.marks if mark.kind is SourceMarkKind.STRAIGHT)}
+    asked = {key for key, faces in quilts.items() if word and any(not word.isdisjoint(source.faces[f].edge_ids) for f in faces)}
+    mute = moved_corners(source, result, word, asked) if asked else ()
     setting, _ = stored_uv((scale, scale))
     was = {f: tuple(p[:2] for p in home[f]) for faces in quilts.values() for f in faces}
     # A corner at scale 0 was never written. Areas are whole numbers of the least float32, so their half is exact.
