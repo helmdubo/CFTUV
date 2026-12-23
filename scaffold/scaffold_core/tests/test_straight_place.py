@@ -127,7 +127,7 @@ def test_a_floor_with_a_straight_edge_stays_where_it_lay(mode):
 
 
 def _grid(top):
-    """A wall 4 m long in 16 x 6 quads, its rows level or going along with the top."""
+    """A wall 4 m long in 16 x 6 quads, its rows going along with the top."""
     points = {f"v{i}_{j}": (i / 4, z * j / 6) for i in range(17) for z in (2. + top(i / 4),) for j in range(7)}
     faces = [[f"v{i}_{j}", f"v{i + 1}_{j}", f"v{i + 1}_{j + 1}", f"v{i}_{j + 1}"] for i in range(16) for j in range(6)]
     return _panels(points, *faces), [f"v{i}_6" for i in range(17)], [f"v{i}_0" for i in range(17)]
@@ -166,6 +166,23 @@ def test_the_quilt_stands_while_the_word_comes_and_goes(top, hand):
     # The word leaves in two parts. In between it lies on a part of a side, and that is refused or a shorter line.
     _, moved = _rounds(hand, foot, (source, edges[5:]), (_marked(source, tops), ()), (_marked(source, tops[5:]), edges[:5]))
     assert max(moved) <= 2 * storage_step(9.), moved
+
+
+def test_a_quilt_without_the_word_is_placed_as_if_nobody_had_said_it():
+    # Two walls, the second one edited between the presses: all of its corners vote, also those that the fill lays.
+    def walls(factor):
+        (one, tops, _), (two, _, _) = _grid(lambda x: .3 * sin(pi * x / 4)), _grid(lambda x: .3 * factor * sin(pi * x / 4))
+        points = {v: ref.position for v, ref in one.vertices.items()} | {f"o{v}": (ref.position[0] + 9., *ref.position[1:]) for v, ref in two.vertices.items()}
+        return _panels(points, *(ref.vertex_ids for ref in one.faces.values()), *([f"o{v}" for v in ref.vertex_ids] for ref in two.faces.values())), tops
+
+    was = _rows(_laid(walls(1.)[0], "U", UP))
+    higher, tops = walls(2.)
+    home, before, laid = {f: [(*uv, 1.) for uv in row] for f, row in was.items()}, _moved(was, 90, shift=5 + 1j), []
+    for source in (higher, _marked(higher, tops)):
+        press = _laid(source, "U", UP)
+        rows, _, _ = place_quilts(press.source, press.result, press.aligned, _rows(press), before, home, dict.fromkeys(was, 1.), 1.)
+        laid.append([rows[f] for f in was][96:])
+    assert len(laid[0]) == 96 and laid[0] == laid[1] != [before[f] for f in was][96:]
 
 
 def test_where_nothing_of_the_old_quilt_kept_its_place_all_of_it_votes():
