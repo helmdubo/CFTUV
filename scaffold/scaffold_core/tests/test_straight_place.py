@@ -13,6 +13,7 @@ from types import SimpleNamespace as Record
 import pytest
 
 from scaffold_core.layer_5_runtime import uv_transfer
+from scaffold_core.layer_5_runtime.lines import held_sites
 from scaffold_core.layer_5_runtime.uv_quality import storage_step
 from scaffold_core.pipeline.height_layout import _placement, make_height_layout, moved_corners
 from scaffold_core.pipeline.quilt_place import place_quilts
@@ -161,6 +162,8 @@ def test_a_side_that_ends_at_an_end_of_the_line_votes_with_its_middle_too():
     # A vertex inside a run may have no one corner of its patch: then it is nobody's.
     gone = [replace(quilt, runs=tuple(replace(run, stations=(None,) * len(run.stations)) for run in quilt.runs)) for quilt in result.constraints]
     assert {vertex for _, vertex in moved_corners(source, replace(result, constraints=gone))} == {f"t{i}" for i in range(1, 8)}
+    known, held = held_sites(result), held_sites(replace(result, constraints=gone))
+    assert held < known | {None} and {pin.source_vertex_id for pin in result.vertices if (pin.patch_id, pin.vertex_id) in known - held} >= {"m"}
 
 
 def test_the_foot_of_a_wall_votes_for_the_height_though_its_top_is_moved():
