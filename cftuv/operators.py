@@ -1729,6 +1729,7 @@ class HOTSPOTUV_PT_Panel(bpy.types.Panel):
                 height.label(text="Wall Cut Height")
                 height.prop(uv, "uv_height_mode", text="")
         else:
+            col.prop(uv, "keep_texel_density")
             col.operator("hotspotuv.unwrap_scaffold", text="Unwrap", icon="UV").straighten_strips = False
             col.operator(
                 "hotspotuv.unwrap_scaffold", text="Unwrap + Straighten Strips", icon="SNAP_EDGE"

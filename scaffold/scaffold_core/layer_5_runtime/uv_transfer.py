@@ -116,7 +116,7 @@ def _staged_pins(
             flushing = True
             _flush_uvs(bmesh, mesh, bm, edit)
             yield summary, flags if preserve_flags else None
-        except Exception:
+        except BaseException:
             if not edit and not flushing:
                 raise  # Only the private BMesh was touched.
             if edit:

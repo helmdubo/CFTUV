@@ -22,36 +22,11 @@ User-filter stage (pass 3): FilterSnapshot.directives (SeamDirective) only;
 never the patch classes or the world vertical.
 ```
 
-## User-filter stage (pass 3, plan Slice AH, G0 DD-55)
+## User-filter stage (pass 3)
 
-```text
-scaffold_core/user_filters/ runs after pass 2 and before Layer 5
-(run_pass_3_filters; PipelineContext.filter_snapshot). It is not a layer.
-Option: FilterOptions(world_up=None, horizontal_angle_degrees=45.0).
-  world_up None: no class, no directive, the diagnostic
-  FILTER_AXIS_AMBIGUOUS; every other output equals a run without the stage.
-  No stage reads an up axis from the shape of a mesh. The unwrap buttons
-  and the inspection give the vertical of the scene.
-  world_up is a direction in the mesh's own space (Layer 0 reads
-  vertex.co). The tools that have Blender turn a world axis into that
-  space by the object's matrix; a non-uniform object scale is not handled.
-Class of a patch (PatchClassRecord): HORIZONTAL when acos(|n . up|) is at
-  most the angle (n: the Layer 2 patch normal), else VERTICAL. A patch
-  with no usable normal (a zero normal or area, or face area vectors that
-  cancel: Layer 2 area_vector_length at most 1e-3 of the Layer 2 area) is
-  VERTICAL with a diagnostic. The stage reads Layers 1-4, no Layer 0 data.
-  A bevel strip by mark is HORIZONTAL when a rail neighbour that is not a
-  bevel by mark is HORIZONTAL; without rail neighbours (no ladder reading)
-  the same rule runs over every adjacent patch that is not a bevel by
-  mark; with none, its own normal decides. A bevel junction by mark takes
-  the majority class of its strips; a tie is HORIZONTAL. A bevel by role keeps
-  the class of its own normal here.
-SeamDirective, one per seam between two different patches:
-  SPLIT when the two classes differ;
-  JOIN when they agree and at least one patch is a bevel by mark;
-  no directive otherwise.
-```
-
+`scaffold_core/user_filters/` runs after pass 2 and before Layer 5
+(`run_pass_3_filters`; `PipelineContext.filter_snapshot`). It is not a layer.
+Its options, classes and directives: G0 DD-55.
 
 ## Module contract (scaffold_core/layer_5_runtime/)
 
@@ -237,19 +212,6 @@ to diagnose and degrade.
 
 ```text
 Layer 5 v0 is implemented in scaffold_core/layer_5_runtime/.
-
-islands.py:
-  spanning-tree island assembly over Level A stitch decisions;
-  mid-chain would-be-interior vertices use Layer 2 angle sums;
-  stitch endpoints are excluded while remaining cut incidence keeps
-  them boundary (T-junction rule);
-  SEAM_SELF always splits; a seam outside the tree stays cut unless the
-  frame closes it (CLOSURE);
-  rigid seams enter the tree first (plan Slice P), so a planar patch
-  with a path of rigid seams to the frame root joins the frame
-  instead of hanging off a warped n-gon;
-  the overlap gate (plan Slice U) keeps every rigid island free of
-  overlap between its patches.
 
 skeleton.py:
   selection-wide skeleton solve over the ends of directional runs;

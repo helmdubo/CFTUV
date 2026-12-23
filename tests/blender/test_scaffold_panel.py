@@ -2,10 +2,12 @@
 
 import sys
 from dataclasses import replace
+from hashlib import blake2s
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import bmesh
 import bpy
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -57,6 +59,7 @@ def _controls():
             assert {"hotspotuv.review_bevel", "hotspotuv.bevel_role"} <= ops
     assert ("hotspotuv.inspect_uv_graph" in ops) == (
         ctx.scene.hotspotuv_decal_mesh.uv_mapping_mode == "SCAFFOLD" and ctx.mode == "OBJECT")
+    assert ("keep_texel_density" in props) == (ctx.scene.hotspotuv_decal_mesh.uv_mapping_mode == "SCAFFOLD")
     if ctx.scene.hotspotuv_decal_mesh.uv_mapping_mode == "LEGACY":
         assert {"straighten_strips", "phase1_make_seams_by_sharp"} <= props
         assert ("uv_height_mode" in props) == edge_mode
@@ -489,10 +492,16 @@ def _overlay(mesh):
 
 def _run():
     uv = bpy.context.scene.hotspotuv_decal_mesh
-    assert uv.uv_mapping_mode == "LEGACY"
+    assert uv.uv_mapping_mode == "LEGACY" and uv.keep_texel_density is False  # the scale set by hand is kept
     _controls()
     prop = bpy.ops.hotspotuv.unwrap_scaffold.get_rna_type().properties["straighten_strips"]
     assert prop.is_hidden and prop.is_skip_save
+    # The button writes into the working map of its own and makes a new one otherwise: no label says "a new map" always.
+    button = bpy.ops.hotspotuv.unwrap_scaffold.get_rna_type()
+    mode = uv.bl_rna.properties["uv_mapping_mode"].enum_items["SCAFFOLD"]
+    for text in (button.name, button.description, mode.description):
+        assert "New Map" not in text and "new UV map" not in text and "a new map" not in text, text
+    assert "working map" in button.description and "working map" in mode.description
     uv.uv_mapping_mode = "SCAFFOLD"
     uv.uv_height_mode = "NEAREST"
     _controls()
@@ -560,8 +569,8 @@ def _run():
     assert [(edge.use_seam, edge.select) for edge in mesh.edges] == selection
 
     with patch.object(bridge, "solve_rows", wraps=bridge.solve_rows) as solve:
-        for straighten in (False, True):
-            before = _maps(mesh)
+        before = _maps(mesh)
+        for straighten in (False, True):  # U makes the working map, S writes into it
             assert bpy.ops.hotspotuv.unwrap_scaffold(straighten_strips=straighten) == {"FINISHED"}
             assert _maps(mesh)[:-1] == before and mesh.uv_layers.active_index == len(before)
             assert solve.call_args.kwargs["enabled"] is True
@@ -575,12 +584,13 @@ def _run():
 
 def _old_marks_are_taken_off():
     """The hidden pairs of the UV marks the product had leave with an accepted press, and only with it."""
-    from cftuv import envelope_wall_cut as bridge, scaffold_uv_operator as unwrap
+    from cftuv import envelope_wall_cut as bridge
 
     def pair(token):
         return {".cftuv_ref_" + token, ".cftuv_last_" + token}
 
-    marks = {*unwrap._names("Lightmap", 1), *pair("0123456789abcdef01234567")}  # of a live map and of a deleted one
+    # The pair of a live map, by the name it had, and the pair of a deleted one.
+    marks = {*pair(blake2s(b"1/Lightmap", digest_size=12).hexdigest()), *pair("0123456789abcdef01234567")}
     others = {".cftuv_ref_" + "ab" * 12, ".cftuv_last_" + "cd" * 12,  # each without its partner
               *pair("abc123"), *pair("ab" * 13), *pair("g" * 24), *pair("AB" * 12)}
     named_maps = {*pair("ef" * 12), ".cftuv_last_" + "ba" * 12}  # UV maps under the names of a pair
@@ -600,7 +610,7 @@ def _old_marks_are_taken_off():
         return {name: [tuple(row.vector) for row in mesh.attributes[name].data]
                 for name in marks | others if name in mesh.attributes}
 
-    def press(straighten, taken):
+    def press(straighten, taken, made):
         for k, name in enumerate(sorted(marks | others)):
             if name not in mesh.attributes:
                 mesh.attributes.new(name, *alien.get(name, ("FLOAT_VECTOR", "CORNER")))
@@ -616,13 +626,13 @@ def _old_marks_are_taken_off():
         except RuntimeError as exc:
             assert "TEST_LATE_FAILED" in str(exc) and not taken, exc
         assert state() == {name: rows for name, rows in before.items() if name not in taken}
-        assert _maps(mesh)[:len(maps)] == maps and len(mesh.uv_layers) == len(maps) + bool(taken)
+        assert _maps(mesh)[:len(maps)] == maps and len(mesh.uv_layers) == len(maps) + made
         assert mesh.attributes.active.name == "UVMap"
 
     with patch.object(bridge, "rows_status", side_effect=ValueError("TEST_LATE_FAILED")):
-        press(False, set())
-    press(False, marks)
-    press(True, marks)
+        press(False, set(), 0)
+    press(False, marks, 1)
+    press(True, marks, 0)  # into the working map
 
 
 def _buttons(mesh):
@@ -634,7 +644,7 @@ def _buttons(mesh):
     uv.uv_height_mode = "OFF"
 
     def state():
-        return (uv.uv_mapping_mode, uv.uv_height_mode, settings.straighten_strips,
+        return (uv.uv_mapping_mode, uv.uv_height_mode, uv.keep_texel_density, settings.straighten_strips,
                 settings.target_texel_density, settings.texture_size, settings.uv_scale, settings.uv_range_limit,
                 [(edge.use_seam, edge.select) for edge in mesh.edges])
 
@@ -647,6 +657,7 @@ def _buttons(mesh):
             patch.object(bridge, "solve_rows", wraps=bridge.solve_rows) as solve:
         for expected, button in zip((False, True), _controls(), strict=True):
             settings.straighten_strips = not expected
+            mesh.uv_layers.active_index = 1  # a map of the artist: each button makes a working map of its own
             before, scene = _maps(mesh), state()
             with patch.object(bevel_native, "whole_mesh_roles", side_effect=RuntimeError("BEVEL_NATIVE_UNAVAILABLE")):
                 assert bpy.ops.hotspotuv.unwrap_scaffold(**button) == {"FINISHED"}
@@ -658,6 +669,10 @@ def _buttons(mesh):
             assert stage.call_args.kwargs["strip_rows"] is expected
             assert "reset_free" not in stage.call_args.kwargs
             button_maps.append(mesh.uv_layers.active_index)
+            before = _maps(mesh)
+            with patch.object(bevel_native, "whole_mesh_roles", side_effect=RuntimeError("BEVEL_NATIVE_UNAVAILABLE")):
+                assert bpy.ops.hotspotuv.unwrap_scaffold(**button) == {"FINISHED"}
+            assert _maps(mesh) == before and mesh.uv_layers.active_index == button_maps[-1]
 
         # After button S a bare call is button U: it reuses neither the last button nor the scene setting.
         settings.straighten_strips = True
@@ -669,12 +684,15 @@ def _buttons(mesh):
         assert layout.call_args.kwargs["mode"] == "NEAREST"
         assert solve.call_args.kwargs["enabled"] is True
         assert stage.call_args.kwargs["constrained"] is True and stage.call_args.kwargs["strip_rows"] is False
-        assert unwrap.inspection_mode(mesh) is False
+        assert unwrap.inspection_mode(mesh) is False and mesh.uv_layers.active_index == button_maps[-1]
+        assert bpy.ops.hotspotuv.unwrap_scaffold(straighten_strips=True) == {"FINISHED"}
+        assert unwrap.inspection_mode(mesh) is True and mesh.uv_layers.active_index == button_maps[-1]
 
     _inspection_modes(mesh, button_maps)
 
     # Do not read rejected native evidence a second time as a G4 request.
-    previous = _maps(mesh)[-3][2]
+    previous = _maps(mesh)[button_maps[0]][2]
+    mesh.uv_layers.active_index = 1
     strength = mesh.attributes.new(bf.FACE_STRENGTH_ATTRIBUTE, "INT", "FACE")
     values = (0,) + (bf.FACE_STRENGTH_STRONG,) * (len(mesh.polygons) - 1)
     strength.data.foreach_set("value", values)
@@ -773,6 +791,7 @@ def _automatic_bevels():
         assert candidate(replace(mixed, split=replace(part, topology=replace(topo, **change)))) == (None, False)
 
     def unwrap(proposal):
+        mesh.uv_layers.active_index = 0  # a map of the artist: every press makes a map
         before = _maps(mesh)
         seams = [e.use_seam for e in mesh.edges]
         with patch.object(native, "whole_mesh_roles", return_value=proposal) as query:
@@ -920,6 +939,470 @@ def _up_is_the_vertical_of_the_scene():
             raise AssertionError(f"expected {reason}")
 
 
+def _house():
+    """Three separate walls of two faces each, one behind the other, and a floor beside them."""
+    points, faces = [], []
+    for y, width in ((0., 2.), (4., 3.), (8., 1.)):
+        n = len(points)
+        points += [(x, y, z) for z in (0., 3.) for x in (0., width / 2, width)]
+        faces += [(n, n + 1, n + 4, n + 3), (n + 1, n + 2, n + 5, n + 4)]
+    faces.append(tuple(range(len(points), len(points) + 4)))
+    points += [(6., 0., 0.), (8., 0., 0.), (8., 5., 0.), (6., 5., 0.)]
+    mesh = bpy.data.meshes.new("house")
+    mesh.from_pydata(points, [], faces)
+    obj = bpy.data.objects.new("house", mesh)
+    bpy.context.scene.collection.objects.link(obj)
+    _only(obj)
+    return mesh
+
+
+def _only(obj):
+    for other in tuple(bpy.context.selected_objects):
+        other.select_set(False)
+    obj.select_set(True)
+    bpy.context.view_layer.objects.active = obj
+
+
+WALL = range(8, 16)  # the corners of the middle wall. The user moves it, then its outer edge grows in the mesh
+OUTER = (13, 14)
+
+
+def _uv(mesh, name=None):
+    return [tuple(p.vector) for p in (mesh.uv_layers[name] if name else mesh.uv_layers.active).uv]
+
+
+def _by_hand(mesh):
+    """A quarter turn, half the scale and another place."""
+    uv = mesh.uv_layers.active.uv
+    for i in WALL:
+        u, v = uv[i].vector
+        uv[i].vector = 5. - v / 2, 7. + u / 2
+
+
+def _grow(mesh):
+    for i in (8, 11):
+        mesh.vertices[i].co.x += 3.
+    mesh.update()
+
+
+def _press(straighten=False, refused=None):
+    """The line of the report, or the refusal by its name."""
+    from cftuv import scaffold_uv_operator as uv
+
+    seen, build = [], uv._build
+    with patch.object(uv, "_build", side_effect=lambda *args: seen.append(build(*args)) or seen[0]):
+        try:
+            assert bpy.ops.hotspotuv.unwrap_scaffold(straighten_strips=straighten) == {"FINISHED"}
+        except RuntimeError as exc:
+            assert refused and refused in str(exc), exc
+            return None
+    assert refused is None, "the press went through"
+    return seen[0]
+
+
+def _whole(mesh, but=()):
+    """Every attribute to the bit, UV maps, pins, selection, seams and homes among them, and all that names one."""
+    layers, attrs = mesh.uv_layers, mesh.attributes
+
+    def rows(attr):
+        key = {"FLOAT2": "vector", "FLOAT_VECTOR": "vector", "FLOAT_COLOR": "color"}.get(attr.data_type, "value")
+        return repr([tuple(v) if hasattr(v, "__len__") else v for v in (getattr(row, key) for row in attr.data)])
+
+    return dict(attrs={a.name: (a.data_type, a.domain, rows(a)) for a in attrs if a.name not in but},
+                maps=[layer.name for layer in layers if layer.name not in but],
+                flags=(layers.active and layers.active.name, attrs.active and attrs.active.name,
+                       *([layer.name for layer in layers if getattr(layer, flag)] for flag in ("active_render", "active_clone"))),
+                props={k: v.to_dict() if hasattr(v, "to_dict") else v for k, v in mesh.items() if k not in but})
+
+
+def _started(straighten=False):
+    """A house with two maps of the artist, its working map with one wall moved by hand, and the mesh changed since."""
+    mesh = _house()
+    for name in ("UVMap", "Lightmap"):
+        mesh.uv_layers.new(name=name)
+    mesh.uv_layers["Lightmap"].active_clone = True
+    mesh.uv_layers.active_index = 1
+    mesh.attributes.active_index = mesh.attributes.find("UVMap")  # a layer that comes in front of it moves its index
+    before = _whole(mesh)
+    _press(straighten)
+    ours = {"Scaffold", _home_of("Scaffold"), MODES}
+    after = _whole(mesh, ours)
+    assert mesh.uv_layers.active.name == "Scaffold" and after["flags"][1:] == before["flags"][1:]
+    assert {**after, "flags": None} == {**before, "flags": None}
+    assert [row[:2] for row in _home(mesh)] == _uv(mesh) and {row[2] for row in _home(mesh)} == {.25}
+    for kind, step in (("pin", 2), ("vertex_selection", 3), ("edge_selection", 5)):
+        for i in range(0, len(mesh.loops), step):
+            getattr(mesh.uv_layers["Scaffold"], kind)[i].value = True
+    _by_hand(mesh)
+    _grow(mesh)
+    return mesh, _uv(mesh)
+
+
+MODES = "_cftuv_scaffold_modes_v1"
+
+
+def _home_of(name):
+    return ".cftuv_home_" + blake2s(name.encode(), digest_size=12).hexdigest()
+
+
+def _home(mesh, name="Scaffold"):
+    return [tuple(row.vector) for row in mesh.attributes[_home_of(name)].data]
+
+
+def _grew_in_place(mesh, before):
+    """The outer edge of the wall went on along its turned U, by half the setting. No other corner moved."""
+    after = _uv(mesh)
+    assert [p for i, p in enumerate(after) if i not in WALL] == [p for i, p in enumerate(before[:28]) if i not in WALL] + after[28:]
+    for i in WALL:
+        assert abs(after[i][0] - before[i][0]) < 1e-5, (i, before[i], after[i])
+        assert abs(after[i][1] - before[i][1] - (3. * .25 / 2 if i in OUTER else 0.)) < 1e-5, (i, before[i], after[i])
+
+
+def _working_map():
+    """The button writes into the map it made: every island stays where the user laid it and has its new shape."""
+    from cftuv import scaffold_uv_operator as uv
+
+    settings = bpy.context.scene.hotspotuv_settings
+    settings.target_texel_density, settings.texture_size, settings.uv_scale = 512, 2048, 1.
+    bpy.context.scene.hotspotuv_decal_mesh.uv_mapping_mode = "SCAFFOLD"
+    ours = {"Scaffold", _home_of("Scaffold"), MODES}
+    layers = lambda: [layer.name for layer in mesh.uv_layers]
+
+    def shown():  # what the dependency graph hands to the viewport
+        copy = bpy.context.active_object.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+        return _uv(copy, "Scaffold")
+
+    # Nothing of the artist changes. The viewport has the new map. U and S share the map, each leaves its mode.
+    for straighten in (False, True):
+        mesh, before = _started(straighten)
+        whole = _whole(mesh, ours)
+        assert shown() == before
+        text, _ = _press(not straighten)
+        assert _whole(mesh, ours) == whole and shown() == _uv(mesh) and text.startswith("Scaffold | 4 islands")
+        _grew_in_place(mesh, before)
+        assert uv.inspection_mode(mesh) is not straighten and mesh[MODES].to_dict() == {
+            _home_of("Scaffold"): "U" if straighten else "S"}
+        whole = _whole(mesh)
+        _press(not straighten)
+        assert _whole(mesh) == whole
+
+    # Eight maps leave no room for the answer to be checked.
+    mesh, before = _started()
+    for k in range(5):
+        mesh.uv_layers.new(name=f"Extra {k}", do_init=False)
+    whole = _whole(mesh)
+    _press(refused="SCAFFOLD_UV_NO_FREE_MAP")
+    assert _whole(mesh) == whole
+    mesh.uv_layers.remove(mesh.uv_layers["Extra 4"])
+    _press()
+    _grew_in_place(mesh, before)
+
+    # A copy of the working map, and the working map under another name, are maps of the artist.
+    mesh, before = _started()
+    assert bpy.ops.mesh.uv_texture_add() == {"FINISHED"} and _uv(mesh) == before
+    copy = mesh.uv_layers.active.name
+    _press()
+    assert layers() == ["UVMap", "Lightmap", "Scaffold", copy, "Scaffold.001"]
+    assert _uv(mesh, "Scaffold") == _uv(mesh, copy) == before
+    assert uv._homes(mesh) == {_home_of("Scaffold"), _home_of("Scaffold.001")} and _home(mesh, "Scaffold.001") != _home(mesh)
+    mesh.uv_layers.active = mesh.uv_layers["Scaffold"]
+    _press()
+    _grew_in_place(mesh, before)
+    mesh, before = _started(True)
+    mesh.uv_layers.active.name = "Bricks"
+    assert uv.inspection_mode(mesh) is False
+    _press()  # the new map takes the old name, and a home of its own in place of the one left under it
+    assert layers() == ["UVMap", "Lightmap", "Bricks", "Scaffold"] and _uv(mesh, "Bricks") == before
+    assert [row[:2] for row in _home(mesh)] == _uv(mesh) != before and uv._homes(mesh) == {_home_of("Scaffold")}
+
+    # The place and the mode do not hang on the slot of the map.
+    mesh, before = _started(True)
+    mesh.uv_layers.remove(mesh.uv_layers["UVMap"])
+    mesh.uv_layers.active = mesh.uv_layers["Scaffold"]
+    assert uv.inspection_mode(mesh) is True
+    _press(True)
+    _grew_in_place(mesh, before)
+    assert layers() == ["Lightmap", "Scaffold"] and uv.inspection_mode(mesh) is True
+
+    # An object joined in has no home: its walls are new, the others stay where they lay.
+    mesh, before = _started()
+    house = bpy.context.active_object
+    _house()
+    house.select_set(True)
+    bpy.context.view_layer.objects.active = house
+    assert bpy.ops.object.join() == {"FINISHED"}
+    mesh = house.data
+    assert len(mesh.loops) == 56 and _uv(mesh)[:28] == before
+    assert "replaced" not in _press()[0]
+    _grew_in_place(mesh, before)
+    assert layers() == ["UVMap", "Lightmap", "Scaffold"] and all(row[2] == .25 for row in _home(mesh))
+    assert len(set(_uv(mesh)[28:])) > 8
+
+    # UVs that no button wrote are laid anew as well, but not in silence: the face is one that the user laid, or it came
+    # with an object whose own map has the name of the working one.
+    mesh, before = _started()
+    bm = bmesh.new()
+    bm.from_mesh(mesh)
+    face = bm.faces.new([bm.verts.new(p) for p in ((20, 0, 0), (22, 0, 0), (22, 0, 3), (20, 0, 3))])
+    for loop, place in zip(face.loops, ((9., 9.), (9.5, 9.), (9.5, 9.75), (9., 9.75))):
+        loop[bm.loops.layers.uv["Scaffold"]].uv = place
+    bm.to_mesh(mesh)
+    bm.free()
+    text, level = _press()
+    assert " | UVs that Scaffold did not write are replaced on faces f7. Ctrl+Z " in text and level == "WARNING", text
+    _grew_in_place(mesh, before)
+    assert "replaced" not in _press()[0]
+    mesh, before = _started()
+    working = bpy.context.active_object
+    for i, point in enumerate(_house().uv_layers.new(name="Scaffold").uv):
+        point.vector = 20. + i // 4 + (i % 4 in (1, 2)), 30. + (i % 4 > 1)
+    working.select_set(True)
+    house = bpy.context.active_object
+    assert bpy.ops.object.join() == {"FINISHED"} and _uv(house.data)[28:] == before
+    text, level = _press()
+    assert " are replaced on faces f0, f1, f2, f3, f4 +2 more. Ctrl+Z " in text and level == "WARNING", text
+
+    # A shared mesh is refused.
+    mesh, before = _started()
+    other = bpy.context.active_object.copy()
+    bpy.context.scene.collection.objects.link(other)
+    whole = _whole(mesh)
+    _press(refused="SCAFFOLD_UV_SHARED_DATA")
+    assert _whole(mesh) == whole
+    bpy.data.objects.remove(other)
+    _press()
+    _grew_in_place(mesh, before)
+
+    # Neither a map nor a home with a NaN or an infinity can tell a place: the button makes a new map.
+    for name, bad in (("Scaffold", float("nan")), ("Scaffold", float("inf")), (_home_of("Scaffold"), float("nan"))):
+        mesh, before = _started()
+        data = mesh.attributes[name].data
+        values = [x for row in data for x in row.vector]
+        data.foreach_set("vector", values[:27] + [bad] + values[28:])  # an assignment would clamp it
+        whole = _whole(mesh)
+        assert whole["attrs"][name][2].count(str(bad)) == 1
+        _press()
+        assert layers() == ["UVMap", "Lightmap", "Scaffold", "Scaffold.001"] and mesh.uv_layers.active.name == "Scaffold.001"
+        assert _whole(mesh, {"Scaffold.001", _home_of("Scaffold.001"), MODES})["attrs"] == whole["attrs"]
+
+    # A home is an attribute of three numbers in the corners. Anything else under its name belongs to the artist.
+    for kind in (("FLOAT_VECTOR", "POINT"), ("FLOAT2", "CORNER"), ("FLOAT_COLOR", "CORNER")):
+        mesh, before = _started()
+        mesh.attributes.remove(mesh.attributes[_home_of("Scaffold")])
+        mesh.attributes.new(_home_of("Scaffold"), *kind)
+        mesh.uv_layers.active = mesh.uv_layers["Scaffold"]
+        whole = _whole(mesh)
+        _press()
+        new = mesh.uv_layers.active.name
+        assert new == "Scaffold.001" and _whole(mesh, {new, _home_of(new), MODES})["attrs"] == whole["attrs"], kind
+        # And where the new map itself would need the name, there is no map without a home.
+        for name in (new, "Scaffold"):
+            mesh.uv_layers.remove(mesh.uv_layers[name])
+        mesh.uv_layers.active = mesh.uv_layers["UVMap"]
+        whole = _whole(mesh)
+        _press(refused="SCAFFOLD_UV_HOME_NAME_TAKEN")
+        assert _whole(mesh) == whole
+
+    # Only an accepted press takes the homes without a map, and only homes.
+    mesh, before = _started()
+    second = mesh.uv_layers.new(name="Second", do_init=False).name
+    gone, kept = {_home_of("Gone"), _home_of("Long gone")}, {_home_of(second)}
+    for name in gone | kept:
+        mesh.attributes.new(name, "FLOAT_VECTOR", "CORNER")
+    alien = {_home_of("A"): ("FLOAT_VECTOR", "POINT"), _home_of("B"): ("FLOAT2", "CORNER"),
+             _home_of("C")[:-1]: ("FLOAT_VECTOR", "CORNER"), _home_of("D").upper(): ("FLOAT_VECTOR", "CORNER")}
+    for name, kind in alien.items():
+        mesh.attributes.new(name, *kind)
+    mesh.uv_layers.active = mesh.uv_layers["Scaffold"]
+    mesh.attributes.active_index = mesh.attributes.find("UVMap")
+    whole = _whole(mesh, ours | gone)
+    _press()
+    _grew_in_place(mesh, before)
+    assert _whole(mesh, ours) == whole and not gone & set(mesh.attributes.keys())
+
+    # Another setting scales every island: the one laid by hand around its own middle, and the status says so.
+    mesh, before = _started()
+    _press()
+    before = _uv(mesh)
+    settings.uv_scale = 2.
+    text, _ = _press()
+    settings.uv_scale = 1.
+    after = _uv(mesh)
+    assert text.startswith("Scaffold | 4 islands | scale ×2 on 1 placed islands")
+    middle = [(min(p[k] for p in before[8:16]) + max(p[k] for p in before[8:16])) / 2 for k in (0, 1)]
+    for a, b in zip(after[8:16], before[8:16]):
+        assert all(abs(a[k] - 2 * b[k] + middle[k]) < 1e-5 for k in (0, 1)), (a, b, middle)
+
+    # Vertices moved by hand are no place: the shape comes back and the faces are named.
+    mesh, before = _started()
+    data = mesh.uv_layers.active.uv
+    data[13].vector[0] += 1.
+    data[26].vector[0] += 1.
+    text, level = _press()
+    assert " | UV edits lost on faces f3, f6: " in text and level == "WARNING", text
+    _grew_in_place(mesh, before)
+
+    # Ctrl+Z brings back the map, the home and the mode together. The last case: an undo leaves every reference stale.
+    mesh, before = _started()
+    name = bpy.context.active_object.name
+    bpy.ops.ed.undo_push(message="Moved and grown")
+    whole = _whole(mesh)
+    _press(True)
+    bpy.ops.ed.undo_push(message="Pressed")
+    pressed = _whole(mesh)
+    assert pressed["props"] != whole["props"] and all(
+        pressed["attrs"][key] != whole["attrs"][key] for key in ("Scaffold", _home_of("Scaffold")))
+    assert bpy.ops.ed.undo() == {"FINISHED"} and _whole(bpy.data.objects[name].data) == whole
+    assert bpy.ops.ed.redo() == {"FINISHED"} and _whole(bpy.data.objects[name].data) == pressed
+
+
+def _texel_density_switch():
+    """A quilt halved by hand and a setting twice as large: the switch off keeps the hand, the switch on gives the setting."""
+    from math import dist, hypot
+
+    uv, settings = bpy.context.scene.hotspotuv_decal_mesh, bpy.context.scene.hotspotuv_settings
+    settings.target_texel_density, settings.texture_size, settings.uv_scale = 512, 2048, 1.
+    uv.uv_mapping_mode = "SCAFFOLD"
+    assert uv.keep_texel_density is False
+    wall = lambda mesh: [_uv(mesh)[i] for i in WALL]
+    diameter = lambda points: max(dist(a, b) for a in points for b in points)
+    middle = lambda points: [(min(p[k] for p in points) + max(p[k] for p in points)) / 2 for k in (0, 1)]
+    turn = lambda points: [(points[1][k] - points[0][k]) / hypot(points[1][0] - points[0][0], points[1][1] - points[0][1])
+                           for k in (0, 1)]
+    same = lambda a, b, step=1e-4: all(abs(x - y) < step for x, y in zip(a, b))
+
+    for keep in (False, True):
+        uv.keep_texel_density = keep
+        settings.uv_scale = 1.
+        mesh = _house()
+        _press()
+        first = wall(mesh)
+        _by_hand(mesh)
+        hand = wall(mesh)
+        assert abs(diameter(hand) - diameter(first) / 2) < 1e-4
+        for factor, kept in ((2., 1.), (1., .5)):  # the setting twice as large, and back
+            settings.uv_scale = factor
+            text, _ = _press()
+            now = wall(mesh)
+            # Off: the hand times the setting. On: the setting alone. The middle and the turn stay in both.
+            assert abs(diameter(now) - diameter(first) * (factor if keep else kept)) < 1e-4, (keep, factor)
+            assert same(middle(now), middle(hand)) and same(turn(now), turn(hand), 1e-5), (keep, factor)
+        if not keep:
+            assert same([c for p in now for c in p], [c for p in hand for c in p])  # x2 and x0.5 give the old place back
+            assert "scale ×0.5 on 1 placed islands" in text
+
+    # A quilt that was not moved stands as in a new map at the same scale, whichever the switch and the scale.
+    cuts = []
+    for keep in (False, True):
+        uv.keep_texel_density = keep
+        for scale in (1.3, 2.):
+            settings.uv_scale = scale
+            mesh = _house()
+            _press()
+            fresh = _uv(mesh)
+            text, _ = _press()
+            assert "scale ×" not in text, text  # a scale that is not a power of two is no change of scale
+            again = _uv(mesh)
+            for quilt in (range(0, 8), range(8, 16), range(16, 24), range(24, 28)):
+                if [again[i] for i in quilt] != [fresh[i] for i in quilt]:
+                    shift = [(again[i][0] - fresh[i][0], again[i][1] - fresh[i][1]) for i in quilt]
+                    assert all(s == shift[0] and shift[0][1] == 0 and abs(shift[0][0] * 1024 - round(shift[0][0] * 1024)) < 1e-3
+                               for s in shift), shift  # only the offset of a cut, as in the height layout
+                    cuts.append((keep, scale, quilt))
+            settings.uv_scale = 1.
+            _press()  # the scale of the setting changed under a quilt nobody moved
+            assert max(abs(a - scale * b) for p, q in zip(fresh, _uv(mesh)) for a, b in zip(p, q)) < 1e-6
+            settings.uv_scale = scale
+            text, _ = _press()
+            assert "scale ×" not in text and _uv(mesh) == fresh, text
+    settings.uv_scale = 1.
+    uv.keep_texel_density = False
+    print("TEXEL_DENSITY_SWITCH quilts that differ only by the offset 1/1024:", len(cuts), cuts)
+
+
+def _no_step_leaves_half_a_press():
+    """An error, or an interrupt, at every line of the press leaves the map, the home and the mode as they were, and no
+    map of its own. The mesh has grown, so the press without the error changes all of them."""
+    import contextlib
+    import io
+
+    from cftuv import scaffold_uv_operator as uv
+
+    old = {".cftuv_ref_" + "ab" * 12, ".cftuv_last_" + "ab" * 12, _home_of("Gone")}
+
+    def litter(mesh):
+        for name in sorted(old - set(mesh.attributes.keys())):
+            mesh.attributes.new(name, "FLOAT_VECTOR", "CORNER")
+        mesh.attributes.active_index = mesh.attributes.find("UVMap")
+
+    def working():
+        return _started()[0]
+
+    def renamed():  # the new map finds the home left under its name
+        mesh, _ = _started()
+        mesh.uv_layers.active.name = "Bricks"
+        return mesh
+
+    def first():
+        mesh = _house()
+        mesh.uv_layers.new(name="UVMap")
+        return mesh
+
+    def press(stop, error):
+        """Raise at the given line of _unwrap, or of what it calls once all is counted, and count these lines."""
+        lines, armed = [], []
+
+        def step(frame, event, _):
+            if event == "return" and frame.f_code is uv._place_lines.__code__:
+                armed.append(True)
+            elif event == "return" and frame.f_code is uv._unwrap.__code__:
+                armed.clear()
+            elif event == "line" and (armed or frame.f_code is uv._unwrap.__code__):
+                lines.append(f"{frame.f_code.co_name}:{frame.f_lineno}")
+                if len(lines) == stop:
+                    raise error
+            return step
+
+        sys.settrace(lambda frame, event, arg: step if frame.f_code.co_filename == uv.__file__ else None)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                assert bpy.ops.hotspotuv.unwrap_scaffold(straighten_strips=True) == {"FINISHED"}
+        except RuntimeError as exc:
+            assert stop and "STOPPED" in str(exc), exc
+        else:
+            assert stop is None, lines
+        finally:
+            sys.settrace(None)
+        return lines
+
+    for start in (working, renamed, first):
+        mesh = start()
+        litter(mesh)
+        whole = _whole(mesh, old)
+        lines = press(None, None)
+        assert _whole(mesh, old)["props"] != whole["props"] and not old & set(mesh.attributes.keys())
+        target = mesh.uv_layers.active.name
+        if start is not first:
+            assert _whole(mesh)["attrs"][_home_of(target)] != whole["attrs"][_home_of(target)]
+        if start is working:
+            assert _whole(mesh)["attrs"][target] != whole["attrs"][target]
+        assert len(lines) > 60 and {line.partition(":")[0] for line in lines} >= {"_unwrap", "_drop_old_marks", "_show"}
+        mesh = start()
+        for stop in range(1, len(lines) + 1):
+            litter(mesh)
+            whole = _whole(mesh, old)
+            press(stop, KeyboardInterrupt("STOPPED") if stop % 2 else ValueError("STOPPED"))
+            assert _whole(mesh, old) == whole, (start.__name__, lines[stop - 1])
+        # And inside: while Blender lays the islands out in Edit Mode, and while the answer is measured.
+        for owner, name in ((sys.modules[uv.bridge._scaffold().stage.__module__], "_rescale_loose_charts"), (uv, "_quality_warnings")):
+            for error in (KeyboardInterrupt("STOPPED"), ValueError("STOPPED")):
+                with patch.object(owner, name, side_effect=error) as fault:
+                    _press(refused="STOPPED")
+                assert fault.called and _whole(mesh, old) == whole and bpy.context.mode == "OBJECT", (start.__name__, name)
+        press(None, None)
+        print(f"NO_HALF_PRESS_OK {start.__name__} {len(lines)} steps", flush=True)
+
+
 def _undo_overlay():
     from cftuv import scaffold_overlay as overlay
 
@@ -954,6 +1437,9 @@ if __name__ == "__main__":
         _old_marks_are_taken_off()
         _folded_face_keeps_its_scale()
         _up_is_the_vertical_of_the_scene()
+        _working_map()
+        _texel_density_switch()
+        _no_step_leaves_half_a_press()
         _undo_overlay()
     finally:
         cftuv.unregister()

@@ -66,7 +66,7 @@ def _snapshot():
     )
 
 
-def _check_height(obj, mode, scale):
+def _check_height(obj, mode, scale, *, top=6):
     """The height setting belongs to Move Wall UV Cut. The buttons give one height whatever it says."""
     bpy.context.scene.hotspotuv_decal_mesh.uv_height_mode = mode
     before = _snapshot()
@@ -74,12 +74,14 @@ def _check_height(obj, mode, scale):
     after = _snapshot()
     assert after["active"] == after["maps"][-1][0]
     assert after["active"].startswith("Scaffold") and not after["maps"][-1][1]
-    assert dict(after, maps=after["maps"][:-1], active=before["active"]) == before
+    # A map of the artist stays as it is. The working map is written again: only its own corners differ.
+    maps = [row for row in before["maps"] if row[0] != "Scaffold"]
+    assert len(maps) == 2 and dict(after, maps=after["maps"][:-1], active=before["active"]) == dict(before, maps=maps)
     uv = [item.uv.copy() for item in obj.data.uv_layers.active.data]
-    for i, z in enumerate((0, 0, 3, 3, 3, 3, 6, 6)):
+    for i, z in enumerate((0, 0, 3, 3, 3, 3, top, top)):
         assert abs(uv[i].y - scale * z) < 1e-5, (mode, i, uv[i], scale * z)
-    for start in (0, 4):
-        for i, length in enumerate((2, 3, 2, 3)):
+    for start, height in ((0, 3), (4, top - 3)):
+        for i, length in enumerate((2, height, 2, height)):
             delta = uv[start + (i + 1) % 4] - uv[start + i]
             assert abs(delta.length - scale * length) < 1e-5, (mode, i, delta.length)
 
@@ -124,11 +126,14 @@ def _run():
     obj = _storeys()
     _check_height(obj, "OFF", 0.25)
     assert obj.data.uv_layers.active.name == "Scaffold"
+    for i in (6, 7):  # the upper storey grows, so the working map has something to change
+        obj.data.vertices[i].co.z += 1
     bpy.ops.ed.undo_push(message="Before height map")
     before = _snapshot()
-    _check_height(obj, "WORLD", 0.25)
+    _check_height(obj, "WORLD", 0.25, top=7)
     bpy.ops.ed.undo_push(message="After height map")
     after = _snapshot()
+    assert after["maps"][:-1] == before["maps"][:-1] and after["maps"][-1] != before["maps"][-1]
     assert bpy.ops.ed.undo() == {"FINISHED"}
     assert _snapshot() == before
     assert bpy.ops.ed.redo() == {"FINISHED"}
