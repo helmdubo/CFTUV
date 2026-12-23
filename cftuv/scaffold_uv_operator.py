@@ -20,7 +20,7 @@ _LINE_NAMES = dict(LINE_SIDE_BENDS="a joint of two walls would turn", LINE_REPAI
     LINE_CLOSED="a ring has no two ends", LINE_ENDS_MEET="both ends lie at one place", LINE_END_FREE="an end has no fixed place",
     LINE_SIDE_FREE="a side beside it has no fixed place", LINE_JOINTS_OUT_OF_ORDER="two joints on it would change places",
     LINE_NOT_STRAIGHT="the island cannot hold it", LINE_CORNER="two lines meet", Straight="a turn as large as a corner",
-    LINE_DEVELOPED_STRIP="a curved wall is unrolled as it is")
+    LINE_DEVELOPED_STRIP="a curved wall is unrolled as it is", RETAINED="it keeps its previous UVs")
 
 
 def home_name(name):
@@ -345,8 +345,9 @@ def _lines(api, mesh, plan, result, info, word):
         joint = max(joint, line.joint_change_percent, key=abs)
         named += (name, lost), ("Straight over", line.corner_vertex_ids)
     wrong = asked.difference(*lines)
-    ends = [v for line in lines for v in {f"v{v}" for edge in line.intersection(word) for v in mesh.edges[int(edge[1:])].vertices}]
-    for name, ids in (*named, ("LINE_CORNER", [v for v in ends if ends.count(v) > 1])):
+    # Two vertices at one place are one end: nobody sees the edge without length between them.
+    ends = sorted((*mesh.vertices[v].co, v) for line in lines for v in {v for edge in line.intersection(word) for v in mesh.edges[int(edge[1:])].vertices})
+    for name, ids in (*named, ("LINE_CORNER", [f"v{a[3]}" for a, b in zip(ends, ends[1:]) if a[:3] == b[:3]])):
         notes.setdefault(name + " on one side" * any({*ids} <= x for x in lines), {}).update((x, None) for x in ids if x in wrong or not wrong)
     notes = [f"{name} {', '.join([*ids][:5])}{f' +{len(ids) - 5} more' * (len(ids) > 5)}: "
              + "; ".join(_LINE_NAMES[x] for x in name.split() if x in _LINE_NAMES) for name, ids in notes.items() if ids]

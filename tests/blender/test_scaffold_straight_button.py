@@ -363,7 +363,8 @@ def refusals(straighten, worked):
     # The island cannot hold the line: with a map it would fall back to its wave, without one it is broken.
     mesh = started(kinked(), sheet(), old=((14, 15), (15, 16)))
     pick(TOP)
-    press(refused=rf"LINE_NOT_STRAIGHT {'RETAINED' if worked else 'BROKEN'} SOURCE_CONTACT_MOVED (e\d+, )+e\d+ \+3 more: the island cannot hold it")
+    press(refused=rf"LINE_NOT_STRAIGHT {'RETAINED' if worked else 'BROKEN'} SOURCE_CONTACT_MOVED (e\d+, )+e\d+ \+3 more: the island cannot hold it"
+          + r"; it keeps its previous UVs" * worked + r"( \||$)")
 
     for domain, kind in (("POINT", "FLOAT"), ("EDGE", "INT"), ("CORNER", "BOOLEAN"), ("FACE", "BOOLEAN"), ("CORNER", "FLOAT_VECTOR"),
                          ("POINT", "FLOAT_COLOR"), ("EDGE", "STRING")):
@@ -489,6 +490,13 @@ def an_edge_without_length():
     press(clear=True)
     bpy.ops.object.mode_set(mode="OBJECT")
     assert nothing not in said(mesh) and len(said(mesh)) == 7
+    # In the middle of the side it parts the word into two lines, and their corner is named by the first of its two vertices.
+    points[7], points[4] = walls()[0][7], points[5]
+    mesh_of((points, *rest))
+    unwrap()
+    pick(TOP)
+    text, _ = press()
+    assert " | 2 straight lines, " in text and " | LINE_CORNER v4: two lines meet" in text, text
 
 
 def bevels_read_from_seams():
@@ -663,7 +671,7 @@ def a_neighbour_that_keeps_its_map(straighten):
         assert off(row) < STRAIGHT and [a == b for a, b in zip(row, front.values())] == [True, False, False, True]
         named = ", ".join(f"e{i}" for i in sorted(edges_of(mesh, TOP[:3])))
         assert level == "WARNING" and " | RETAINED_PREVIOUS_UV Scaffold ['island:1/f3']" in text, text
-        assert f" | LINE_NOT_STRAIGHT RETAINED STORED_QUALITY on one side {named}: the island cannot hold it | " in text, text
+        assert f" | LINE_NOT_STRAIGHT RETAINED STORED_QUALITY on one side {named}: the island cannot hold it; it keeps its previous UVs | " in text, text
 
 
 def tube():

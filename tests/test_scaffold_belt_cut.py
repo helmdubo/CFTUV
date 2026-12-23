@@ -730,7 +730,8 @@ def _line(edges, *, corners=(), at=((0., 0.), (4., .4)), joint=0.):
     return outcome, NS(run_id=key, start=NS(a=at[0][0], b=at[0][1]), end=NS(a=at[1][0], b=at[1][1]))
 
 
-ROAD = NS(edges=[NS(vertices=(i, i + 1)) for i in range(9)])  # the edge e3 goes from v3 to v4
+ROAD = NS(edges=[NS(vertices=(i, i + 1)) for i in range(9)],  # the edge e3 goes from v3 to v4, and both lie at one place
+          vertices=[NS(co=(float(i - (i > 3)), 0., 0.)) for i in range(10)])
 
 
 @pytest.mark.parametrize("rows, inner, asked, laid, notes", [
@@ -751,6 +752,8 @@ ROAD = NS(edges=[NS(vertices=(i, i + 1)) for i in range(9)])  # the edge e3 goes
     (((_line(("e1",)), "", ()), (_line(("e2",)), "", ())), (), "e1 e2", " | 2 straight lines, slope 5.71°",
      ["LINE_CORNER v2: two lines meet"]),
     (((_line(("e1",)), "", ()), (_line(("e2",)), "", ())), (), "e2", " | 2 straight lines, slope 5.71°", []),
+    # An edge without length between them, that nobody sees: they meet at its place, under its first vertex.
+    (((_line(("e4",)), "", ()), (_line(("e2",)), "", ())), (), "e2 e3 e4", " | 2 straight lines, slope 5.71°", ["LINE_CORNER v3: two lines meet"]),
     # What a line cost, and what it passed over.
     (((_line(("e1",), corners=("v7",)), "LINE_REPAIR_LOST", ("f1", "f2")),), (), "e1", " | 1 straight line, slope 5.71°",
      ["LINE_REPAIR_LOST f1, f2: straight, but slopes lost their repair", "Straight over v7: a turn as large as a corner"]),
@@ -759,7 +762,7 @@ ROAD = NS(edges=[NS(vertices=(i, i + 1)) for i in range(9)])  # the edge e3 goes
      ["LINE_END_FREE on one side e1: an end has no fixed place"]),
     # An old word is on the mesh, and no button of this press asked: all its names, and the press goes on.
     (((_line(("e1",)), "LINE_NOT_STRAIGHT", ("RETAINED", "SOURCE_CONTACT_MOVED")),), ("e8",), "", "",
-     ["LINE_INNER_EDGE e8: not on the border of a patch", "LINE_NOT_STRAIGHT RETAINED SOURCE_CONTACT_MOVED e1: the island cannot hold it"]),
+     ["LINE_INNER_EDGE e8: not on the border of a patch", "LINE_NOT_STRAIGHT RETAINED SOURCE_CONTACT_MOVED e1: the island cannot hold it; it keeps its previous UVs"]),
     (((_line(tuple(f"e{i}" for i in range(7))), "LINE_CLOSED", ()),), (), "", "",
      ["LINE_CLOSED e0, e1, e2, e3, e4 +2 more: a ring has no two ends"]),
 ])
@@ -826,7 +829,8 @@ def test_every_name_of_the_core_has_its_words(host):
              for name in re.findall(r'"(LINE_[A-Z_]+)', path.read_text("utf8"))}
     # The reader says the first in full, and the second is of the surface lattice.
     assert names - uv._LINE_NAMES.keys() == {"LINE_ATTRIBUTE_TAKEN", "LINE_LATTICE_REQUIRES_SOURCE"}
-    assert uv._LINE_NAMES.keys() - names == {"LINE_CORNER", "Straight"}  # said by the button itself
+    # Two are said by the button itself, and one is the verdict that LINE_NOT_STRAIGHT brings.
+    assert uv._LINE_NAMES.keys() - names == {"LINE_CORNER", "Straight", "RETAINED"}
 
 
 @pytest.mark.parametrize("name", ["", "LINE_END_FREE"])
