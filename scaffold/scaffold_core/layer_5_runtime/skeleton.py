@@ -107,6 +107,8 @@ class IslandSkeleton:
     # The declared forms this island lays, and the reason of each it cannot lay.
     laid_forms: tuple[DeclaredForm, ...] = ()
     refused_forms: tuple[tuple[str, str], ...] = ()
+    frame_coordinates: Mapping[str, Mapping[str, float]] = field(default_factory=dict)  # axis -> node, if it has a frame
+    released_kind_by_run: Mapping[str, str] = field(default_factory=dict)  # moved by a line of the user (lines.py)
 
 
 @dataclass(frozen=True)
@@ -353,6 +355,7 @@ def _island_skeleton(island, assembly, relations, geometry, lookups, forms=(), *
         fill_run_ids=fill_runs,
         laid_forms=forms,
         refused_forms=refused,
+        frame_coordinates=frame_coordinates if frame_coordinates["AXIS_A"] else {},
     )
     if row_solver is not None and not forms:
         # A row moves within the drift of the common frame, or of the solve itself where the island has no frame.

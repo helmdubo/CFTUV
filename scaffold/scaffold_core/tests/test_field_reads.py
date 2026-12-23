@@ -35,6 +35,7 @@ from scaffold_core.tests.test_layer_5_runtime import DATA
 from scaffold_core.tests.test_mixed_bevels import _infer, _split
 from scaffold_core.tests.test_relief_stations import wall
 from scaffold_core.tests.test_relief_turn import _returns
+from scaffold_core.tests.test_straight_lines import _marked, _three
 from scaffold_core.user_filters.model import FilterOptions
 
 LAYERS = ("layer_0_source", "layer_1_topology", "layer_2_geometry", "layer_3_relations", "layer_4_features")
@@ -47,7 +48,7 @@ UNREAD = {
     # RunBridgedCornerRelation: patch traits. PatchChainShapeRelation: the debug add-on draws the piece and its tilt.
     # PatchChainSpan: the key of a spine step.
     # PatchChainDirectionalEvidence: the run a piece comes from, read by tests.
-    # PatchLattice.supports: the overlay counts them; RunEndpointJunction.source_vertex_id: inspect_nodes.
+    # PatchLattice.supports: the overlay counts them.
     "DISPLAY": {
         "ChainPlane": "deviation extent normal reason",
         "LoopSides": "angle_errors angles length_errors lengths loop opposites reason rectangular",
@@ -60,14 +61,13 @@ UNREAD = {
         "PatchGeometryFacts": "centroid",
         "PatchLattice": "supports",
         "RunBridgedCornerRelation": "id patch_id",
-        "RunEndpointJunction": "source_vertex_id",
         "SurfaceLink": "goes_on plane relation",
     },
     # The lattice the plan does not read yet; the odd cycle and the seed of a support are read by tests alone.
     "CUT-8": {
         "LatticeClosure": "angle residual",
         "LatticeOddCycle": "line_ids relations",
-        "LatticeRelation": "angle dihedral_kind node_id",
+        "LatticeRelation": "dihedral_kind node_id",
         "LatticeSupport": "line_ids odd_cycle seed_line_id",
         "PatchLattice": "relations",
     },
@@ -109,7 +109,7 @@ UNREAD = {
         "SurfaceModel": "id",
     },
 }
-UNREAD_COUNT = 82  # lattice-display S2: the skeleton, rings and defects gone with 17 fields, six more lose their last reader on the button path; dead-unread S2: five fields of layers 3-4 gone, PatchGeometryFacts.patch_id, VertexGeometryFacts.vertex_id, PatchChainGeometryFacts.patch_chain_id gone, FeatureCandidate.id left to the display; 146 of CUT-5; button-s (v6 end rule); CUT-F removed the ladder layout and the feature constraint, CUT-6 the dump with their fields; CUT-8h: Shell.id
+UNREAD_COUNT = 80  # straighten-chain S2: a line of the user reads two; lattice-display S2: the skeleton, rings and defects gone with 17 fields, six more lose their last reader on the button path; dead-unread S2: five fields of layers 3-4 gone, PatchGeometryFacts.patch_id, VertexGeometryFacts.vertex_id, PatchChainGeometryFacts.patch_chain_id gone, FeatureCandidate.id left to the display; 146 of CUT-5; button-s (v6 end rule); CUT-F removed the ladder layout and the feature constraint, CUT-6 the dump with their fields; CUT-8h: Shell.id
 
 TOP = ("pipeline", "layer_5_runtime", "user_filters")
 
@@ -126,9 +126,8 @@ KEPT = {
     # _constraints
     "AxisRow": "already_aligned edge_id extension_edge_id face_id left patch_id right run_id "
         "source_vertex_id vertex_id",
-    # component_by_node layer_5_runtime/axis_solve.py row_groups; unconstrained_components
-    # layer_5_runtime/axis_solve.py align_axis_rows
-    "AxisSolve": "component_by_node unconstrained_components",
+    # unconstrained_components layer_5_runtime/axis_solve.py align_axis_rows
+    "AxisSolve": "unconstrained_components",
     # feature_roles cftuv/scaffold_bevel.py existing_network
     "BevelBinding": "feature_roles",
     # context pipeline/bevel_binding.py bind_bevels
@@ -158,6 +157,10 @@ KEPT = {
     # height layer_5_runtime/relief_fill.py seed_levels; patch_id layer_5_runtime/relief_fill.py seed_levels; source
     # layer_5_runtime/quilt_fill.py _fit p.source; vertex_id layer_5_runtime/relief_fill.py seed_levels
     "LevelAnchor": "height patch_id source vertex_id",
+    # corner_vertex_ids cftuv/scaffold_uv_operator.py _lines; island_id layer_5_runtime/uv_transfer.py read_lines;
+    # joint_change_percent cftuv/scaffold_uv_operator.py _lines; reason layer_5_runtime/lines.py standing_lines; run_ids
+    # layer_5_runtime/lines.py held_sites; source_edge_ids cftuv/scaffold_uv_operator.py _lines
+    "LineOutcome": "corner_vertex_ids island_id joint_change_percent reason run_ids source_edge_ids",
     # openings pipeline/seam_plan.py cycle_proposals
     "PanelRing": "openings",
     # reason: the JSON of the UV graph, pipeline/display/uv_graph.py build_uv_graph (asdict), decision of
@@ -202,11 +205,12 @@ KEPT = {
     "SlopeBand": "axis_source_edge_ids centre_patch_id patch_ids rail_paths released_chain_ids "
         "split_chain_ids split_source_edge_ids stitch_chain_ids stitch_source_edge_ids",
     # diagnostics layer_5_runtime/pins.py _open_slits; line_frame_conflicts layer_5_runtime/strip_development.py
-    # certified_pins; node_frame_mismatches layer_5_runtime/strip_development.py certified_pins;
+    # certified_pins; line_outcomes layer_5_runtime/lines.py standing_lines; node_frame_mismatches
+    # layer_5_runtime/strip_development.py certified_pins;
     # patch_by_source_face pipeline/height_layout.py uphill; residual_max layer_5_runtime/strip_development.py
     # certified_pins; row_diagnostics cftuv/envelope_wall_cut.py solve_rows; skeleton_issues layer_5_runtime/pins.py
     # _check_self_seam_pins; skeleton_vertices layer_5_runtime/pins.py _check_self_seam_pins
-    "SolveResult": "diagnostics line_frame_conflicts node_frame_mismatches patch_by_source_face "
+    "SolveResult": "diagnostics line_frame_conflicts line_outcomes node_frame_mismatches patch_by_source_face "
         "residual_max row_diagnostics skeleton_issues skeleton_vertices",
     # crossings pipeline/relief_stations.py add
     "StationPlan": "crossings",
@@ -242,8 +246,8 @@ UNREAD_TOP = {
         "StitchDecision": "signed_angle_radians",
     },
 }
-UNREAD_TOP_COUNT = 7  # 124 fields the run and the display leave unread
-KEPT_COUNT = 117  # of the 124
+UNREAD_TOP_COUNT = 7  # 130 fields the run and the display leave unread
+KEPT_COUNT = 123  # of the 130
 
 
 def _records(layers=LAYERS):
@@ -291,10 +295,12 @@ def _press_the_button(show=None):
     grid = _grid()
     captures = ("bevel_cases/c_arch_s2.capture.json", "bevel_cases/g_short.capture.json", "artist_walls_006.json",
                 "artist_walls_007.json")
+    walls, tops, _ = _three()  # with the word of the user on their tops
     cases = [(_capture(path), None) for path in captures] + [
         (inferred, _infer(inferred)), (grid, bind_bevels(grid, **REQUEST, authored_faces=frozenset(("f1", "f3")))),
         _curved_input(), (wall(), None), (run_pass_1_relations(run_pass_0(_returns().context.source_snapshot)), None),
         (run_pass_1_relations(run_pass_0(make_perforated_wall_source())), None),
+        (run_pass_1_relations(run_pass_0(_marked(walls, *tops))), None),
     ]
     for context, binding in cases:
         source = context.source_snapshot

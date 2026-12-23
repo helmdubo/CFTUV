@@ -22,6 +22,7 @@ class SourceMarkKind(str, Enum):
     SHARP = "SHARP"
     MATERIAL_BOUNDARY = "MATERIAL_BOUNDARY"
     USER = "USER"
+    STRAIGHT = "STRAIGHT"
 
 
 class SourceFaceStrength(str, Enum):
@@ -45,6 +46,8 @@ FACE_STRENGTH_BY_VALUE = {
     0: SourceFaceStrength.MEDIUM,
     16384: SourceFaceStrength.STRONG,
 }
+# The user's word "these edges lie on one straight line" (DD-57): a boolean per edge.
+STRAIGHT_ATTRIBUTE = "scaffold_straight"
 
 
 @dataclass(frozen=True)

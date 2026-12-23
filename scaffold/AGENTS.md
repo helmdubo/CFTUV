@@ -67,7 +67,7 @@ Rules that the table does not say:
   were removed (G0 v1.30): do not bring them back.
 - Layer 5 reads Layer 4 only through `DeclaredForm` and its records
   (`layer_4_features/form.py`, `form_relations`), and the user-filter stage only through
-  `SeamDirective`. Island assembly also develops a patch by a Layer 4
+  `SeamDirective` and `LineDirective`. Island assembly also develops a patch by a Layer 4
   `Transition` that the plan hands it: never a pin, never a join.
 - The axis solve takes the sign of every equation as given and compares no 3D
   directions.

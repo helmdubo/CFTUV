@@ -2,13 +2,13 @@
 Layer: user filters - model
 
 Rules:
-- Frozen filter model only: options, patch classes, seam directives, snapshot.
+- Frozen filter model only: options, patch classes, seam and line directives, snapshot.
 - The world vertical (FilterOptions.world_up) is a user option of this stage
   and never an input of Layers 1-4; nothing here is written back to them. It
   is a direction in the mesh's own space (the Layer 0 vertex positions).
-- A SeamDirective is the only channel into Layer 5: island assembly reads it
-  to split or join one seam; Layer 5 never reads the patch classes or the
-  world vertical.
+- SeamDirectives and LineDirectives are the only channels into Layer 5: island
+  assembly reads the first to split or join one seam; Layer 5 never reads the
+  patch classes or the world vertical.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from dataclasses import dataclass, replace
 from enum import Enum
 
 from scaffold_core.core.diagnostics import Diagnostic
-from scaffold_core.ids import ChainId, PatchId
+from scaffold_core.ids import ChainId, PatchChainId, PatchId, SourceEdgeId
 
 RULE_WALL_FRAME = "wall axes disagree across the hinge"
 RULE_VERTICAL_APART_FROM_HORIZONTAL = "vertical apart from horizontal"
@@ -115,6 +115,14 @@ class SeamDirective:
 
 
 @dataclass(frozen=True)
+class LineDirective:
+    """The user's word on one side of a Chain: these source edges, in the order of the Chain, lie on a straight line."""
+
+    patch_chain_id: PatchChainId
+    source_edge_ids: tuple[SourceEdgeId, ...]
+
+
+@dataclass(frozen=True)
 class SeamDirectiveChange:
     """A planner may supply, replace or release a directive on one shared seam."""
 
@@ -130,6 +138,7 @@ class FilterSnapshot:
     directives: tuple[SeamDirective, ...] = ()
     diagnostics: tuple[Diagnostic, ...] = ()
     directive_changes: tuple[SeamDirectiveChange, ...] = ()
+    lines: tuple[LineDirective, ...] = ()
 
     def with_directives(self, stage: str, directives: tuple[SeamDirective, ...]) -> FilterSnapshot:
         before = {d.seam: d for d in self.directives}

@@ -13,6 +13,7 @@ from scaffold_core.ids import SourceEdgeId, SourceFaceId, SourceMeshId, SourceVe
 from scaffold_core.layer_0_source.marks import (
     FACE_STRENGTH_ATTRIBUTE,
     FACE_STRENGTH_BY_VALUE,
+    STRAIGHT_ATTRIBUTE,
     SourceMark,
     SourceMarkKind,
 )
@@ -103,6 +104,7 @@ def read_source_mesh_from_blender(context: object, *, include_face_strength: boo
             marks.append(SourceMark(kind=SourceMarkKind.SEAM, target_id=edge_id))
         if getattr(edge, "use_edge_sharp", False):
             marks.append(SourceMark(kind=SourceMarkKind.SHARP, target_id=edge_id))
+    marks.extend(SourceMark(SourceMarkKind.STRAIGHT, SourceEdgeId(f"e{i}")) for i in straight_edge_indices(active_object))
 
     mesh_name = getattr(mesh, "name", "mesh")
     object_name = getattr(active_object, "name", mesh_name)
@@ -138,3 +140,22 @@ def _face_strength_values(mesh: object) -> list[int] | None:
             return None
         return [int(face[layer]) for face in edit_mesh.faces]
     return [int(item.value) for item in attribute.data]
+
+
+def straight_edge_indices(active_object: object) -> list[int]:
+    """The edges the user calls straight. Another attribute under that name is refused: the word would be lost."""
+
+    mesh = active_object.data
+    attribute = getattr(mesh, "attributes", {}).get(STRAIGHT_ATTRIBUTE)
+    if attribute is None:
+        return []
+    if (attribute.domain, attribute.data_type) != ("EDGE", "BOOLEAN"):
+        raise ValueError(f"LINE_ATTRIBUTE_TAKEN {STRAIGHT_ATTRIBUTE} is {attribute.data_type} on {attribute.domain}, "
+                         "not BOOLEAN on EDGE")
+    # In Edit Mode attribute.data is empty, and before Blender 4.5 the edit BMesh shows no boolean layer. The temporary
+    # copy has the word in both modes and the edges of the mesh itself: no modifier and no shape key changes them.
+    try:
+        copied = active_object.to_mesh().attributes[STRAIGHT_ATTRIBUTE]
+        return [index for index, item in enumerate(copied.data) if item.value]
+    finally:
+        active_object.to_mesh_clear()

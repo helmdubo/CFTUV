@@ -4,7 +4,7 @@ Phase start authorized by the user after artist validation of stage-1
 structure (rails/families/junctions/seam verdicts on real meshes).
 Layer 4 v0 exists since plan Slice Y: G5a reads it only through
 DeclaredForm and its records (DD-18, DD-26, slice CUT-F; gate button-s: no second lattice). The user-filter stage exists since plan Slice AH (G0
-DD-55): G5a reads it only through SeamDirective.
+DD-55): G5a reads it only through SeamDirective and LineDirective.
 
 For new constraints and seam decisions, apply
 [From recognition to UV constraints](../architecture/design_decisions.md#from-recognition-to-uv-constraints).
@@ -18,7 +18,7 @@ LocalFaceFan), Layer 3: the mesh lattice (MeshLattice.following and
 direction_by_run, G0 DD-56),
 PatchAdjacency,
 PatchChainDirectionalEvidence.
-User-filter stage (pass 3): FilterSnapshot.directives (SeamDirective) only;
+User-filter stage (pass 3): SeamDirective and LineDirective only;
 never the patch classes or the world vertical.
 ```
 

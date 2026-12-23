@@ -29,16 +29,22 @@ Rules:
 - An inclination within tau of the user angle is a tie: face normals and
   independent neighbours decide it, and a conflict cannot create a seam
   directive. The rounding of a normal decides nothing (rule C).
-- Reads Layers 1-4 read-only and never imports Layer 5.
+- The user's word on single edges (DD-57), with or without a world_up: one
+  LineDirective per use of a Chain with marked edges, and the marked edges
+  only. Of two uses with exactly one VERTICAL patch the wall is meant.
+- Reads Layers 1-4 and the edge marks of Layer 0 read-only, never imports Layer 5.
 """
 
 from __future__ import annotations
 
+from dataclasses import replace
 from math import acos, cos, degrees, radians
 
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
-from scaffold_core.layer_2_geometry.measures import EPSILON, cross, dot, length, normalize
+from scaffold_core.layer_0_source.marks import SourceMarkKind
+from scaffold_core.layer_2_geometry.measures import EPSILON, cross, dot, length, normalize, vertex_vector
 from scaffold_core.layer_3_relations.model import DihedralKind
+from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
 from scaffold_core.layer_3_relations.roundoff import structural_match, uncertain_near
 from scaffold_core.layer_4_features.model import (
     BevelCornerKind,
@@ -54,6 +60,7 @@ from scaffold_core.user_filters.model import (
     RULE_WALL_FRAME,
     FilterOptions,
     FilterSnapshot,
+    LineDirective,
     PatchClass,
     PatchClassRecord,
     PatchClassRule,
@@ -311,6 +318,28 @@ def build_filter_snapshot(topology, geometry, relations, features, options: Filt
         directives=tuple(directives),
         diagnostics=tuple(diagnostics),
     )
+
+
+def with_line_directives(filters: FilterSnapshot, source, topology) -> FilterSnapshot:
+    """The marked edges of every Chain and the side they are meant on. A marked edge on no Chain is named.
+    An edge without length has no direction, no run holds it, and it is asked nothing."""
+
+    marked = dict.fromkeys(m.target_id for m in source.marks if m.kind is SourceMarkKind.STRAIGHT and m.value
+                           and any(normalize(vertex_vector(source.vertices, *source.edges[m.target_id].vertex_ids))))
+    walls = {r.patch_id for r in filters.patch_classes if r.patch_class is PatchClass.VERTICAL}
+    lines, on_chains = [], set()
+    for chain_id, sides in build_chain_patch_chain_incidence_index(topology).items():
+        edges = tuple(e for e in topology.chains[chain_id].source_edge_ids if e in marked)
+        on_chains.update(edges)
+        wall = [use for use in sides if use.patch_id in walls]
+        if len(sides) == 2 and wall:
+            sides = wall
+        lines += [LineDirective(use.id, edges) for use in sides if edges]
+    notes = filters.diagnostics
+    if inner := tuple(e for e in marked if e not in on_chains):
+        notes += (Diagnostic("LINE_INNER_EDGE", DiagnosticSeverity.WARNING, "Edges called straight lie on no Chain",
+                             "user_filters.with_line_directives", inner),)
+    return replace(filters, lines=tuple(lines), diagnostics=notes)
 
 
 def _inner_corners(topology, geometry, relations, features, records, up, limit):

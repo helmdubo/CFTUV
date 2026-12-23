@@ -4,7 +4,7 @@ import hashlib
 import re
 from array import array
 from dataclasses import asdict, replace
-from math import fsum, isfinite
+from math import atan2, degrees, fsum, isfinite
 
 import bpy
 from mathutils import Vector
@@ -15,6 +15,12 @@ from .envelope_wall_records import RECORDS, follow_unwrap
 
 
 _MAP_MODES = "_cftuv_scaffold_modes_v1"
+_LINE_NAMES = dict(LINE_SIDE_BENDS="a joint of two walls would turn", LINE_REPAIR_LOST="straight, but slopes lost their repair",
+    LINE_INNER_EDGE="not on the border of a patch", LINE_PARTIAL_RUN="a part of a straight side", LINE_BRANCHES="the line forks",
+    LINE_CLOSED="a ring has no two ends", LINE_ENDS_MEET="both ends lie at one place", LINE_END_FREE="an end has no fixed place",
+    LINE_SIDE_FREE="a side beside it has no fixed place", LINE_JOINTS_OUT_OF_ORDER="two joints on it would change places",
+    LINE_NOT_STRAIGHT="the island cannot hold it", LINE_CORNER="two lines meet", Straight="a turn as large as a corner",
+    LINE_DEVELOPED_STRIP="a curved wall is unrolled as it is", RETAINED="it keeps its previous UVs")
 
 
 def home_name(name):
@@ -93,7 +99,7 @@ def _relations(context, api, roles, warnings, review=None, source=None):
     return base, scaffold_bevel.status(binding, roles, added), binding
 
 
-def _build(context, straighten_strips, *, capture=None):
+def _build(context, straighten_strips, *, capture=None, word=()):
     from .envelope_production_operator import _session
 
     obj = context.active_object
@@ -107,7 +113,7 @@ def _build(context, straighten_strips, *, capture=None):
     if capture is not None:
         from .scaffold_bevel import UVTrace
         trace = UVTrace(capture)
-    return _unwrap(context, straighten_strips, trace)
+    return _unwrap(context, straighten_strips, trace, word)
 
 
 def with_bevel_roles(context, action, *, trace=None):
@@ -234,7 +240,7 @@ def _verify(api, mesh, plan, result, info, notes, trace):
                 print(f"[CFTUV][Scaffold] {info['guide_notes'][-1]}")
                 continue
             bad.remove(key)
-            retained[key] = dict(flipped=fill.flipped, collapsed=fill.collapsed,
+            retained[key] = dict(face=_bad_face(result, key, fill), flipped=fill.flipped, collapsed=fill.collapsed,
                                  reason=errors.get(key, "QUILT_INVALID_UV"))
             charts[key] = dict(aligned=False, reason="RETAINED_PREVIOUS_UV")
         if retained and info.get("layout"):
@@ -272,7 +278,7 @@ def _verify(api, mesh, plan, result, info, notes, trace):
     info["self_seams"] = api.read_self_seams(mesh, result)
     issues = _quality_warnings(records, info["self_seams"])
     if retained:
-        issues.insert(0, f"Partial unwrap | RETAINED_PREVIOUS_UV {prior} {sorted(retained)}")
+        issues.insert(0, f"Partial unwrap | RETAINED_PREVIOUS_UV {prior} " + str([f"{key}/{row['face']}" for key, row in sorted(retained.items())]))
     if trace is not None:
         trace.measure(peak=max(q.stretch_max for q in quality.values()),
                       max_island_p95=max(q.stretch_p95 for q in quality.values()),
@@ -286,7 +292,13 @@ def _verify(api, mesh, plan, result, info, notes, trace):
             ("Overlapping face pairs across patches", between)) if count]
 
 
-def _placed(api, mesh, plan, result, info, name, working, scale, density):
+def _said_straight(filters):
+    """The edges with the word that the core knows: on a Chain, and inside a patch, where a line may have lain before."""
+    inner = [d.entity_ids for d in filters.diagnostics if d.code == "LINE_INNER_EDGE"]
+    return {edge for edges in (*(line.source_edge_ids for line in filters.lines), *inner) for edge in edges}
+
+
+def _placed(api, mesh, plan, result, info, name, working, scale, density, cleared):
     """What the home and the map will hold, by attribute, and what the report says of the place. Writes nothing."""
     def rows(key, width):
         points = list(zip(*[iter(_read(mesh, key))] * width))
@@ -295,10 +307,11 @@ def _placed(api, mesh, plan, result, info, name, working, scale, density):
     placed, hidden = rows(name, 2), home_name(working or name)
     home, notes = {f: [(*p, scale) for p in row] for f, row in placed.items()}, ()
     if working is not None:
+        word = _said_straight(plan.context.filter_snapshot).union(cleared)
         placed, home, notes = api.place(
             plan.context.source_snapshot, result, {key: row["aligned"] for key, row in info["layout"]["charts"].items()},
             placed, rows(working, 2), rows(hidden, 3), {f"f{p.index}": p.area for p in mesh.polygons}, scale,
-            retained=[key for key, row in info["quality"].items() if row["verdict"] == "RETAINED"], density=density)
+            retained=[key for key, row in info["quality"].items() if row["verdict"] == "RETAINED"], density=density, word=word)
     elif hidden in mesh.attributes and hidden not in _homes(mesh):
         raise ValueError(f"SCAFFOLD_UV_HOME_NAME_TAKEN {hidden}")
     return {key: array("f", [x for p in mesh.polygons for point in table[f"f{p.index}"] for x in point])
@@ -320,6 +333,36 @@ def _place_lines(notes):
     scales = [f"{detail:.3g}" for code, _, detail in notes if code == "PLACE_SCALED"]
     return lines, "".join(f" | scale ×{s} on {scales.count(s)} placed islands"  # Bevel and Inset blur the scale of the home
                           for s in dict.fromkeys(scales) if s != "1")
+
+
+def _lines(read, mesh, plan, result, word, torn=()):
+    """The straight lines as read from the map, for the status and by name. An edge of the word on none is a refusal, that
+    begins with the broken quilts of the word."""
+    lines, slopes, joint, notes = [], [], 0., {}
+    filters = plan.context.filter_snapshot
+    named = [(d.code, d.entity_ids) for d in filters.diagnostics if d.code == "LINE_INNER_EDGE"]
+    asked = _said_straight(filters).intersection(word)
+    if word and not asked:
+        raise ValueError("LINE_NO_EDGES the selected edges have no length")
+    named += [(" ".join((name, *about)), line.source_edge_ids) for line, name, about in read if name not in ("", "LINE_REPAIR_LOST")]
+    for line, name, lost in (row for row in read if row[1] in ("", "LINE_REPAIR_LOST")):
+        edges = {*line.source_edge_ids}  # the word on both sides of a sewn seam is one line
+        lines = [x for x in lines if not x & edges] + [edges.union(*(x for x in lines if x & edges))]
+        run = next(run for quilt in result.constraints for run in quilt.runs if run.run_id == line.run_ids[0])
+        slopes.append(degrees(atan2(*sorted((abs(run.end.a - run.start.a), abs(run.end.b - run.start.b))))))
+        joint = max(joint, line.joint_change_percent, key=abs)
+        named += (name, lost), ("Straight over", line.corner_vertex_ids)
+    wrong = asked.difference(*lines)
+    # Two vertices at one place are one end: nobody sees the edge without length between them.
+    ends = sorted((*mesh.vertices[v].co, v) for line in lines for v in {v for edge in line.intersection(word) for v in mesh.edges[int(edge[1:])].vertices})
+    for name, ids in (*named, ("LINE_CORNER", [f"v{a[3]}" for a, b in zip(ends, ends[1:]) if a[:3] == b[:3]])):
+        notes.setdefault(name + " on one side" * any({*ids} <= x for x in lines), {}).update((x, None) for x in ids if x in wrong or not wrong)
+    notes = [f"{name} {', '.join([*ids][:5])}{f' +{len(ids) - 5} more' * (len(ids) > 5)}: "
+             + "; ".join(_LINE_NAMES[x] for x in name.split() if x in _LINE_NAMES) for name, ids in notes.items() if ids]
+    if wrong:
+        raise ValueError(" | ".join([*torn, *notes]))
+    changed = f", a joint {joint:+.1f}%" if round(joint, 1) else ""
+    return f" | {len(lines)} straight line{'s' * (len(lines) > 1)}, {max(slopes):.2f}° off the UV axis{changed}" if lines else "", notes
 
 
 def _show(mesh, active, render, attribute):
@@ -370,7 +413,7 @@ def _prepare(context, straighten_strips, *, trace=None, inspection_api=None):
     return with_bevel_roles(context, read, trace=trace)
 
 
-def _unwrap(context, straighten_strips, trace):
+def _unwrap(context, straighten_strips, trace, word=()):
     obj = context.active_object
     mesh = obj.data
     _, scale = bridge.height_settings(context)
@@ -414,7 +457,16 @@ def _unwrap(context, straighten_strips, trace):
         if curved:
             warnings.append(f"{len(curved)} strips not straightened: {', '.join(curved[:3])}")
         issues = _verify(api, mesh, plan, result, info, notes, trace)
-        written, (lines, scaled) = _placed(api, mesh, plan, result, info, name, working, scale, density)
+        read = api.read_lines(mesh, result, info) if result.line_outcomes else ()
+        asked = {edge for edge in word if word[edge]}
+        torn = _broken_lines({line.island_id: info["quality"][line.island_id] for line in result.line_outcomes
+                              if asked.intersection(line.source_edge_ids)})
+        laid, named = _lines(read, mesh, plan, result, asked, torn=torn)
+        if torn:  # After the other button this quilt has a map to keep, and the line stands on the other side of its seam.
+            raise ValueError(" | ".join(torn + ["Unwrap first, then Straighten"] * (working is None)))
+        written, (lines, scaled) = _placed(api, mesh, plan, result, info, name, working, scale, density,
+                                           [edge for edge in word if not word[edge]])
+        lines, scaled = lines + named, laid + scaled
         broken = _broken_lines(info["quality"])
         warnings[:0] = broken + lines
         warnings.extend(issues)
@@ -479,6 +531,36 @@ class HOTSPOTUV_OT_UnwrapScaffold(bpy.types.Operator):
         except Exception as exc:
             hint = " Review bevel roles and seams." if str(exc).startswith("BEVEL_BIND_") else ""
             self.report({"ERROR"}, f"Scaffold UV failed. {exc}{hint}")
+            return {"CANCELLED"}
+        self.report({level}, status)
+        return {"FINISHED"}
+
+
+class HOTSPOTUV_OT_ScaffoldStraight(bpy.types.Operator):
+    bl_idname = "hotspotuv.scaffold_straight"
+    bl_label = "Straighten Edges"
+    bl_description = "Unwrap the mesh again with the selected edges on one straight line. Every later unwrap keeps it, until Clear"
+    bl_options = {"UNDO"}
+    clear: bpy.props.BoolProperty(options={"HIDDEN", "SKIP_SAVE"})
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == "EDIT_MESH"
+
+    def execute(self, context):
+        import bmesh
+        from .scaffold_word import press_word
+        try:
+            edges = [i for i, edge in enumerate(bmesh.from_edit_mesh(context.active_object.data).edges) if edge.select]
+            if len({*context.objects_in_mode, *(o for o in context.selected_objects if o.type == "MESH")}) != 1 or not edges:
+                raise ValueError("LINE_NO_EDGES select edges of one mesh, and no other mesh object")
+            api = bridge._scaffold(bands=True)
+            if self.clear and not (edges := [*{*edges}.intersection(api.said_straight(context.active_object))]):
+                raise ValueError("LINE_NO_WORD no selected edge is called straight")
+            status, level = press_word(context, api.straight, "BOOLEAN", "EDGE", dict.fromkeys(edges, not self.clear),
+                                       word={f"e{i}": not self.clear for i in edges})
+        except Exception as exc:
+            self.report({"ERROR"}, f"{'Clear' if self.clear else 'Straighten'} changed nothing. {str(exc) or type(exc).__name__}")
             return {"CANCELLED"}
         self.report({level}, status)
         return {"FINISHED"}
