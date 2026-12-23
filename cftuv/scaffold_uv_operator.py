@@ -19,7 +19,8 @@ _LINE_NAMES = dict(LINE_SIDE_BENDS="a joint of two walls would turn", LINE_REPAI
     LINE_INNER_EDGE="not on the border of a patch", LINE_PARTIAL_RUN="a part of a straight side", LINE_BRANCHES="the line forks",
     LINE_CLOSED="a ring has no two ends", LINE_ENDS_MEET="both ends lie at one place", LINE_END_FREE="an end has no fixed place",
     LINE_SIDE_FREE="a side beside it has no fixed place", LINE_JOINTS_OUT_OF_ORDER="two joints on it would change places",
-    LINE_NOT_STRAIGHT="the island cannot hold it", LINE_CORNER="two lines meet", Straight="a turn as large as a corner")
+    LINE_NOT_STRAIGHT="the island cannot hold it", LINE_CORNER="two lines meet", Straight="a turn as large as a corner",
+    LINE_DEVELOPED_STRIP="a curved wall is unrolled as it is")
 
 
 def home_name(name):

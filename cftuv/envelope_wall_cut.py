@@ -164,7 +164,7 @@ def _plan(obj, bm, indices, *, mode="OFF", source=None):
     if (not set(indices).issubset(wall.cut) or set(plan.result.patch_by_source_face) != {f"f{i}" for i in wall.faces}
             or any(bm.faces[i].hide for i in wall.faces)):
         raise ValueError("WALL_CUT_INCOMPLETE_SCOPE")
-    return plan.result, wall, identity
+    return plan, wall, identity
 
 
 def _follower(source, previous):
@@ -352,6 +352,7 @@ def _commit(context, source, bm, result, wall, identity, create_decal, layout=No
 def move(context, *, create_decal):
     from .envelope_production_operator import _session
     from .envelope_resident_history import detach
+    from .scaffold_uv_operator import _lines
 
     source, bm, indices = _source(context)
     controller = _session(context)
@@ -359,7 +360,8 @@ def move(context, *, create_decal):
         raise ValueError("REOPEN_WIDTH_BUSY")
     mode, scale = height_settings(context)
     metric = _metric_source(source)
-    result, wall, identity = _plan(source, bm, indices, mode=mode, source=metric)
+    plan, wall, identity = _plan(source, bm, indices, mode=mode, source=metric)
+    result = plan.result
     layout = _scaffold().layout(metric, result, mode=mode, matrix_world=_IDENTITY, scale=scale)
     stage, info = _commit(context, source, bm, result, wall, identity, create_decal, layout)
 
@@ -373,7 +375,10 @@ def move(context, *, create_decal):
         finally:
             controller.width_build = None
     status = f"Wall UV updated on {len(wall.faces)} faces, linked decals updated: {int(stage is not None)}"
-    return status + layout_status(info), warnings
+    # Nothing after the solve moves a pin of this map, so a line lies as solved.
+    solved = SimpleNamespace(read_lines=lambda *_: [(line, line.reason, ()) for line in result.line_outcomes])
+    laid, named = _lines(solved, source.data, plan, result, info, {})
+    return status + laid + layout_status(info), warnings + named
 
 
 def layout_status(info):

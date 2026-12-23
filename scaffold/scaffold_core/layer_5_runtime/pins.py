@@ -179,10 +179,12 @@ def _solve_assembly(context, topology: QuiltTopology, relations, rigidity, struc
     skeletons = build_island_skeletons(
         context, assembly, relations, rigidity, row_solver=solve_rows if structural_rows else None, development=development
     )
-    line_outcomes = ()
-    if development is None and context.filter_snapshot and context.filter_snapshot.lines:
-        skeletons, line_outcomes = lay_lines(
-            skeletons, context.filter_snapshot.lines, relations, evidence_by_id, topology.stitched_chain_ids)
+    line_outcomes, lines = (), context.filter_snapshot.lines if context.filter_snapshot else ()
+    if lines and development is None:
+        skeletons, line_outcomes = lay_lines(skeletons, lines, relations, evidence_by_id, topology.stitched_chain_ids)
+    elif lines:  # the unrolled strip keeps its measured shape
+        line_outcomes = tuple(LineOutcome(skeletons[0].island_id, (context.topology_snapshot.patch_chains[
+            line.patch_chain_id].patch_id,), line.source_edge_ids, (), "LINE_DEVELOPED_STRIP", ()) for line in lines)
     for skeleton in skeletons:
         residual_max = max(residual_max, skeleton.axis_a.residual_max, skeleton.axis_b.residual_max)
         diagnostics.extend(skeleton.diagnostics)

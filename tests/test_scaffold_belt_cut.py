@@ -796,8 +796,8 @@ def test_every_name_of_the_core_has_its_words(host):
     import re
     from cftuv import scaffold_uv_operator as uv
     core = Path(__file__).parents[1] / "scaffold" / "scaffold_core"
-    names = {"LINE_SIDE_BENDS"} | {name for path in core.rglob("*.py") if "tests" not in path.parts  # until the merge with S2
-                                   for name in re.findall(r'"(LINE_[A-Z_]+)', path.read_text("utf8"))}
+    names = {name for path in core.rglob("*.py") if "tests" not in path.parts
+             for name in re.findall(r'"(LINE_[A-Z_]+)', path.read_text("utf8"))}
     # The reader says the first in full, and the second is of the surface lattice.
     assert names - uv._LINE_NAMES.keys() == {"LINE_ATTRIBUTE_TAKEN", "LINE_LATTICE_REQUIRES_SOURCE"}
     assert uv._LINE_NAMES.keys() - names == {"LINE_CORNER", "Straight"}  # said by the button itself

@@ -24,6 +24,7 @@ from scaffold_core.layer_5_runtime.islands import is_rigid_seam, seam_rigidity
 from scaffold_core.layer_5_runtime.pins import SolveResult, run_skeleton_solve
 from scaffold_core.pipeline.context import PipelineContext
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
+from scaffold_core.user_filters.build import with_line_directives
 from scaffold_core.user_filters.model import (
     RULE_USER_CUT, FilterOptions, PatchClass, SeamDirective, SeamDirectiveKind,
 )
@@ -201,7 +202,9 @@ def _local_context(context, seam, patches, chains, cycle):
     split = SeamDirective(seam.chain_id, seam.first_patch_id, seam.second_patch_id, SeamDirectiveKind.SPLIT,
                           RULE_USER_CUT)
     directives = tuple(d for d in filters.directives if d.chain_id in chains and d.chain_id != seam.chain_id)
-    return replace(local, filter_snapshot=filters.with_directives("wall_cut", (*directives, split))), rim
+    filters = filters.with_directives("wall_cut", (*directives, split))
+    # The rim has other sides here than beside the caps, so the lines of the user are read again.
+    return replace(local, filter_snapshot=with_line_directives(filters, local.source_snapshot, model)), rim
 
 
 def _validate(result, chain, patches, chains):

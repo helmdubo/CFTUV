@@ -31,7 +31,7 @@ from scaffold_core.tests.fixtures.planning import plan_quilts
 from scaffold_core.tests.fixtures.quad_ladders import make_quad_grid_with_inner_seam_source
 from scaffold_core.tests.fixtures.run_corner_sheets import _sheet
 from scaffold_core.tests.test_bevel_joins import _orders
-from scaffold_core.tests.test_developable_cut import _local, _subdivided
+from scaffold_core.tests.test_developable_cut import _local, _subdivided, _tube
 from scaffold_core.tests.test_filter_switches import UP
 from scaffold_core.tests.test_lattice_invariance import moved, turned
 from scaffold_core.tests.test_layer_4_bevels import _permuted
@@ -909,15 +909,19 @@ def test_a_directive_for_a_side_outside_the_solve_and_a_slit_raise_nothing():
     assert len(slit) == 1 and set(_reasons(result)) == {""} and result.vertices == base.vertices
 
 
-def test_the_strip_that_a_wall_cut_develops_reads_no_line():
-    # The strip keeps the vertex u of its rim 1 mm off the line, as measured: a path there would be called laid and is not.
+@pytest.mark.parametrize("make", (_tube, _subdivided))
+def test_the_strip_that_a_wall_cut_develops_names_every_side_with_the_word(make):
+    """The ordinary solve tears both meshes at their curved walls (WALL_CUT_STITCH_REFUSED), so the word cannot ask for it."""
     cut = "chain:e_b0_t0"
-    bare, marked = (_local(source) for source in (_subdivided(), _word_on_all(_subdivided())))
-    assert marked.filter_snapshot.lines and not bare.filter_snapshot.lines
-    assert pins.run_skeleton_solve(marked).line_outcomes
-    result = pins.run_skeleton_solve(marked, developable_cut=cut)
+    bare, marked = (_local(source) for source in (make(), _word_on_all(make())))
+    lines = marked.filter_snapshot.lines
+    assert lines and not bare.filter_snapshot.lines and pins.run_skeleton_solve(marked).line_outcomes
+    result, plain = (pins.run_skeleton_solve(context, developable_cut=cut) for context in (marked, bare))
     assert [skeleton.frame for skeleton in result.skeletons] == ["DEVELOPED_STRIP"]
-    assert result.vertices and result == pins.run_skeleton_solve(bare, developable_cut=cut)
+    assert result.vertices and result.constraints == plain.constraints and replace(result, line_outcomes=()) == plain
+    owner = marked.topology_snapshot.patch_chains
+    assert [(o.patch_ids, o.source_edge_ids, o.run_ids, o.reason) for o in result.line_outcomes] == [
+        ((owner[line.patch_chain_id].patch_id,), line.source_edge_ids, (), "LINE_DEVELOPED_STRIP") for line in lines]
 
 
 def _word_on_all(source):

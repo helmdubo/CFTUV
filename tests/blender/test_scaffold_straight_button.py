@@ -2,7 +2,7 @@
 
 from contextlib import redirect_stdout
 import io
-from math import atan2, degrees, dist
+from math import atan2, cos, degrees, dist, pi, sin
 from pathlib import Path
 import re
 import sys
@@ -606,6 +606,39 @@ def the_cut_of_a_wall(straighten):
     assert move(3) > WAVE and said(mesh) == []
 
 
+def tube():
+    """Eight strips of one quad round a pipe. Two pairs of them are curved walls, that only the unrolled strip holds together."""
+    points = [(cos(k * pi / 4), sin(k * pi / 4), z) for k in range(8) for z in (0., {2: 3.3, 3: 2.8}.get(k, 3.))]
+    faces = [(2 * k, (2 * k + 2) % 16, (2 * k + 3) % 16, 2 * k + 1) for k in range(8)]
+    return shell(points, faces, [(2 * k, 2 * k + 1) for k in (0, 1, 4, 5)])
+
+
+def the_move_names_every_line_that_it_did_not_lay():
+    def move(cut, tops, first, word):
+        bpy.ops.object.mode_set(mode="OBJECT")
+        mesh = bpy.context.active_object.data
+        if NAME not in mesh.attributes:
+            mesh.attributes.new(NAME, "BOOLEAN", "EDGE")
+        for i in edges_of(mesh, word):
+            mesh.attributes[NAME].data[i].value = True
+        pick([cut])
+        assert bpy.ops.hotspotuv.move_wall_cut("EXEC_DEFAULT", True, confirmed=True) == {"FINISHED"}
+        return bpy.context.scene.hotspotuv_decal_mesh.status, off(places(mesh, tops, first))
+
+    mesh_of(ring())
+    unwrap()
+    tops = [4 * i + 3 for i in range(9)]
+    half = [(4 * i + 3, 4 * i + 7) for i in range(8, 12)]  # of the flat top of the second wall
+    status, wave = move((65, 66), tops, range(24), half)
+    assert wave > WAVE and " LINE_PARTIAL_RUN e" in status and "straight line" not in status, status
+    status, wave = move((97, 98), tops, range(24), RING_TOP)
+    assert wave < STRAIGHT and " | 1 straight line, slope 0.00\N{DEGREE SIGN}" in status and " LINE_PARTIAL_RUN e" in status, status
+    mesh_of(tube())
+    unwrap()
+    status, wave = move((0, 1), [3, 5, 7, 9], (1, 2, 3), [(3, 5), (5, 7), (7, 9)])
+    assert wave > WAVE and " LINE_DEVELOPED_STRIP e" in status and "straight line" not in status, status
+
+
 def run():
     assert bpy.app.background
     cftuv.register()
@@ -617,6 +650,7 @@ def run():
         for worked in MODES:
             refusals(straighten, worked)
         the_cut_of_a_wall(straighten)
+    the_move_names_every_line_that_it_did_not_lay()
     exactly_the_selected_edges()
     one_mesh_at_a_time()
     status()

@@ -105,10 +105,10 @@ def _move(source, manual, corner, target=None):
     sibling = reopen._identities([manual]), reopen._state(manual)
     previous = target[reopen.RECIPE] if target else None
     obj, bm, indices = action._source(bpy.context)
-    result, scope, _ = action._plan(obj, bm, indices)
+    plan, scope, _ = action._plan(obj, bm, indices)
     assert scope.cut == indices and len(scope.chains) == 5 and set(scope.faces) == set(range(8))
     rims = {f"e{e.index}" for e in bm.edges if any(f.index in CAPS for f in e.link_faces)}
-    assert result.uv_cut_source_edge_ids == rims | {f"e{indices[0]}"}
+    assert plan.result.uv_cut_source_edge_ids == rims | {f"e{indices[0]}"}
     assert bpy.ops.hotspotuv.move_wall_cut(confirmed=True, create_decal=target is None) == {"FINISHED"}
     bpy.context.view_layer.update()
     wall._same(wall._source_state(source, (2, 0)), before)
