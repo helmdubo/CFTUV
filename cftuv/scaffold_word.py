@@ -1,0 +1,40 @@
+"""A word of the user on the mesh and the press that answers it, in one step: both or neither."""
+
+import bpy
+
+from . import envelope_wall_cut as bridge, scaffold_uv_operator as uv
+
+
+def press_word(context, name, kind, domain, values, **options):
+    """From Edit Mode: write the word, a value by index, and press the button of the working map. Returns what the press says.
+
+    The options go to the build as they are. A refusal leaves the word, the map, its home and the mode as they were."""
+    obj = context.active_object
+    attributes = obj.data.attributes
+    # Blender takes every selected mesh into Edit Mode.
+    others = [o for o in context.view_layer.objects if o != obj and o.select_get()]
+    active = attributes.active.name if attributes.active else ""
+    try:
+        bpy.ops.object.mode_set(mode="OBJECT")
+        before = [item.value for item in attributes[name].data] if name in attributes else None
+        try:
+            if before is not None or any(values.values()):
+                data = (attributes.get(name) or attributes.new(name, kind, domain)).data
+                for index, value in values.items():
+                    data[index].value = value
+            said = uv._build(context, uv.inspection_mode(obj.data), **options)
+        except BaseException:  # By name: a reference is stale once another attribute comes or goes.
+            if before is not None:
+                attributes[name].data.foreach_set("value", before)
+            elif name in attributes:
+                attributes.remove(attributes[name])
+            raise
+    finally:
+        for other in others:
+            other.select_set(False)
+        bpy.ops.object.mode_set(mode="EDIT")
+        for other in others:
+            other.select_set(True)
+        uv._show(obj.data, None, None, active)  # by its number Blender finds another one in the other mode
+    bridge._include_mesh_record_in_undo()
+    return said
