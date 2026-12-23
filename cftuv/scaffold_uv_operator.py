@@ -331,7 +331,12 @@ def _place_lines(notes):
 def _lines(api, mesh, plan, result, info, word):
     """The straight lines as the temporary map has them, for the status and by name. An edge of the word on none is a refusal."""
     read, lines, slopes, notes = api.read_lines(mesh, result, info) if result.line_outcomes else (), [], [], {}
-    named = [(d.code, d.entity_ids) for d in plan.context.filter_snapshot.diagnostics if d.code == "LINE_INNER_EDGE"]
+    filters = plan.context.filter_snapshot
+    named = [(d.code, d.entity_ids) for d in filters.diagnostics if d.code == "LINE_INNER_EDGE"]
+    said = {edge for edge in word if word[edge]}
+    asked = said.intersection(e for ids in (*(x.source_edge_ids for x in filters.lines), *(ids for _, ids in named)) for e in ids)
+    if said and not asked:
+        raise ValueError("LINE_NO_EDGES the selected edges have no length")
     named += [(" ".join((name, *about)), line.source_edge_ids) for line, name, about in read if name not in ("", "LINE_REPAIR_LOST")]
     for line, name, lost in (row for row in read if row[1] in ("", "LINE_REPAIR_LOST")):
         edges = {*line.source_edge_ids}  # the word on both sides of a sewn seam is one line
@@ -339,7 +344,7 @@ def _lines(api, mesh, plan, result, info, word):
         run = next(run for quilt in result.constraints for run in quilt.runs if run.run_id == line.run_ids[0])
         slopes.append(degrees(atan2(*sorted((abs(run.end.a - run.start.a), abs(run.end.b - run.start.b))))))
         named += (name, lost), ("Straight over", line.corner_vertex_ids)
-    wrong = {edge for edge in word if word[edge]}.difference(*lines)
+    wrong = asked.difference(*lines)
     ends = [v for line in lines for v in {f"v{v}" for edge in line.intersection(word) for v in mesh.edges[int(edge[1:])].vertices}]
     for name, ids in (*named, ("LINE_CORNER", [v for v in ends if ends.count(v) > 1])):
         notes.setdefault(name + " on one side" * any({*ids} <= x for x in lines), {}).update((x, None) for x in ids if x in wrong or not wrong)
@@ -542,7 +547,7 @@ class HOTSPOTUV_OT_ScaffoldStraight(bpy.types.Operator):
             bpy.ops.object.mode_set(mode="OBJECT")
             status, level = _build(context, inspection_mode(mesh), word={f"e{e.index}": not self.clear for e in mesh.edges if e.select})
         except Exception as exc:
-            self.report({"ERROR"}, f"{'Clear' if self.clear else 'Straighten'} changed nothing. {exc}")
+            self.report({"ERROR"}, f"{'Clear' if self.clear else 'Straighten'} changed nothing. {str(exc) or type(exc).__name__}")
             return {"CANCELLED"}
         finally:
             bpy.ops.object.mode_set(mode="EDIT")

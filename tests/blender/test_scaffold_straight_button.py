@@ -462,6 +462,24 @@ def status():
         assert said(mesh) == [lone]
 
 
+def an_edge_without_length():
+    """Nobody sees it, so no refusal may rest on it."""
+    points, *rest = walls()
+    points[7] = points[8]
+    mesh = mesh_of((points, *rest)).data
+    unwrap()
+    nothing, = edges_of(mesh, [(7, 8)])
+    pick(TOP)
+    text, _ = press()
+    assert f"e{nothing}" not in text and " | 1 straight line, " in text and "LINE_" not in text, text
+    assert off(places(mesh, range(9), range(8))) < STRAIGHT
+    pick([(7, 8)])
+    press(refused="LINE_NO_EDGES the selected edges have no length")
+    press(clear=True)
+    bpy.ops.object.mode_set(mode="OBJECT")
+    assert nothing not in said(mesh) and len(said(mesh)) == 7
+
+
 def bevels_read_from_seams():
     """The same press when the native analysis answers, and its roles are reviewed on the source of the press."""
     empty = frozenset()
@@ -652,6 +670,7 @@ def run():
         the_cut_of_a_wall(straighten)
     the_move_names_every_line_that_it_did_not_lay()
     exactly_the_selected_edges()
+    an_edge_without_length()
     one_mesh_at_a_time()
     status()
     bevels_read_from_seams()

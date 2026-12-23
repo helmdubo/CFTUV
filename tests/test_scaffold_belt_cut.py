@@ -5,7 +5,7 @@ from hashlib import blake2s
 import json
 import sys
 from types import SimpleNamespace as NS
-from unittest.mock import MagicMock, Mock
+from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
@@ -165,7 +165,7 @@ def host(monkeypatch):
         plan = NS(context=joined if binding else raw, binding=binding, belt=belt, route=route, axes=axes, walls=walls,
                   belt_cuts=(belt,) if belt else (), belt_anchors=belt.anchors if belt else (),
                   belt_islands=("main", "end") if belt else (), checked=frozenset(checked))
-        plan.context.filter_snapshot = NS(diagnostics=())
+        plan.context.filter_snapshot = NS(diagnostics=(), lines=())
         constraints = (NS(island_id="profile", profile_rows=("row",) if case == "profile" else ()),)
         result = NS(form_outcomes=(), diagnostics=("PIN",), row_diagnostics=("ROW_ALIGNED",), patch_by_source_face={"f0": "p"},
                     constraints=constraints, line_outcomes=())
@@ -766,7 +766,8 @@ def test_the_status_of_the_lines(host, rows, inner, asked, laid, notes):
 def _read_lines(uv, rows, inner, word):
     read = Mock(return_value=[(line, name, about) for (line, _), name, about in rows])
     result = NS(line_outcomes=[line for (line, _), _, _ in rows], constraints=[NS(runs=[run]) for (_, run), _, _ in rows])
-    plan = NS(context=NS(filter_snapshot=NS(diagnostics=[NS(code="LINE_INNER_EDGE", entity_ids=inner), NS(code="ELSE", entity_ids=("e0",))])))
+    plan = NS(context=NS(filter_snapshot=NS(diagnostics=[NS(code="LINE_INNER_EDGE", entity_ids=inner), NS(code="ELSE", entity_ids=("e0",))],
+                                            lines=result.line_outcomes)))
     return uv._lines(NS(read_lines=read), ROAD, plan, result, "info", word)
 
 
@@ -789,6 +790,28 @@ def test_an_asked_edge_on_no_line_is_a_refusal_with_its_reason(host, rows, inner
         _read_lines(uv, rows, inner, word)
     assert str(caught.value) == refusal
     _read_lines(uv, rows, inner, dict.fromkeys(word, False))  # Clear asks for no line
+
+
+def test_an_edge_the_core_asks_nothing_about_is_neither_refused_nor_named(host):
+    from cftuv import scaffold_uv_operator as uv
+    line = ((_line(("e1",)), "", ()),)
+    assert _read_lines(uv, line, (), {"e1": True, "e4": True}) == (" | 1 straight line, slope 5.71°", [])
+    with pytest.raises(ValueError, match="^LINE_NO_EDGES the selected edges have no length$"):
+        _read_lines(uv, line, ("e8",), {"e4": True})
+    assert _read_lines(uv, line, (), {"e4": False})[1] == []
+
+
+@pytest.mark.parametrize("error", [ValueError(), AssertionError(), KeyError(), RuntimeError("")])
+def test_no_refusal_is_without_a_text(host, error):
+    from cftuv import scaffold_uv_operator as uv
+    said = []
+    mesh = NS(total_edge_sel=1, edges=[NS(index=0, select=True)])
+    context = NS(active_object=NS(data=mesh), objects_in_mode=[1], selected_objects=[])
+    button = NS(clear=False, report=lambda level, text: said.append((level, text)))
+    with patch.object(uv, "_build", side_effect=error), patch.object(uv, "inspection_mode"), \
+            patch.object(uv.bridge, "_include_mesh_record_in_undo"), patch.object(uv.bpy, "ops", create=True):
+        assert uv.HOTSPOTUV_OT_ScaffoldStraight.execute(button, context) == {"CANCELLED"}
+    assert said == [({"ERROR"}, f"Straighten changed nothing. {type(error).__name__}")]
 
 
 def test_every_name_of_the_core_has_its_words(host):
