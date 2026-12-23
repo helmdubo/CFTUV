@@ -135,7 +135,8 @@ def host(monkeypatch):
     mesh.attributes = attrs = _Attributes(["sharp_face", REF, LAST, LONE, "color", *MAPS, "uv_b"], "color", layers)
     mesh.polygons = [NS(index=0, loop_start=0, loop_total=1, area=.5)]
     obj = NS(mode="OBJECT", library=None, matrix_world=matrix, data=mesh)
-    ctx = NS(active_object=obj, scene=NS(hotspotuv_decal_mesh=NS(keep_texel_density=False)))
+    ctx = NS(active_object=obj, scene=NS(hotspotuv_decal_mesh=NS(keep_texel_density=False, walls_apart=True,
+                                                           cut_inner_corners=False)))
     monkeypatch.setattr(uv.bridge, "height_settings", lambda _: ("OFF", 1.))
     measure = uv.bridge._scaffold().quality
 
@@ -227,7 +228,8 @@ def test_one_plan_one_solve_one_write(host, case, straighten, observe):
     assert api.layout.call_args.args[1] is h.result
     assert api.layout.call_args.kwargs["mode"] == "NEAREST"  # the wall cut's height mode never reaches the buttons
     up, = (call.args[1] for call in api.passes.run_pass_3_filters.call_args_list)
-    assert vars(up) == {"world_up": (0., 0., 1.)}  # both buttons and a script: the vertical of the scene
+    # both buttons and a script: the vertical of the scene and the switches of the panel, at their defaults
+    assert vars(up) == {"world_up": (0., 0., 1.), "walls_apart": True, "cut_inner_corners": False}
     assert api.layout.call_args.kwargs["band_axes"] == dict(plan.axes)
     assert api.layout.call_args.kwargs["belt_anchors"] == (plan.belt.anchors if plan.belt else ())
     expected = dict(preserve_flags=True, layout=h.info["layout"], constrained=True, strip_rows=straighten)
@@ -635,6 +637,18 @@ def test_a_press_on_the_working_map_writes_into_it(host, straighten):
     assert h.attrs[_home("Artist")].uv == (9., 10., 2.) and h.attrs.active.name == "color"
     assert h.mesh[_MAP_MODES] == {_home("Artist"): "S" if straighten else "U", _home("Render"): "S"}
     assert inspection_mode(h.mesh) is straighten and message.startswith("Artist | ")
+
+
+@pytest.mark.parametrize("walls_apart", [False, True])
+@pytest.mark.parametrize("cut_inner_corners", [False, True])
+@pytest.mark.parametrize("straighten", [False, True])
+def test_the_switches_of_the_filters_reach_the_options(host, walls_apart, cut_inner_corners, straighten):
+    h = host("plain")
+    switches = h.ctx.scene.hotspotuv_decal_mesh
+    switches.walls_apart, switches.cut_inner_corners = walls_apart, cut_inner_corners
+    h.build(straighten, None)
+    options, = (call.args[1] for call in h.api.passes.run_pass_3_filters.call_args_list)
+    assert vars(options) == {"world_up": (0., 0., 1.), "walls_apart": walls_apart, "cut_inner_corners": cut_inner_corners}
 
 
 @pytest.mark.parametrize("keep", [False, True])

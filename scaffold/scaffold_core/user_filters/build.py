@@ -17,10 +17,15 @@ Rules:
   normal and is classed VERTICAL with a diagnostic.
 - world_up is a direction in the mesh's own space (Layer 0 vertex positions).
 - Output: one SeamDirective per Chain shared by two different patches where
-  the filter has something to say: SPLIT when their classes differ, JOIN
-  when they agree and one of them is a bevel patch by mark. A single hinge
-  that would exchange or invert two wall axes stays cut. Every other seam
-  is left to the structure.
+  the filter has something to say: SPLIT when their classes differ and
+  walls_apart is on, JOIN when they agree and one of them is a bevel patch
+  by mark. A single hinge that would exchange or invert two wall axes stays
+  cut. Every other seam is left to the structure.
+- cut_inner_corners: before these rules, a SPLIT by the user's word on every
+  upright inner corner of two walls. An accepted bevel of any source is no
+  wall; between two walls one whole rail of it is cut, the rail whose Chain
+  comes first in Layer 1. A joint that climbs at the user angle within tau
+  is a tie and is not cut.
 - An inclination within tau of the user angle is a tie: face normals and
   independent neighbours decide it, and a conflict cannot create a seam
   directive. The rounding of a normal decides nothing (rule C).
@@ -36,6 +41,7 @@ from scaffold_core.layer_2_geometry.measures import EPSILON, cross, dot, length,
 from scaffold_core.layer_3_relations.model import DihedralKind
 from scaffold_core.layer_3_relations.roundoff import structural_match, uncertain_near
 from scaffold_core.layer_4_features.model import (
+    BevelCornerKind,
     BevelEvidenceSource,
     FeatureInstanceStatus,
     FeatureKind,
@@ -43,6 +49,7 @@ from scaffold_core.layer_4_features.model import (
 from scaffold_core.user_filters.model import (
     RULE_BEVEL_WITH_ITS_SURFACES,
     RULE_PREFER_HORIZONTAL,
+    RULE_USER_CUT,
     RULE_VERTICAL_APART_FROM_HORIZONTAL,
     RULE_WALL_FRAME,
     FilterOptions,
@@ -100,10 +107,12 @@ def _preferred_class(classes):
     return PatchClass.UNRESOLVED if PatchClass.UNRESOLVED in classes else PatchClass.VERTICAL
 
 
-def rail_preferences(patch, supports, classes):
-    """Apply the marked-strip preference to the two complete bound rail sides."""
+def rail_preferences(patch, supports, classes, walls_apart):
+    """Apply the marked-strip preference to the two complete bound rail sides. Without walls_apart both are joined."""
     if any(p not in classes for owners in supports for p in owners):
         raise ValueError(f"BEVEL_JOIN_OWNER {patch}")
+    if not walls_apart:
+        return (True, True), RULE_BEVEL_WITH_ITS_SURFACES
     votes = [{classes[p] for p in owners} for owners in supports]
     if any(len(v) != 1 for v in votes):
         raise ValueError(f"BEVEL_JOIN_INCOMPATIBLE_SIDE {patch}")
@@ -267,14 +276,20 @@ def build_filter_snapshot(topology, geometry, relations, features, options: Filt
             ))
             records[patch_id] = by_normal(patch_id)
 
+    corners = (_inner_corners(topology, geometry, relations, features, records, up, limit)
+               if options.cut_inner_corners else ())
     directives: list[SeamDirective] = []
     for adjacency in sorted(relations.patch_adjacencies.values(), key=lambda item: str(item.id)):
         first, second = str(adjacency.first_patch_id), str(adjacency.second_patch_id)
         if first == second or first not in records or second not in records:
             continue
-        if PatchClass.UNRESOLVED in (records[first].patch_class, records[second].patch_class):
+        if adjacency.chain_id in corners:
+            kind, rule = SeamDirectiveKind.SPLIT, RULE_USER_CUT
+        elif PatchClass.UNRESOLVED in (records[first].patch_class, records[second].patch_class):
             continue
-        if records[first].patch_class is not records[second].patch_class:
+        elif records[first].patch_class is not records[second].patch_class:
+            if not options.walls_apart:
+                continue
             kind, rule = SeamDirectiveKind.SPLIT, RULE_VERTICAL_APART_FROM_HORIZONTAL
         elif first in bevel_ids or second in bevel_ids:
             kind, rule = SeamDirectiveKind.JOIN, RULE_BEVEL_WITH_ITS_SURFACES
@@ -296,6 +311,26 @@ def build_filter_snapshot(topology, geometry, relations, features, options: Filt
         directives=tuple(directives),
         diagnostics=tuple(diagnostics),
     )
+
+
+def _inner_corners(topology, geometry, relations, features, records, up, limit):
+    """The Chains cut at the upright inner corners: the joint of two walls, or one rail of the bevel between them."""
+
+    bevels = [b for b in features.bevels if b.status is FeatureInstanceStatus.ACCEPTED] if features else []
+    walls = {p for p, r in records.items() if r.patch_class is PatchClass.VERTICAL}.difference(b.patch_id for b in bevels)
+    climbs = {c: 90.0 - _inclination(facts.chord_direction, up) for c, facts in geometry.chain_facts.items()}
+    steep = {c for c, climb in climbs.items() if climb > limit and not _same_inclination(climb, limit)}
+    cut = {a.chain_id for a in relations.patch_adjacencies.values()
+           if a.dihedral_kind is DihedralKind.CONCAVE and a.chain_id in steep
+           and walls.issuperset((a.first_patch_id, a.second_patch_id))}
+    for bevel in bevels:
+        sides = bevel.rail_a_neighbour_patch_ids, bevel.rail_b_neighbour_patch_ids
+        rails = [{topology.patch_chains[use].chain_id for use in uses}
+                 for uses in (bevel.rail_a_patch_chain_ids, bevel.rail_b_patch_chain_ids)]
+        if (bevel.corner_kind is BevelCornerKind.CONCAVE and all(sides) and walls.issuperset(sides[0] + sides[1])
+                and steep.issuperset(rails[0] | rails[1])):
+            cut |= next(rail for chain in topology.chains for rail in rails if chain in rail)
+    return cut
 
 
 def _bevels_by_mark(features):
