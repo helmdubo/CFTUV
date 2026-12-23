@@ -8,7 +8,8 @@ from pathlib import Path
 import re
 import sys
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest import mock
+from unittest.mock import patch
 
 import bmesh
 import bpy
@@ -718,7 +719,7 @@ def the_buttons_of_the_panel():
         settings.uv_mapping_mode = mode
         for place in ("OBJECT", "EDIT"):
             bpy.ops.object.mode_set(mode=place)
-            buttons, ui = [], MagicMock()
+            buttons, ui = [], mock.MagicMock()
 
             def draw(idname, **options):
                 button = SimpleNamespace()

@@ -15,7 +15,8 @@ import pytest
 from scaffold_core.layer_5_runtime import uv_transfer
 from scaffold_core.layer_5_runtime.lines import held_sites
 from scaffold_core.layer_5_runtime.uv_quality import storage_step
-from scaffold_core.pipeline.height_layout import _placement, make_height_layout, moved_corners
+from scaffold_core.pipeline import height_layout
+from scaffold_core.pipeline.height_layout import make_height_layout, moved_corners
 from scaffold_core.pipeline.quilt_place import place_quilts
 from scaffold_core.tests.test_filter_switches import UP
 from scaffold_core.tests.test_names_decide_nothing import named
@@ -173,7 +174,7 @@ def test_the_foot_of_a_wall_votes_for_the_height_though_its_top_is_moved():
     faces = {f"f{i}": tuple(range(4 * i, 4 * i + 4)) for i in range(4)}
     uv = {f"f{i}": [(2. * i + x, z + .1 * (i == 3)) for x, z in corners] for i in range(4)}
     moved = {(f"f{i}", 4 * i + k) for i in range(3) for k in (2, 3)}
-    assert _placement(faces, points, {v: at[2] for v, at in points.items()}, uv, 1., moved=moved) == pytest.approx((0., 1., 0., None))
+    assert height_layout._placement(faces, points, {v: at[2] for v, at in points.items()}, uv, 1., moved=moved) == pytest.approx((0., 1., 0., None))
 
 
 def test_only_the_quilt_with_a_laid_line_is_asked_about_it(monkeypatch):
