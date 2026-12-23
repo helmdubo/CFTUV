@@ -359,6 +359,21 @@ def test_a_bowed_joint_that_slides_keeps_the_direction_of_its_every_edge(mode):
     assert all(abs(turn) < 1.e-3 and length == pytest.approx(2. / 2.3 - 1., abs=1.e-5) for length, turn, _ in slides), slides
 
 
+def test_an_arc_between_the_two_ends_of_the_line_keeps_its_shape():
+    # A flat lens stands on the wall: its foot is the line, and its head goes from one end of the line to the other.
+    points = _row("t", [(x, 2. + d) for x, d in enumerate((0., .03, .04, .03, 0.))]) | _row("r", [(.5 * i, 2. + .15 * sin(pi * i / 8)) for i in range(8)])
+    tops, arc = [f"t{i}" for i in range(5)], [f"r{i}" for i in range(7, 0, -1)]
+    del points["r0"]
+    source = _panels({**points, "a": (0., 0.), "b": (4., 0.)}, ["a", "b", *tops[::-1]], [*tops, *arc], seams=[*pairwise(tops)])
+    base, line, _ = _pair(source, tops)
+    name = dict(zip(source.vertices, base.source.vertices))
+    before, after = _places(base), _places(line)
+    assert _names(line) == [("", ())] * 2 and len(line.result.line_outcomes[0].run_ids) == 1
+    for (patch, vertex), places in before.items():
+        if vertex in {name[key] for key in arc}:
+            assert min(after[patch, vertex]) == pytest.approx(min(places), abs=2. * storage_step(4.))
+
+
 def test_a_leaning_side_holds_with_the_vertices_inside_it():
     # A wall by columns: a vertex of its leaning foot under every one of the top, and nothing but its ends has a place
     # in the solve. Without a rigid frame the fill would bend it under the new top.
@@ -501,6 +516,42 @@ def test_a_lost_repair_is_named_at_the_lines_of_its_own_quilt():
     _check_spring(base, line, paths, 9)
 
 
+def _sliver(width):
+    """The narrow wall with a sliver on the side of the triangle over it, and one more triangle on the sliver."""
+    source, top = _narrow(between=False)
+    at = {key: ref.position for key, ref in source.vertices.items()}
+    x, d = at["x"], at["d"]
+    at |= {"m": ((x[0] + d[0]) / 2. + width, *((a + b) / 2. for a, b in zip(x[1:], d[1:]))), "y": (4.05, .1, 2.0526)}
+    return _panels(at, *(list(face.vertex_ids) for face in source.faces.values()), ["x", "d", "m"], ["m", "d", "y"],
+                   seams=[tuple(source.edges[mark.target_id].vertex_ids) for mark in source.marks]), top
+
+
+def test_the_lost_slopes_are_known_in_a_quilt_with_a_triangle_without_area():
+    source, top = _sliver(1.e-14)
+    _, line, _ = _pair(source, top)
+    assert line.quality["island:0"].source_degenerate == 1 and "SOURCE_ISOLATED" in line.info["conformal"]["island:0"]
+    assert line.info["lost_slopes"] == {"island:0": ("f1", "f2")}
+
+
+def test_a_map_with_another_repair_is_still_without_the_slopes(monkeypatch):
+    # The unwrap laid the sliver over, by a step of its float32. The fill turns it back, and the slopes stay as they were.
+    source, top = _sliver(1.e-4)
+    whole = _unwrap
+
+    def folded(mesh, result):
+        whole(mesh, result)
+        uv = mesh.uv_layers.active.uv
+        x, d, _ = (uv[i].vector for i in mesh.polygons[-2].loop_indices)
+        off = 2. * storage_step(4.) / dist(x, d)
+        for i in (mesh.polygons[-2].loop_indices[2], mesh.polygons[-1].loop_indices[0]):
+            uv[i].vector = stored_uv(((x[0] + d[0]) / 2. + off * (d[1] - x[1]), (x[1] + d[1]) / 2. - off * (d[0] - x[0])))
+
+    monkeypatch.setitem(globals(), "_unwrap", folded)
+    _, line, _ = _pair(source, top)
+    assert line.info["conformal"] == {"island:0": "LOCAL_ORIENTATION ANCHOR_CONFLICT"}
+    assert _names(line) == [("LINE_REPAIR_LOST", ("f1", "f2"))]
+
+
 def test_no_order_chooses_the_faces_that_are_named():
     source, top = _narrow(between=False)
     marked, count = _marked(source, top), 0
@@ -617,6 +668,42 @@ def test_a_wall_far_from_zero_whose_map_lies_at_zero_is_straight_by_the_coarser_
     assert max(pin.uv[1] for pin in result.vertices) > lift and max(uv[1] for _, _, uv in _written(line).values()) < 4. * scale
     assert _off(line, [name[vertex] for vertex in top]) > 2.
     assert _names(line) == [("", ())]
+
+
+def test_a_line_of_a_map_far_from_zero_is_straight_by_the_step_of_the_map():
+    # The pins lie near zero, and the layout put the map 5 km up.
+    _, line, _ = _pair(*_under())
+    for item in line.mesh.uv_layers.active.uv:
+        item.vector = stored_uv((item.vector[0], item.vector[1] + 5000.))
+    assert max(pin.uv[1] for pin in line.result.vertices) < 5. and _names(line) == [("", ())] * 2
+
+
+def test_a_line_of_two_runs_is_read_from_its_first_corner_to_its_last():
+    points = {"a": (0., 0.), "b": (4., 0.), "c": (8., 0.), "t0": (0., 2.), "t1": (4., 2.25), "t2": (8., 2.)}
+    _, line, _ = _pair(_panels(points, ["a", "b", "t1", "t0"], ["b", "c", "t2", "t1"], seams=[("b", "t1")]), ["t0", "t1", "t2"])
+    outcome, = line.result.line_outcomes
+    assert len(outcome.run_ids) == 2 and _names(line) == [("", ())]
+
+
+def test_a_line_whose_ends_lie_at_one_place_of_the_map_is_none():
+    top = [(0., 2.), *_wave((0., 2.), (4., 2.), 8), (4., 2.)]
+    tops = [f"t{i}" for i in range(9)]
+    _, line, (path,) = _pair(_panels({**_row("t", top), "a": (0., 0.), "b": (4., 0.)}, ["a", "b", *tops[::-1]]), tops)
+    first, last = (item for item, loop in zip(line.mesh.uv_layers.active.uv, line.mesh.loops) if f"v{loop.vertex_index}" in (path[0], path[-1]))
+    assert _names(line) == [("", ())] and first.vector != last.vector
+    first.vector = last.vector
+    assert [name for name, _ in _names(line)] == ["LINE_NOT_STRAIGHT"]
+
+
+def test_a_refused_path_that_is_straight_as_it_is_stands_for_no_line():
+    # Half of the level foot is marked beside a top that is laid.
+    top = [(0., 2.), *_wave((0., 2.), (4., 2.2), 8), (4., 2.2)]
+    tops = [f"t{i}" for i in range(9)]
+    source = _panels({**_row("t", top), "a": (0., 0.), "n": (2., 0.), "b": (4., 0.)}, ["a", "n", "b", *tops[::-1]])
+    _, line, _ = _pair(source, tops, ["a", "n"])
+    laid, = (number for number, outcome in enumerate(line.result.line_outcomes) if not outcome.reason)
+    assert sorted(name for name, _ in _names(line)) == ["", "LINE_PARTIAL_RUN"]
+    assert set().union(*uv_transfer.standing_lines(line.result, _written(line)).values()) == {laid}
 
 
 def test_without_the_word_the_fill_and_the_check_ask_no_line(monkeypatch):

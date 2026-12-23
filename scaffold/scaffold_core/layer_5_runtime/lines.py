@@ -45,16 +45,13 @@ class _Quilt:
     """One solved skeleton by its nodes."""
 
     def __init__(self, skeleton, evidence_by_id, flat):
-        self.skeleton, self.flat, self.beside = skeleton, flat, defaultdict(list)
+        self.skeleton, self.flat = skeleton, flat
         self.runs = {run: evidence_by_id[run] for run in skeleton.axis_role_by_run}  # in source order
         kinds = {run: run_kind(skeleton, run) for run in self.runs}
         self.standing = {run: kind for run, kind in kinds.items() if kind in ("SHARED_A", "SHARED_B", "BRIDGE")}
         self.shaped = {run: kind for run, kind in kinds.items()  # with vertices inside that the solve does not place
                        if kind in ("FREE", "OBLIQUE") and len(self.runs[run].source_edge_ids) > 1}
         self.ends = {run: tuple(skeleton.node_by_run_end[run, role] for role in ("START", "END")) for run in self.runs}
-        for run, ends in self.ends.items():
-            for node in ends:
-                self.beside[node].append(run)
         self.solved = skeleton.axis_a.coordinate_by_node.keys() & skeleton.axis_b.coordinate_by_node.keys()
         a, b = ({**skeleton.frame_coordinates.get(axis.axis, {}), **axis.coordinate_by_node}
                 for axis in (skeleton.axis_a, skeleton.axis_b))
@@ -76,7 +73,7 @@ def lay_lines(skeletons, directives, relations, evidence_by_id, sewn, geometry):
             lines = [path for path, reason in reasons.items() if not reason]
             places, refused, changes = _places(lines, quilt)
             reasons.update(refused)
-        result.append(_with_lines(quilt, lines, places) if lines else skeleton)
+        result.append(_with_lines(quilt, lines, places))
         outcomes += [LineOutcome(skeleton.island_id, tuple(edge for run in path for edge in words[run]), path, reason,
                                  () if reason else tuple(bends[run] for run in path if run in bends), changes.get(path, 0.))
                      for path, reason in reasons.items()]
@@ -130,7 +127,7 @@ def _places(paths, quilt):
            if at.keys() >= {*(pair := nodes[path][::len(path)] if path else ends[run])}}
     for path, on in nodes.items():
         for node in on[1:-1]:
-            beside = [run for run in quilt.beside[node] if run in own and path not in over[runs[run].source_edge_ids[0]]]
+            beside = [run for run in own if node in ends[run] and path not in over[runs[run].source_edge_ids[0]]]
             spots = [_crossing([at[tip] for tip in own[run]], (at[on[0]], at[on[-1]])) for run in beside]
             # A wavy run has one length, that of its shape: the end of that one stays.
             spots += [at[node] for run in beside if quilt.shaped.get(run) == "FREE" and not longest[run]]
@@ -248,8 +245,8 @@ def standing_lines(result, corners):
         at[result.patch_by_source_face[face], result.vertex_by_face_corner.get((face, f"v{vertex}"))].add((vertex, uv))
     for number, line in enumerate(result.line_outcomes):
         path = [site for run in line.run_ids for site in _sites(runs[run])]
-        if line.reason or not all(site in at and site in pins for site in path):
-            continue  # not laid, its pins replaced, or outside this map
+        if line.reason or not all(site in pins for site in path):
+            continue  # not laid, or its pins replaced
         places = set().union(*(at[site] for site in path))
         (_, a), (_, b) = min(at[path[0]]), min(at[path[-1]])
         dx, dy, span = b[0] - a[0], b[1] - a[1], dist(a, b)
@@ -258,13 +255,13 @@ def standing_lines(result, corners):
         if span and all(abs((x - a[0]) * dy - (y - a[1]) * dx) <= 2 * step * span for _, (x, y) in places):
             for place in places:
                 on[place].add(number)
-    return {key: on[vertex, uv] for key, (_, vertex, uv) in corners.items() if (vertex, uv) in on}
+    return {key: on[vertex, uv] for key, (_, vertex, uv) in corners.items()}
 
 
 def turn_diagonals(result, corners, cells):
     """The triangles of a map by their corners, each one flat on a standing line taken over its other diagonal, off the line."""
     on, cells = standing_lines(result, corners), list(cells)
-    flat = {k for k, cell in enumerate(cells) if set.intersection(*(on.get(corner, set()) for corner in cell))}
+    flat = {k for k, cell in enumerate(cells) if set.intersection(*(on[corner] for corner in cell))}
     beside = {edge: k for k, cell in enumerate(cells) for edge in zip(cell, cell[1:] + cell[:1])}
     ready = [k for k in range(len(cells)) if k not in flat]
     while flat and ready:

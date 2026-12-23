@@ -7,6 +7,7 @@ Rules:
 - The word votes neither when its line comes nor when it goes: rounds of Straighten and Clear leave the foot where it was.
 """
 
+from dataclasses import replace
 from itertools import pairwise
 from math import dist, pi, sin
 from types import SimpleNamespace as Record
@@ -14,6 +15,7 @@ from types import SimpleNamespace as Record
 import pytest
 
 from scaffold_core.layer_5_runtime import uv_transfer
+from scaffold_core.layer_5_runtime.lines import held_sites
 from scaffold_core.layer_5_runtime.uv_quality import storage_step
 from scaffold_core.pipeline import height_layout
 from scaffold_core.pipeline.height_layout import make_height_layout, moved_corners
@@ -222,6 +224,32 @@ def test_a_line_moves_corners_in_its_quilt_only_and_not_the_foot(monkeypatch):
     monkeypatch.setattr(height_layout, "moved_corners", lambda *args: asked.append(args[2:]) or set())
     make_height_layout(source, result, mode="NEAREST", matrix_world=IDENTITY, up=UP)
     assert asked == [(line.source_edge_ids, {line.island_id})]
+
+
+def test_a_side_that_ends_at_an_end_of_the_line_votes_with_its_middle_too():
+    top = [(0., 2.), *_wave((0., 2.), (4., 2.), 8), (4., 2.)]
+    source = _panels({**_row("t", top), "a": (0., 0.), "m": (0., 1.), "b": (4., 0.)}, ["a", "b", *(f"t{i}" for i in reversed(range(9))), "m"])
+    source = _marked(source, [f"t{i}" for i in range(9)])
+    result = _solved(source)
+    line, = result.line_outcomes
+    asked = line.source_edge_ids, {line.island_id}
+    assert not line.reason and {"m"} == {site.source_vertex_id for quilt in result.constraints for run in quilt.runs for site in run.stations if run.kind == "SHARED_A"}
+    assert {vertex for _, vertex in moved_corners(source, result, *asked)} == {f"t{i}" for i in range(1, 8)}
+    # A vertex inside a run may have no one corner of its patch: then it is nobody's.
+    gone = [replace(quilt, runs=tuple(replace(run, stations=(None,) * len(run.stations)) for run in quilt.runs)) for quilt in result.constraints]
+    assert {vertex for _, vertex in moved_corners(source, replace(result, constraints=gone), *asked)} == {f"t{i}" for i in range(1, 8)}
+    known, held = held_sites(result), held_sites(replace(result, constraints=gone))
+    assert held < known | {None} and {pin.source_vertex_id for pin in result.vertices if (pin.patch_id, pin.vertex_id) in known - held} >= {"m"}
+
+
+def test_the_foot_of_a_wall_votes_for_the_height_though_its_top_is_moved():
+    # Four walls of 1 x 2 m side by side. The line moved the tops of three, and the fourth lies 1 dm higher in the map.
+    corners = (0., 0.), (1., 0.), (1., 2.), (0., 2.)
+    points = {4 * i + k: (2. * i + x, 0., z) for i in range(4) for k, (x, z) in enumerate(corners)}
+    faces = {f"f{i}": tuple(range(4 * i, 4 * i + 4)) for i in range(4)}
+    uv = {f"f{i}": [(2. * i + x, z + .1 * (i == 3)) for x, z in corners] for i in range(4)}
+    moved = {(f"f{i}", 4 * i + k) for i in range(3) for k in (2, 3)}
+    assert height_layout._placement(faces, points, {v: at[2] for v, at in points.items()}, uv, 1., moved=moved) == pytest.approx((0., 1., 0., None))
 
 
 def test_only_the_quilt_with_a_laid_line_is_asked_about_it(monkeypatch):

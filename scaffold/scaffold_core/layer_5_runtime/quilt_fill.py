@@ -560,7 +560,7 @@ def _fit(snapshot, xyz, triangles, uv, sites, guides, pins, faces, base, fixed, 
         return None, "UNRESOLVED_ROW"
     u, v, paths, released = groups
     anchors, slopes = _slope_anchors(xyz, faces, uv, (u, v), spans, protected) if spans else ({}, ())
-    if slopes and sloped is not None:
+    if sloped is not None:
         sloped.update(k for k, face in enumerate(faces) if any({d, c} <= {*face} for _, d, c, _ in slopes))
     for i in fixed:
         if i in anchors and any(a is not None and a != b for a, b in zip(anchors[i], uv[i])):
@@ -804,8 +804,7 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
                         relaxed = replace(snapshot, runs=tuple(r for r in snapshot.runs if r.run_id not in blocked))
                         candidate, reason = _trial(relaxed, *trial_args)
                         reason += f" RAIL_REVERSAL_RELEASED {len(blocked)}"
-                if sloped:
-                    lost_slopes[island] = tuple(fs[k] for k in sorted(sloped))
+                lost_slopes[island] = tuple(fs[k] for k in sorted(sloped))
                 if candidate is None and island in supported:
                     banks = (sites.get((edge.patch_id, result.vertex_by_face_corner.get((f, v))))
                              for edge in slits.get(island, ()) for f in edge.faces for v in edge.vertices)

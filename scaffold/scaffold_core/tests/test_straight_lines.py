@@ -582,6 +582,12 @@ def test_a_joint_that_meets_the_line_beyond_its_ends_refuses_the_path():
     _check_refused(source, [path], "LINE_SIDE_BENDS")
 
 
+def test_a_joint_that_meets_the_line_before_its_start_refuses_the_path():
+    # The same joint in the mirror: 1 m from the other end of the walls.
+    source, path, _ = _wavy_joint((5., 1.25), (3., 1.5))
+    _check_refused(source, [path], "LINE_SIDE_BENDS")
+
+
 @pytest.mark.parametrize("joint", (((4.4, .4), (5.5, 1.5)), ((1.6, .4), (.5, 1.5))))
 def test_a_joint_whose_line_goes_through_an_end_of_the_path_refuses_it_wherever_the_mesh_lies(joint):
     # The last edge of the joint and that end of the line are on one line of 45 degrees.
@@ -994,6 +1000,98 @@ def test_a_run_of_the_solve_does_not_lose_an_end_that_has_no_place():
     assert reasons == {16: "", 8: "LINE_END_FREE"} and heights[nodes["t8"]] == pytest.approx(2.)
     reasons, heights, kept = laid("t8", "q")
     assert reasons == {16: "LINE_SIDE_FREE", 8: "LINE_END_FREE"} and heights == kept
+
+
+def _without(skeleton, evidence, vertex):
+    """The solve as if it had no rigid frame and no place for this vertex, and the node of the vertex."""
+    node, = {skeleton.node_by_run_end[e.id, "START"] for e in evidence.values() if e.start_source_vertex_id == vertex}
+    axes = [replace(axis, coordinate_by_node={key: at for key, at in axis.coordinate_by_node.items() if key != node})
+            for axis in (skeleton.axis_a, skeleton.axis_b)]
+    assert node in skeleton.axis_a.coordinate_by_node and node in skeleton.axis_b.coordinate_by_node
+    return replace(skeleton, frame_coordinates={}, axis_a=axes[0], axis_b=axes[1]), node
+
+
+def test_an_open_end_of_a_run_of_the_solve_away_from_the_line_refuses_nothing():
+    # A plinth under the wall: its corner e has no place, and neither its side nor its foot meets the line.
+    top = [(0., 2.), *_wave((0., 2.), (4., 2.1), 8), (4., 2.1)]
+    tops = [f"t{i}" for i in range(9)]
+    source = _panels({**_row("t", top), "a": (0., 0.), "b": (4., 0.), "e": (0., -1.), "f": (4., -1.)},
+                     ["a", "b", *tops[::-1]], ["e", "f", "b", "a"], seams=[("a", "b")])
+    plan = _planned(_marked(source, tops))
+    evidence = {e.id: e for e in plan.relations.patch_chain_directional_evidence}
+    without, node = _without(*_solved(source).skeletons, evidence, "e")
+    (after,), outcomes = lay_lines(
+        [without], plan.context.filter_snapshot.lines, plan.relations, evidence, plan.topology.stitched_chain_ids, plan.context.geometry_facts)
+    assert [o.reason for o in outcomes] == [""] and "e" not in _ends(after, evidence)
+    assert {"a", "b", "f"} <= _ends(without, evidence).keys() < _ends(after, evidence).keys()
+
+
+def test_two_lines_give_the_place_of_a_node_that_has_none():
+    # The joint is marked with the seam, and the solve does not say where they cross: only the ends of both are known.
+    source, path = _storeys()
+    plan = _planned(_marked(source, path, ["a1", "m6", "z1"]))
+    evidence = {e.id: e for e in plan.relations.patch_chain_directional_evidence}
+    without, _ = _without(*_solved(source).skeletons, evidence, "m6")
+    (after,), outcomes = lay_lines(
+        [without], plan.context.filter_snapshot.lines, plan.relations, evidence, plan.topology.stitched_chain_ids, plan.context.geometry_facts)
+    assert len(outcomes) == 4 and {o.reason for o in outcomes} == {""} and "m6" not in _ends(without, evidence)
+    assert _ends(after, evidence)["m6"] == pytest.approx((3., 2. + .1 / 3.), abs=RESIDUAL_TOLERANCE)
+
+
+def test_a_wavy_side_of_a_wall_that_is_not_beside_the_line_is_asked_nothing():
+    # Three walls, and the line over the first one. The top of the third has vertices inside and no place, and the line moves nothing there.
+    source, tops, _ = _three()
+    base, result = _solved(source), _solved(_marked(source, tops[0]))
+    far = {vertex for vertex in tops[2][1:-1]}
+    before, after = ([(run.run_id, run.kind, run.released_kind, len(run.source_edge_ids)) for quilt in solved.constraints for run in quilt.runs
+                      if far & {run.start.source_vertex_id, run.end.source_vertex_id}] for solved in (base, result))
+    assert _reasons(result) == [""] and before == after and len(base.assembly.islands) == 1
+    assert {kind for _, kind, _, _ in after} == {"FREE"} and max(count for *_, count in after) > 1
+
+
+def test_the_far_bank_of_a_cut_seam_is_no_line_and_keeps_its_shape():
+    # One wall over two. The line is laid on the two; the right half of the seam is cut, and there the upper wall has its own corner.
+    top = [(x, 2. + d) for x, d in enumerate((0., .03, .04, .03, 0., .03, .04, .03, 0.))]
+    tops = [f"t{i}" for i in range(9)]
+    points = {**_row("t", top), "a": (0., 0.), "b": (4., 0.), "c": (8., 0.), "y": (0., 4.), "z": (8., 4.)}
+    source = _panels(points, ["a", "b", *tops[4::-1]], ["b", "c", *tops[:3:-1]], [*tops, "z", "y"], seams=[*pairwise(tops), ("b", "t4")])
+    plan, (skeleton,) = _planned(_marked(source, tops)), _solved(source).skeletons
+    runs = {e.id: e for e in plan.relations.patch_chain_directional_evidence}
+    upper, = {e.patch_id for e in runs.values() if e.start_source_vertex_id == "z"}
+    bank, = (e for e in runs.values() if e.patch_id == upper and "t8" == e.end_source_vertex_id)
+    ends = {(run, role): "apart" if runs[run].patch_id == upper and "t8" == getattr(runs[run], f"{role.lower()}_source_vertex_id") else node
+            for (run, role), node in skeleton.node_by_run_end.items()}
+    corner = skeleton.node_by_run_end[bank.id, "END"]
+    axes = [replace(axis, coordinate_by_node={**axis.coordinate_by_node, "apart": axis.coordinate_by_node[corner] + by},
+                    component_by_node={**axis.component_by_node, "apart": axis.component_by_node[corner]})
+            for axis, by in ((skeleton.axis_a, 0.), (skeleton.axis_b, .5))]
+    lower = [line for line in plan.context.filter_snapshot.lines if line.patch_chain_id not in {e.patch_chain_id for e in runs.values() if e.patch_id == upper}]
+    (after,), outcomes = lay_lines(
+        [replace(skeleton, node_by_run_end=ends, axis_a=axes[0], axis_b=axes[1])], lower, plan.relations, runs,
+        plan.topology.stitched_chain_ids - {bank.parent_chain_id}, plan.context.geometry_facts)
+    assert [(o.reason, len(o.source_edge_ids)) for o in outcomes] == [("", 8)] and len(bank.source_edge_ids) == 4
+    assert after.released_kind_by_run[bank.id] == "FREE" and [*map(abs, after.bridge_vector_by_run[bank.id])] == pytest.approx([4., .5])
+
+
+def test_the_record_of_a_run_on_the_line_is_that_of_its_new_ends():
+    # The two tops climb to their joint by 4 mm: neither is level, and on the line both are.
+    points = {"a": (0., 0.), "b": (4., 0.), "c": (8., 0.), "t0": (0., 2.), "t1": (4., 2.00390625), "t2": (8., 2.)}
+    source = _panels(points, ["a", "b", "t1", "t0"], ["b", "c", "t2", "t1"], seams=[("b", "t1")])
+    base, result = _solved(source), _solved(_marked(source, ["t0", "t1", "t2"]))
+    (before,), (after,) = base.skeletons, result.skeletons
+    assert _reasons(result) == [""] and sorted(v for _, v in before.bridge_vector_by_run.values()) == [-.00390625, .00390625]
+    assert sorted(after.bridge_vector_by_run.values()) == [(-4., 0.)] * 2 and after.bridge_vector_by_run.keys() == before.bridge_vector_by_run.keys()
+    runs = [run for quilt in result.constraints for run in quilt.runs]
+    assert sorted(run.kind for run in runs) == ["BRIDGE"] * 2 + ["SHARED_A"] * 4 + ["SHARED_B"] * 2 and any(run.released_kind == "SHARED_A" for run in runs)
+    # A run along an axis asks for a length along it, and for nothing across.
+    assert all((run.delta_a if run.kind == "SHARED_A" else run.delta_b) is None for run in runs if run.kind != "BRIDGE")
+
+
+def test_a_ring_of_two_runs_goes_on_once_at_each_of_its_corners():
+    points = {"p": (0., 0.), "n": (2., -.06), "q": (4., 0.), "m": (2., .06)}
+    source = _panels(points, ["p", "n", "q", "m"])
+    result = _solved(_marked(source, ["p", "n", "q", "m", "p"]))
+    assert [(o.reason, len(o.run_ids), len(o.source_edge_ids)) for o in result.line_outcomes] == [("LINE_CLOSED", 2, 4)]
 
 
 def test_a_directive_for_a_side_outside_the_solve_and_a_slit_raise_nothing():

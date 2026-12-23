@@ -782,6 +782,12 @@ def test_the_status_of_the_lines(host, rows, inner, asked, laid, notes):
     assert _read_lines(uv, rows, inner, asked.split()) == (laid, notes)
 
 
+def test_the_two_sides_of_a_seam_are_one_line_also_where_neither_has_all_of_it(host):
+    from cftuv import scaffold_uv_operator as uv
+    rows = [(_line(edges), "", ()) for edges in (("e5", "e6"), ("e1",), ("e6", "e7"))]
+    assert _read_lines(uv, rows, (), ["e1", "e5", "e6", "e7"]) == (" | 2 straight lines, slope 5.71°", [])
+
+
 def _read_lines(uv, rows, inner, word):
     read = [(line, name, about) for (line, _), name, about in rows]
     result = NS(line_outcomes=[line for (line, _), _, _ in rows], constraints=[NS(runs=[run]) for (_, run), _, _ in rows])
