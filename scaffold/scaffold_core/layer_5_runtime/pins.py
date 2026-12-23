@@ -23,12 +23,14 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
+from itertools import accumulate
 from typing import Any, Mapping
 
+from scaffold_core.layer_2_geometry.measures import dot, normalize
 from scaffold_core.layer_4_features.form import form_relations
 from scaffold_core.layer_5_runtime.constraints import IslandConstraints, ProfileOutcome, Station, island_constraints
 from scaffold_core.layer_5_runtime.islands import (
-    IslandAssembly, QuiltTopology, build_islands, compile_quilt_topology, seam_rigidity,
+    IslandAssembly, QuiltTopology, _plane_basis, build_islands, compile_quilt_topology, seam_rigidity,
 )
 from scaffold_core.layer_5_runtime.lines import LineOutcome, lay_lines
 from scaffold_core.layer_5_runtime.self_seams import SelfSeamEdge, measure_self_seams, self_seam_edges
@@ -181,7 +183,8 @@ def _solve_assembly(context, topology: QuiltTopology, relations, rigidity, struc
     )
     line_outcomes, lines = (), context.filter_snapshot.lines if context.filter_snapshot else ()
     if lines and development is None:
-        skeletons, line_outcomes = lay_lines(skeletons, lines, relations, evidence_by_id, topology.stitched_chain_ids)
+        skeletons, line_outcomes = lay_lines(
+            skeletons, lines, relations, evidence_by_id, topology.stitched_chain_ids, context.geometry_facts)
     elif lines:  # the unrolled strip keeps its measured shape
         line_outcomes = tuple(LineOutcome(skeletons[0].island_id, line.source_edge_ids, (), "LINE_DEVELOPED_STRIP", (), 0.) for line in lines)
     for skeleton in skeletons:
@@ -385,6 +388,9 @@ def _stations_by_run(skeleton, evidence_by_id, geometry, vertex_by_face_corner, 
         if path is None:
             stations[evidence_id] = (None,) * (len(e.segment_indices) - 1)
             continue
+        shape = {}
+        if skeleton.released_kind_by_run.get(evidence_id) in ("FREE", "OBLIQUE"):  # a line of the user holds the run
+            shape = _shape(e, path, geometry, complex(*skeleton.bridge_vector_by_run[evidence_id]))
         sites = []
         side_faces = geometry.patch_chain_facts[e.patch_chain_id].segment_side_face_ids
         total = sum(segment_length for segment_length, _position, _vertex in path)
@@ -399,7 +405,7 @@ def _stations_by_run(skeleton, evidence_by_id, geometry, vertex_by_face_corner, 
             if len(occurrences) != 1 or total <= 0.0:
                 sites.append(None)
                 continue
-            offset = None
+            offset = shape.get(position)
             if development is not None:
                 a = development[e.patch_id, e.start_source_vertex_id]
                 b = development[e.patch_id, vertex]
@@ -407,6 +413,15 @@ def _stations_by_run(skeleton, evidence_by_id, geometry, vertex_by_face_corner, 
             sites.append(Station(str(e.patch_id), next(iter(occurrences)), vertex, walked / total, offset))
         stations[evidence_id] = tuple(sites)
     return stations
+
+
+def _shape(e, path, geometry, chord):
+    """How far every segment of a run ends from its start, the run in its shape in the plane of the patch, laid over a chord."""
+    plane = _plane_basis(normalize(geometry.patch_facts[e.patch_id].normal))
+    segments = geometry.chain_facts[e.parent_chain_id].segments
+    ways = [*accumulate(e.orientation_sign * complex(*(dot(segments[k].vector, axis) for axis in plane)) for _, k, _ in path)]
+    spots = [way * chord / ways[-1] for way in ways]
+    return {k: (spot.real, spot.imag) for (_, k, _), spot in zip(path, spots)}
 
 
 def _check_self_seam_pins(result):

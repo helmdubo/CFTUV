@@ -447,13 +447,13 @@ def test_a_leaning_joint_slides_along_itself(head, mode, rows):
     _check_line(source, result, tops[0], (0., 2.), joint)
     _check_line(source, result, tops[1], joint, (8., 2.))
     _check_line(source, result, sides[1], (4., 0.), joint)
-    # The solve holds the first one alone, by its vector: that is released, and has the new one.
+    # The solve holds the first one alone, by its vector: that is released, and has the new one. The others keep their shape.
     before, after = ([run for island in solved.constraints for run in island.runs
                       if {run.start.source_vertex_id, run.end.source_vertex_id} == {sides[1][0], sides[1][-1]}]
                      for solved in (base, result))
     held = "BRIDGE" if head == 4.002 else "OBLIQUE"
     assert [run.kind for run in before] == [held] * 2 and [run.kind for run in after] == ["BRIDGE"] * 2
-    assert [run.released_kind for run in after] == ["BRIDGE" if held == "BRIDGE" else None] * 2
+    assert [run.released_kind for run in after] == [held] * 2
     for run in after:
         assert (abs(run.delta_a), abs(run.delta_b)) == pytest.approx((abs(joint[0] - 4.), 2.), abs=RESIDUAL_TOLERANCE)
 
@@ -482,7 +482,7 @@ def test_a_side_and_the_tops_it_ends_in_are_both_straight_in_any_order():
     for side in sides:
         for order in (1, -1):
             (skeleton,), outcomes = lay_lines(_solved(source).skeletons, [line for line in lines if line != side][::order],
-                                              plan.relations, evidence, plan.topology.stitched_chain_ids)
+                                              plan.relations, evidence, plan.topology.stitched_chain_ids, plan.context.geometry_facts)
             at = _ends(skeleton, evidence)
             assert [o.reason for o in outcomes] == ["", ""] and len(at.keys() & {*joints[1:-1]}) > 1
             for vertex, share in zip(joints, _shares(source, joints)):
@@ -588,8 +588,18 @@ def test_a_joint_that_meets_the_line_before_its_start_refuses_the_path():
     _check_refused(source, [path], "LINE_SIDE_BENDS")
 
 
+def test_a_joint_whose_line_goes_through_the_end_of_the_path_refuses_it_wherever_the_mesh_lies():
+    # The last edge of the joint and the right end of the line are on one line of 45 degrees.
+    source, path, _ = _wavy_joint((4.4, .4), (5.5, 1.5))
+    _check_refused(source, [path], "LINE_SIDE_BENDS")
+    marked, found = _marked(source, path), []
+    for angle, shift in product(range(0, 360, 13), (0., 7., 40.)):
+        found.append(_reasons(_solved(moved(marked, angle, shift), up=turned(UP, angle))))
+    assert len(found) == 84 and all(reasons == ["LINE_SIDE_BENDS"] for reasons in found), found
+
+
 def test_a_wavy_joint_with_a_vertex_inside_its_run_moves_no_end():
-    # It is one gentle run, and the vertex inside it has no place: the fill would bend the joint to a new end.
+    # It is one gentle run, and has one length.
     source, path, _ = _wavy_joint((3.03, 1.05), (3., 2.1))
     joint = [run for quilt in _solved(source).constraints for run in quilt.runs
              if {run.start.source_vertex_id, run.end.source_vertex_id} == {"a1", "m6"}]
@@ -916,7 +926,8 @@ def _laid(source, paths, *cut):
     evidence = {e.id: e for e in plan.relations.patch_chain_directional_evidence}
     lines, results = plan.context.filter_snapshot.lines, []
     for order in (lines, lines[::-1]):
-        (skeleton,), outcomes = lay_lines(base.skeletons, order, plan.relations, evidence, base.stitched_chain_ids - cuts)
+        (skeleton,), outcomes = lay_lines(
+            base.skeletons, order, plan.relations, evidence, base.stitched_chain_ids - cuts, plan.context.geometry_facts)
         at = _ends(skeleton, evidence)
         results.append((sorted((o.reason, len(o.source_edge_ids)) for o in outcomes), [at[v] for v in ("m0", "m6", "m12", "m18")]))
     assert results[0] == results[1]
@@ -981,7 +992,7 @@ def test_a_run_of_the_solve_does_not_lose_an_end_that_has_no_place():
         kept = {node: at for node, at in skeleton.axis_b.coordinate_by_node.items() if node not in {nodes[v] for v in open_nodes}}
         without = replace(skeleton, frame_coordinates={}, axis_b=replace(skeleton.axis_b, coordinate_by_node=kept))
         (after,), outcomes = lay_lines([without], plan.context.filter_snapshot.lines, plan.relations, evidence,
-                                       plan.topology.stitched_chain_ids)
+                                       plan.topology.stitched_chain_ids, plan.context.geometry_facts)
         return {len(o.source_edge_ids): o.reason for o in outcomes}, after.axis_b.coordinate_by_node, kept
 
     reasons, heights, _ = laid("t8")
@@ -1008,7 +1019,8 @@ def test_an_open_end_of_a_run_of_the_solve_away_from_the_line_refuses_nothing():
     plan = _planned(_marked(source, tops))
     evidence = {e.id: e for e in plan.relations.patch_chain_directional_evidence}
     without, node = _without(*_solved(source).skeletons, evidence, "e")
-    (after,), outcomes = lay_lines([without], plan.context.filter_snapshot.lines, plan.relations, evidence, plan.topology.stitched_chain_ids)
+    (after,), outcomes = lay_lines(
+        [without], plan.context.filter_snapshot.lines, plan.relations, evidence, plan.topology.stitched_chain_ids, plan.context.geometry_facts)
     assert [o.reason for o in outcomes] == [""] and "e" not in _ends(after, evidence)
     assert {"a", "b", "f"} <= _ends(without, evidence).keys() < _ends(after, evidence).keys()
 
@@ -1019,7 +1031,8 @@ def test_two_lines_give_the_place_of_a_node_that_has_none():
     plan = _planned(_marked(source, path, ["a1", "m6", "z1"]))
     evidence = {e.id: e for e in plan.relations.patch_chain_directional_evidence}
     without, _ = _without(*_solved(source).skeletons, evidence, "m6")
-    (after,), outcomes = lay_lines([without], plan.context.filter_snapshot.lines, plan.relations, evidence, plan.topology.stitched_chain_ids)
+    (after,), outcomes = lay_lines(
+        [without], plan.context.filter_snapshot.lines, plan.relations, evidence, plan.topology.stitched_chain_ids, plan.context.geometry_facts)
     assert len(outcomes) == 4 and {o.reason for o in outcomes} == {""} and "m6" not in _ends(without, evidence)
     assert _ends(after, evidence)["m6"] == pytest.approx((3., 2. + .1 / 3.), abs=RESIDUAL_TOLERANCE)
 
@@ -1050,11 +1063,10 @@ def test_a_directive_for_a_side_outside_the_solve_and_a_slit_raise_nothing():
     plan = _planned(_marked(source, *tops))
     evidence = {e.id: e for e in plan.relations.patch_chain_directional_evidence}
     lines = plan.context.filter_snapshot.lines
-    sewn = plan.topology.stitched_chain_ids
-    assert len(lines) == 3 and lay_lines([], lines, plan.relations, evidence, sewn) == ([], ())
+    known = plan.relations, evidence, plan.topology.stitched_chain_ids, plan.context.geometry_facts
+    assert len(lines) == 3 and lay_lines([], lines, *known) == ([], ())
     skeletons = _solved(source).skeletons
-    known = lay_lines(skeletons, lines, plan.relations, evidence, sewn)
-    assert known == lay_lines(skeletons, (*lines, LineDirective("patch_chain:none", ("e0",))), plan.relations, evidence, sewn)
+    assert lay_lines(skeletons, lines, *known) == lay_lines(skeletons, (*lines, LineDirective("patch_chain:none", ("e0",))), *known)
     # A slit lists its edge once on each side: two paths, and nothing moves.
     source = make_quad_grid_with_inner_seam_source()
     base, result = (_solved(mesh, up=None) for mesh in (source, _word_on_all(source)))
