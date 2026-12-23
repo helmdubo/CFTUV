@@ -429,17 +429,40 @@ def test_a_lost_repair_is_named_at_the_lines_of_its_own_quilt():
     _check_spring(base, line, paths, 9)
 
 
-def test_the_lost_slopes_are_known_in_a_quilt_with_a_triangle_without_area():
-    # The sliver lies on the side of the triangle over the narrow wall, and one more triangle stands on it.
+def _sliver(width):
+    """The narrow wall with a sliver on the side of the triangle over it, and one more triangle on the sliver."""
     source, top = _narrow(between=False)
     at = {key: ref.position for key, ref in source.vertices.items()}
     x, d = at["x"], at["d"]
-    at |= {"m": ((x[0] + d[0]) / 2. + 1.e-14, *((a + b) / 2. for a, b in zip(x[1:], d[1:]))), "y": (4.05, .1, 2.0526)}
-    source = _panels(at, *(list(face.vertex_ids) for face in source.faces.values()), ["x", "d", "m"], ["m", "d", "y"],
-                     seams=[tuple(source.edges[mark.target_id].vertex_ids) for mark in source.marks])
+    at |= {"m": ((x[0] + d[0]) / 2. + width, *((a + b) / 2. for a, b in zip(x[1:], d[1:]))), "y": (4.05, .1, 2.0526)}
+    return _panels(at, *(list(face.vertex_ids) for face in source.faces.values()), ["x", "d", "m"], ["m", "d", "y"],
+                   seams=[tuple(source.edges[mark.target_id].vertex_ids) for mark in source.marks]), top
+
+
+def test_the_lost_slopes_are_known_in_a_quilt_with_a_triangle_without_area():
+    source, top = _sliver(1.e-14)
     _, line, _ = _pair(source, top)
     assert line.quality["island:0"].source_degenerate == 1 and "SOURCE_ISOLATED" in line.info["conformal"]["island:0"]
     assert line.info["lost_slopes"] == {"island:0": ("f1", "f2")}
+
+
+def test_a_map_with_another_repair_is_still_without_the_slopes(monkeypatch):
+    # The unwrap laid the sliver over, by a step of its float32. The fill turns it back, and the slopes stay as they were.
+    source, top = _sliver(1.e-4)
+    whole = _unwrap
+
+    def folded(mesh, result):
+        whole(mesh, result)
+        uv = mesh.uv_layers.active.uv
+        x, d, _ = (uv[i].vector for i in mesh.polygons[-2].loop_indices)
+        off = 2. * storage_step(4.) / dist(x, d)
+        for i in (mesh.polygons[-2].loop_indices[2], mesh.polygons[-1].loop_indices[0]):
+            uv[i].vector = stored_uv(((x[0] + d[0]) / 2. + off * (d[1] - x[1]), (x[1] + d[1]) / 2. - off * (d[0] - x[0])))
+
+    monkeypatch.setitem(globals(), "_unwrap", folded)
+    _, line, _ = _pair(source, top)
+    assert line.info["conformal"] == {"island:0": "LOCAL_ORIENTATION ANCHOR_CONFLICT"}
+    assert _names(line) == [("LINE_REPAIR_LOST", ("f1", "f2"))]
 
 
 def test_no_order_chooses_the_faces_that_are_named():
