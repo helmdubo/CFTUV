@@ -643,7 +643,7 @@ def test_a_press_on_the_working_map_writes_into_it(host, straighten):
     assert _verdicts(capture) == dict(plain="RETAINED", profile="ACCEPTED")
     args, options = h.api.place.call_args
     assert args == (h.raw.source_snapshot, h.result, dict(plain=False, profile=False), {"f0": [(7., 8.)]},
-                    {"f0": [(3., 4.)]}, {"f0": [(3., 3., 1.)]}, {"f0": .5}, 1.) and options == dict(retained=["plain"], density=False, said=(), word=set())
+                    {"f0": [(3., 4.)]}, {"f0": [(3., 3., 1.)]}, {"f0": .5}, 1.) and options == dict(retained=["plain"], density=False, said=(), word=())
     assert h.layers.events == ["new", "write", "remove"]  # the answer is checked beside the map, never in it
     render, artist = h.layers
     assert (render.name, render.active_render, render.uv) == ("Render", True, (1., 2.))
@@ -684,7 +684,7 @@ def test_the_faces_whose_word_changed_reach_the_place(host, straighten):
     assert h.api.place.call_args.kwargs["said"] == ()
 
 
-def test_the_edges_of_every_word_reach_the_place_and_only_the_pressed_ones_are_asked_for(host, monkeypatch):
+def test_the_edges_of_every_word_reach_the_place_only_from_a_press_on_a_line(host, monkeypatch):
     from cftuv import scaffold_uv_operator as uv
     h, lines = host("plain", working=True), Mock(return_value=("", []))
     monkeypatch.setattr(uv, "_lines", lines)
@@ -693,6 +693,9 @@ def test_the_edges_of_every_word_reach_the_place_and_only_the_pressed_ones_are_a
         NS(code="LINE_INNER_EDGE", entity_ids=("e5",)), NS(code="ELSE", entity_ids=("e6",))])
     uv._build(h.ctx, False, word={"e1": True, "e2": False})
     assert h.api.place.call_args.kwargs["word"] == {"e1", "e2", "e4", "e5"} and lines.call_args.args[-1] == {"e1"}
+    for straighten in (False, True):  # the line lies before and after: its corners vote as all the others
+        uv._build(h.ctx, straighten, said=["f0"])
+        assert h.api.place.call_args.kwargs["word"] == () and lines.call_args.args[-1] == set()
 
 
 @pytest.mark.parametrize("notes, level, line", [

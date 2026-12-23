@@ -161,8 +161,8 @@ def place_quilts(source, result, aligned, fresh, uv, home, areas, scale, retaine
     fresh: the verified answer. uv: the map before the press. home: (u, v, scale it was written with, below 0 if the
     pose is of the word).
     areas: of the faces in the mesh. density: the hand gives up its scale.
-    said: the faces that this press detached or attached. word: the edges that are called straight, or were until this
-    press."""
+    said: the faces that this press detached or attached. word: at a press that calls edges straight, or no more, these
+    and all others that are called so."""
     quilts, banks = defaultdict(list), defaultdict(list)
     for f in (f for f in source.faces if f in result.patch_by_source_face):
         quilts[result.assembly.island_by_patch_id[result.patch_by_source_face[f]]].append(f)

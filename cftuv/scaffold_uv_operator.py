@@ -318,7 +318,7 @@ def _said_straight(filters):
     return {edge for edges in (*(line.source_edge_ids for line in filters.lines), *inner) for edge in edges}
 
 
-def _placed(api, mesh, plan, result, info, name, working, scale, density, said, cleared):
+def _placed(api, mesh, plan, result, info, name, working, scale, density, said, pressed):
     """What the home and the map will hold, by attribute, and what the report says of the place. Writes nothing."""
     def rows(key, width):
         points = list(zip(*[iter(_read(mesh, key))] * width))
@@ -327,7 +327,8 @@ def _placed(api, mesh, plan, result, info, name, working, scale, density, said, 
     placed, hidden = rows(name, 2), home_name(working or name)
     home, notes = {f: [(*p, scale) for p in row] for f, row in placed.items()}, ()
     if working is not None:
-        word = _said_straight(plan.context.filter_snapshot).union(cleared)
+        # Only a press on a line silences corners: under U and S in turns the quilt is cut otherwise, and it would walk.
+        word = _said_straight(plan.context.filter_snapshot).union(edge for edge in pressed if not pressed[edge]) if pressed else ()
         placed, home, notes = api.place(
             plan.context.source_snapshot, result, {key: row["aligned"] for key, row in info["layout"]["charts"].items()},
             placed, rows(working, 2), rows(hidden, 3), {f"f{p.index}": p.area for p in mesh.polygons}, scale,
@@ -487,8 +488,7 @@ def _unwrap(context, straighten_strips, trace, said=(), word=()):
         laid, named = _lines(read, mesh, plan, result, asked, torn=torn)
         if torn:  # After the other button this quilt has a map to keep, and the line stands on the other side of its seam.
             raise ValueError(" | ".join(torn + ["Unwrap first, then Straighten"] * (working is None)))
-        written, (lines, scaled) = _placed(api, mesh, plan, result, info, name, working, scale, density, said,
-                                           [edge for edge in word if not word[edge]])
+        written, (lines, scaled) = _placed(api, mesh, plan, result, info, name, working, scale, density, said, word)
         lines, scaled = lines + named, laid + scaled
         broken = _broken_lines(info["quality"])
         warnings[:0] = broken + lines
