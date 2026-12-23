@@ -290,6 +290,23 @@ def the_events():
         assert chosen(obj) == "c" and bpy.context.mode == "EDIT_MESH"
 
 
+def the_regions():
+    """Four views in one viewport, a side panel over one of them, and the edges of a region."""
+    def region(kind, x, y, width=100, height=80):
+        return SimpleNamespace(type=kind, x=x, y=y, width=width, height=height)
+
+    panel, views = region("UI", 170, 0, 30, 160), [region("WINDOW", x, y) for x in (0, 100) for y in (0, 80)]
+    space = SimpleNamespace(region_quadviews=["a", "b", "c", "d"], region_3d="d")
+    for regions, quad in (([panel, *views], True), ([panel, views[2]], False)):
+        area = SimpleNamespace(regions=regions, spaces=SimpleNamespace(active=space))
+        for x, y, number in ((0, 0, 0), (99, 79, 0), (5, 80, 1), (100, 79, 2), (169, 80, 3), (170, 80, None), (5, 160, None), (-1, 5, None)):
+            found = sp._under(area, SimpleNamespace(mouse_x=x, mouse_y=y))
+            if quad and number is not None:
+                assert found == (views[number], "abcd"[number]), (x, y, found)
+            else:
+                assert found == ((views[2], "d") if number == 2 else (None, None)), (x, y, found)
+
+
 def one_undo():
     """The step that Blender pushes for a finished operator with UNDO is pushed here by hand."""
     assert PICK.bl_options == {"UNDO"}
@@ -412,6 +429,15 @@ def the_quilts():
             bm.faces.index_update()
             assert groups(sp.quilt_labels(bm, bm.loops.layers.uv.active)) == solved
             bm.free()
+
+    # Two faces that meet in the map at one end of their edge only are two quilts.
+    mesh = bpy.data.meshes.new("hinge")
+    mesh.from_pydata([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (2, 0, 0), (2, 1, 0)], [], [(0, 1, 2, 3), (1, 4, 5, 2)])
+    mesh.uv_layers.new(name="hinge")
+    for gap, count in ((0., 1), (.5, 2)):
+        for i, place in enumerate(((0, 0), (1, 0), (1, 1), (0, 1), (1, 0), (2, 0), (2, 1), (1 + gap, 1))):
+            mesh.uv_layers.active.uv[i].vector = place
+        assert len(pieces(mesh, "quilt")) == count and len(pieces(mesh)) == 1
 
     # The level in the mode: b apart, c, d and e together.
     with picking(obj) as run:
@@ -562,12 +588,12 @@ def the_ways_out():
         screen.draw(run.pick)
         screen.draw(run.pick)
         assert run.pick is sp._active
-        assert send(run, "MOUSEMOVE", over(obj, "b"), "NOTHING") == {"FINISHED", "PASS_THROUGH"}
+        assert send(run, "MOUSEMOVE", over(obj, "b"), "NOTHING") == {"CANCELLED", "PASS_THROUGH"}
         assert SAID[-1] == ("ERROR", "Pick failed: RuntimeError: TEST")
 
     def in_the_ray(run):
         with patch.object(sp._Pick, "face_at", failing):
-            assert send(run, "MOUSEMOVE", over(obj, "b"), "NOTHING") == {"FINISHED"}
+            assert send(run, "MOUSEMOVE", over(obj, "b"), "NOTHING") == {"CANCELLED"}
         assert SAID[-1] == ("ERROR", "Pick failed: TEST")
 
     def another_mode(_run):
@@ -575,10 +601,19 @@ def the_ways_out():
         bpy.context.view_layer.update()
 
     def another_object(_run):
-        other = bpy.data.objects.new("other", obj.data)
-        bpy.context.collection.objects.link(other)
+        assert other.mode == obj.mode == "EDIT"
         bpy.context.view_layer.objects.active = other
         bpy.context.view_layer.update()
+
+    def a_step(command, count):  # in one Edit Mode: the object stays, its faces do not
+        assert len(bmesh.from_edit_mesh(obj.data).faces) == 300 - count and command() == {"FINISHED"}
+        assert bpy.context.active_object == obj and len(bmesh.from_edit_mesh(obj.data).faces) == count
+
+    def a_step_back(_run):
+        a_step(bpy.ops.ed.undo, 60)
+
+    def a_step_on(_run):
+        a_step(bpy.ops.ed.redo, 240)
 
     def no_object(_run):
         bpy.data.objects.remove(obj)
@@ -588,18 +623,24 @@ def the_ways_out():
         cftuv.unregister()
         cftuv.register()
 
-    ways = (lambda run: send(run, "ESC"), lambda run: send(run, "RIGHTMOUSE", over(obj, "a")), lambda run: send(run, "LEFTMOUSE", (-9, -9)),
-            lambda run: run.cancel(bpy.context), in_the_drawing, in_the_ray, another_mode, another_object, no_addon,
-            lambda run: bpy.ops.ed.undo(), no_object)
-    for way in ways:
+    for way in (lambda run: send(run, "ESC"), lambda run: send(run, "RIGHTMOUSE", over(obj, "a")),
+                lambda run: send(run, "LEFTMOUSE", (-9, -9)), lambda run: run.cancel(bpy.context), in_the_drawing, in_the_ray,
+                another_mode, another_object, no_object, no_addon, a_step_back, a_step_on):
         obj = row()
+        other = word.walls(y=-3.)
+        word.activate(obj, other)
+        bpy.ops.object.mode_set(mode="EDIT")
         bpy.ops.ed.undo_push(message="Row")
+        bpy.ops.mesh.select_all(action="SELECT")
+        bpy.ops.mesh.subdivide()
+        bpy.ops.ed.undo_push(message="More faces")
+        if way is a_step_on:
+            bpy.ops.ed.undo()
         with picking(obj) as run:
             handle = run.pick.handle
             way(run)
             assert ended(handle), way
-            if way not in (no_object, ways[-2]):  # there the operator is gone too, or its object
-                assert send(run, "MOUSEMOVE", value="NOTHING") <= {"FINISHED", "CANCELLED", "PASS_THROUGH"}
+            assert send(run, "MOUSEMOVE", value="NOTHING") <= {"FINISHED", "CANCELLED", "PASS_THROUGH"}
 
     obj = row()
     with picking(obj) as run:  # a second run ends the first, and the first does not end the second
@@ -664,6 +705,7 @@ def run():
     bpy.utils.register_class(HOTSPOTUV_OT_PickRun)
     the_ray()
     the_events()
+    the_regions()
     one_undo()
     the_keys_of_blender()
     the_patches()

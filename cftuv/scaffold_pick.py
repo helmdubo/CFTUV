@@ -146,13 +146,13 @@ def close(*_args):
 
 def _updated(*_args):
     obj = bpy.context.view_layer.objects.active
-    if _active and (obj is None or obj != _active.obj or obj.mode != "EDIT" or obj.data != _active.mesh):
+    if _active and (obj != _active.obj or obj.mode != "EDIT"):
         close()
 
 
 def _watchers():
-    h = bpy.app.handlers
-    return (h.load_pre, close), (h.undo_pre, close), (h.redo_pre, close), (h.depsgraph_update_post, _updated)
+    h = bpy.app.handlers  # another window can undo or leave Edit Mode; the load of a file cancels the operator
+    return (h.undo_pre, close), (h.redo_pre, close), (h.depsgraph_update_post, _updated)
 
 
 def _under(area, event):
