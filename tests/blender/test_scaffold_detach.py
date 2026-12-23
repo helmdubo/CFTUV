@@ -421,6 +421,33 @@ def any_word():
     leave()
 
 
+def a_name_that_is_taken():
+    """An attribute of the artist under the name of the word, whatever it holds: the refusal names it, not a bit of it changes."""
+    for kind, domain, field, value in (("FLOAT", "POINT", "value", .5), ("BOOLEAN", "FACE", "value", True), ("INT", "EDGE", "value", 7),
+                                       ("FLOAT_VECTOR", "FACE", "vector", (1., 2., 3.)), ("FLOAT_COLOR", "CORNER", "color", (.1, .2, .3, 1.)),
+                                       ("STRING", "FACE", "value", b"mine")):
+        obj = walls()
+        press(obj)
+        for item in obj.data.attributes.new(NAME, kind, domain).data:
+            setattr(item, field, value)
+        held = lambda: (lambda a: (a.data_type, a.domain, [str(getattr(item, field)[:] if field != "value" else item.value)
+                                                          for item in a.data]))(obj.data.attributes[NAME])
+        mine = held()
+        assert len({*mine[2]}) == 1
+        edit(obj, [0])
+        before = state()
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                press_word(bpy.context, NAME, "INT", "FACE", {0: 1, 59: 1})
+        except ValueError as exc:
+            assert "APART_ATTRIBUTE_TAKEN" in str(exc), (kind, domain, exc)
+        else:
+            raise AssertionError((kind, domain, "the press went through"))
+        same(state(), before)
+        leave()
+        assert held() == mine
+
+
 def refused_by_name():
     """Nothing selected, a name that is taken, a word that is not there, two meshes in Edit Mode."""
     obj = walls()
@@ -534,6 +561,7 @@ def run():
     refusals()
     no_working_map()
     any_word()
+    a_name_that_is_taken()
     refused_by_name()
     labels()
     the_panel()
