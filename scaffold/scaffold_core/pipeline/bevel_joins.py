@@ -223,7 +223,7 @@ def bevel_proposals(context: PipelineContext, binding: BevelBinding, *, structur
         if not transition.supported:
             raise ValueError(f"BEVEL_JOIN_OWNER {strip.patch.id}")
         owners = tuple(tuple(r.opposite.patch_id for r, _ in side) for side in sides)
-        preferences, rule = rail_preferences(strip.patch.id, owners, classes)
+        preferences, rule = rail_preferences(strip.patch.id, owners, classes, filters.options.walls_apart)
         cut = [any(seam.chain_id in asked for _, seam in side) for side in sides]
         joined = tuple(not c for c in cut) if any(cut) else preferences
         if joined != preferences:

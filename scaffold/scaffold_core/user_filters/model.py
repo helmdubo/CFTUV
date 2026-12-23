@@ -60,10 +60,16 @@ class FilterOptions:
     world_up is a direction in the mesh's own space, the space of the Layer 0
     vertex positions (Blender's vertex.co), not in world space: a tool that
     has the object's transform turns the world axis into that space first.
+
+    walls_apart splits a VERTICAL patch from a HORIZONTAL one; off, such a
+    seam is left to the structure. cut_inner_corners cuts every upright inner
+    corner of two walls, as the user's own word.
     """
 
     world_up: tuple[float, float, float] | None = None
     horizontal_angle_degrees: float = 45.0
+    walls_apart: bool = True
+    cut_inner_corners: bool = False
 
 
 @dataclass(frozen=True)
