@@ -20,7 +20,7 @@ from types import SimpleNamespace as Record
 import pytest
 
 from scaffold_core.layer_2_geometry.measures import add, cross, dot
-from scaffold_core.layer_5_runtime import quilt_fill, uv_transfer
+from scaffold_core.layer_5_runtime import pins, quilt_fill, uv_transfer
 from scaffold_core.layer_5_runtime.axis_solve import merge_sites
 from scaffold_core.layer_5_runtime.islands import _ear_clip, _plane_basis
 from scaffold_core.layer_5_runtime.uv_quality import storage_step, stored_uv
@@ -329,6 +329,14 @@ def test_a_bowed_side_holds_with_the_vertices_inside_it(bow, lean, curved, kind,
         for patch in patches:
             shifts = [tuple(b - a for a, b in zip(min(before[patch, vertex]), min(after[patch, vertex]))) for vertex in bowed]
             assert max(abs(x - y) for one in shifts for x, y in zip(one, shifts[0])) <= 2. * step, (side, shifts)
+
+
+def test_no_shape_is_read_without_the_word(monkeypatch):
+    read, shape = [], pins._shape
+    monkeypatch.setattr(pins, "_shape", lambda *of: read.append(of[0].id) or shape(*of))
+    source, top, _ = _bowed(.02, 8)
+    _pair(source, top)
+    assert len(read) == 1  # the joint of the wall with the line, in the press with the word
 
 
 @pytest.mark.parametrize("bow, reason", ((.05, ""), (.08, "LINE_SIDE_FREE")))

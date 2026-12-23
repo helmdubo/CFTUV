@@ -419,7 +419,7 @@ def _shape(e, path, geometry, chord):
     """How far every segment of a run ends from its start, the run in its shape in the plane of the patch, laid over a chord."""
     plane = _plane_basis(normalize(geometry.patch_facts[e.patch_id].normal))
     segments = geometry.chain_facts[e.parent_chain_id].segments
-    ways = [*accumulate(e.orientation_sign * complex(*(dot(segments[k].vector, axis) for axis in plane)) for _, k, _ in path)]
+    ways = [*accumulate(complex(*(dot(segments[k].vector, axis) for axis in plane)) for _, k, _ in path)]
     spots = [way * chord / ways[-1] for way in ways]
     return {k: (spot.real, spot.imag) for (_, k, _), spot in zip(path, spots)}
 

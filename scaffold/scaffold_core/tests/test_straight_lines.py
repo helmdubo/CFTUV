@@ -582,9 +582,10 @@ def test_a_joint_that_meets_the_line_beyond_its_ends_refuses_the_path():
     _check_refused(source, [path], "LINE_SIDE_BENDS")
 
 
-def test_a_joint_whose_line_goes_through_the_end_of_the_path_refuses_it_wherever_the_mesh_lies():
-    # The last edge of the joint and the right end of the line are on one line of 45 degrees.
-    source, path, _ = _wavy_joint((4.4, .4), (5.5, 1.5))
+@pytest.mark.parametrize("joint", (((4.4, .4), (5.5, 1.5)), ((1.6, .4), (.5, 1.5))))
+def test_a_joint_whose_line_goes_through_an_end_of_the_path_refuses_it_wherever_the_mesh_lies(joint):
+    # The last edge of the joint and that end of the line are on one line of 45 degrees.
+    source, path, _ = _wavy_joint(*joint)
     _check_refused(source, [path], "LINE_SIDE_BENDS")
     marked, found = _marked(source, path), []
     for angle, shift in product(range(0, 360, 13), (0., 7., 40.)):
