@@ -286,11 +286,11 @@ def exactly_the_selected_edges():
 
 def the_active_attribute_stays():
     """Edit Mode counts the attributes in another way, and the word comes among them."""
-    mesh = mesh_of(walls(), sheet()).data
     mine = [("points", "FLOAT", "POINT"), ("edges", "INT", "EDGE"), ("faces", "BOOLEAN", "FACE"), ("corners", "FLOAT_COLOR", "CORNER"), ("late", "FLOAT", "POINT")]
-    for name, kind, domain in mine:
-        mesh.attributes.new(name, kind, domain)
     for name, _, _ in mine:
+        mesh = mesh_of(walls(), sheet()).data  # without the word: the first press brings it
+        for row in mine:
+            mesh.attributes.new(*row)
         for pairs, clear, refused in ((TOP, False, None), ([INNER], False, "LINE_INNER_EDGE"), (TOP, True, None)):
             pick(pairs)
             bpy.ops.object.mode_set(mode="OBJECT")
