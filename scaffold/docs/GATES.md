@@ -44,5 +44,4 @@
 
 ## Гейты
 
-- ACTIVE · straighten-chain · ветка claude/gate-straighten-chain · gates/straighten-chain.md · выбранный волнистый верх стены стал прямым
-- NEXT · patch-apart · ветка claude/gate-patch-apart · gates/patch-apart.md · патч под курсором отделён в свой квилт
+- ACTIVE · patch-apart · ветка claude/gate-patch-apart · gates/patch-apart.md · патч под курсором отделён в свой квилт
