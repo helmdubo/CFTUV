@@ -375,7 +375,8 @@ def the_wall_cut():
     assert frozenset((wall,)) in apart - whole
     for x, y, code in ((1, 1, "WALL_CUT_NOT_BETWEEN_WALLS"), (1, -1, "WALL_CUT_NOT_BETWEEN_WALLS"),
                        (-1, 1, "WALL_CUT_NOT_A_CLOSED_BELT"), (-1, -1, "WALL_CUT_NOT_A_CLOSED_BELT")):
-        assert code in cut(x, y) and bits(mesh) == before
+        said = cut(x, y)
+        assert code in said and "detached, use Attach Patch first" in said and bits(mesh) == before
     # Without the word the same ring is cut there. Said again, it holds against the record of that cut.
     say(mesh, {})
     assert press(source)["quilts"] == whole and not cut(-1, 1)
