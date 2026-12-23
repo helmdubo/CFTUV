@@ -15,8 +15,7 @@ file when a gate closes. A test holds it to 60 lines.
 
 ## For the user to look at
 
-- PR #68, E:/testscene.blend rounded_wall.001, button U: walls one piece, upright edges 0.0017° (main 9.33°), sloped end apart, Joints "panel cut off: second frame of the ring"; stretch 1.0109 on one face.
-- PR #82, Structure Overlay: no bevel is guessed from the shape (rounded_wall_noise_top.001, Horizontal_Seams, walls.002, .006). Button S straightens a bent strip whose end two triangles share; on a bad shape its quilt is named BROKEN; an object without one good quilt is refused.
+- PR #89, Pick Patch, Detach Patch, Attach Patch (Edit Mode): a patch lies in its own quilt and is moved with G, its neighbours stand; U and S keep it apart until Attach. Scene: D:/CFTUV-work/patch-apart/look/apart.blend.
 - PR #88, Straighten Edges (Edit Mode): the selected top of a wall is one straight line, the sides stand. On the three scenes 83 of 116 uneven sides, the others are refused by name. Scene: D:/CFTUV-work/straighten-chain/look/straighten.blend.
 - PR #87, switches Walls Apart and Cut Inner Corners under Keep Texel Density. After a switch there and back a roof stays beside its walls; Ctrl+Z returns the old layout. Scene: E:/CFTUV-builds/2026-12-22/filter-switches/look/switches.blend.
 - PR #86, U and S write into one working map: a quilt stays where the user put it (shift, turn, mirror, scale; switch Keep Texel Density). A stretch along one axis and moved vertices are lost, named in the report. Scene: E:/CFTUV-builds/2026-12-22/quilt-place/look/place.blend.
@@ -25,6 +24,7 @@ file when a gate closes. A test holds it to 60 lines.
 ## Open, the user's word
 
 - Four policies of the user filter were chosen by an agent (G0 DD-55, "policies the agent chose").
+- Next iteration, not started (2026-12-24): Straighten Edges must not move the vertices between the ends along U (now `lines.py` divides the line by length, then the fill follows); wanted: a conformal fill that keeps relations, not axes. Detach and Attach: again after the field.
 - Wished for, not built: filters that pick bevels under a ceiling, at an outer corner or at an inner corner (for decals).
 
 ## Known debts
