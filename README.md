@@ -8,7 +8,7 @@ by chain from a global frontier pool across the whole quilt.
 
 ## Target
 
-- Blender 4.1+ (legacy GPENCIL) through 4.5.x (GREASEPENCIL v3)
+- Blender 4.5 only
 - Python 3.10+
 - Hard-surface environment production meshes
 - Trim sheet / tile UV workflows
