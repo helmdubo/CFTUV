@@ -9,7 +9,8 @@ Rules:
   the path is refused. Every other node divides the path by measured length.
 - A corner of the surface beside a run that stands in the solve ends the path. Where no run stands, a turn as large is a
   bend of the wave: the path goes on, and its outcome names the vertex.
-- The other sides of a patch with a line hold, where the solve or else the rigid frame puts them. One with no place refuses.
+- The other sides of a patch with a line hold: their ends where the solve or else the rigid frame puts them, and between
+  them the shape of the mesh (pins.py). A side with no place for an end, or with a shape in no plane, refuses the line.
 - A line stands in a map if it is straight there within two steps of storage. A triangle flat on it takes the other diagonal.
 """
 
@@ -20,7 +21,7 @@ from dataclasses import dataclass, replace
 from itertools import accumulate, pairwise
 from math import dist, pi
 
-from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind, walks
+from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind, boundary_normals, walks
 from scaffold_core.layer_3_relations.model import RunCornerKind
 from scaffold_core.layer_3_relations.roundoff import SURFACE_CORNER_MIN_TURN, structural_match
 from scaffold_core.layer_5_runtime.axis_solve import component_roots
@@ -43,13 +44,13 @@ class LineOutcome:
 class _Quilt:
     """One solved skeleton by its nodes."""
 
-    def __init__(self, skeleton, evidence_by_id):
-        self.skeleton, self.beside = skeleton, defaultdict(list)
+    def __init__(self, skeleton, evidence_by_id, flat):
+        self.skeleton, self.flat, self.beside = skeleton, flat, defaultdict(list)
         self.runs = {run: evidence_by_id[run] for run in skeleton.axis_role_by_run}  # in source order
         kinds = {run: run_kind(skeleton, run) for run in self.runs}
         self.standing = {run: kind for run, kind in kinds.items() if kind in ("SHARED_A", "SHARED_B", "BRIDGE")}
-        self.oblique = {run for run, kind in kinds.items() if kind == "OBLIQUE"}
-        self.bent = {run for run, kind in kinds.items() if kind == "FREE" and len(self.runs[run].source_edge_ids) > 1}
+        self.shaped = {run: kind for run, kind in kinds.items()  # with vertices inside that the solve does not place
+                       if kind in ("FREE", "OBLIQUE") and len(self.runs[run].source_edge_ids) > 1}
         self.ends = {run: tuple(skeleton.node_by_run_end[run, role] for role in ("START", "END")) for run in self.runs}
         for run, ends in self.ends.items():
             for node in ends:
@@ -60,12 +61,13 @@ class _Quilt:
         self.at = {node: (a[node], b[node]) for node in a.keys() & b.keys()}  # of the solve, else of the frame
 
 
-def lay_lines(skeletons, directives, relations, evidence_by_id, sewn):
+def lay_lines(skeletons, directives, relations, evidence_by_id, sewn, geometry):
     """Every skeleton with its lines laid, and the outcome of every path."""
     marked = {d.patch_chain_id: frozenset(d.source_edge_ids) for d in directives}
     words = {run: edges for run, e in evidence_by_id.items()
              if (edges := [edge for edge in e.source_edge_ids if edge in marked.get(e.patch_chain_id, ())])}
-    quilts, result, outcomes = [_Quilt(skeleton, evidence_by_id) for skeleton in skeletons], [], []
+    flat = boundary_normals(evidence_by_id.values(), geometry)
+    quilts, result, outcomes = [_Quilt(skeleton, evidence_by_id, flat) for skeleton in skeletons], [], []
     paths, bends = _paths(words, relations, evidence_by_id, sewn, {run for quilt in quilts for run in quilt.standing})
     for skeleton, quilt in zip(skeletons, quilts):
         reasons = {path: reason for path, reason in paths.items() if path[0] in skeleton.axis_role_by_run}
@@ -130,8 +132,8 @@ def _places(paths, quilt):
         for node in on[1:-1]:
             beside = [run for run in quilt.beside[node] if run in own and path not in over[runs[run].source_edge_ids[0]]]
             spots = [_crossing([at[tip] for tip in own[run]], (at[on[0]], at[on[-1]])) for run in beside]
-            # Nothing places the vertices inside a wavy run, so they would not go along: the end of that one stays.
-            spots += [at[node] for run in beside if run in quilt.bent and not longest[run]]
+            # A wavy run has one length, that of its shape: the end of that one stays.
+            spots += [at[node] for run in beside if quilt.shaped.get(run) == "FREE" and not longest[run]]
             if any(spot is None or not same_place(spot, spots[0]) for spot in spots):
                 names[path].append("LINE_SIDE_BENDS")
             elif spots:
@@ -139,7 +141,8 @@ def _places(paths, quilt):
             sides[path] += [(tip, node) for run in beside for tip in own[run]
                             if node in at and not same_place(at[tip], at[node])]
     now = dict.fromkeys(node for on in nodes.values() for node in on) | at | places
-    free = [run for run, pair in ends.items() if not now.keys() >= {*pair}]
+    free = [run for run, pair in ends.items() if not now.keys() >= {*pair}
+            or run in quilt.shaped and runs[run].patch_id not in quilt.flat and not longest[run]]
     for path, on in nodes.items():
         fixed = [i for i, node in enumerate(on) if node in places]
         spots = [places[on[i]] for i in fixed]
@@ -174,7 +177,7 @@ def _crossing(side, line):
     if turn := (bx - ax) * (qy - py) - (by - ay) * (qx - px):
         slide = ((px - ax) * (qy - py) - (py - ay) * (qx - px)) / turn
         spot = ax + slide * (bx - ax), ay + slide * (by - ay)
-        return spot if 0. < _share(line, (line[0], spot)) < 1. else None
+        return spot if 0. < _share(line, (line[0], spot)) < 1. and not any(same_place(spot, end) for end in line) else None
 
 
 def _share(old, new):
@@ -190,24 +193,26 @@ def _beside(paths, ends, side):
 
 
 def _with_lines(quilt, lines, places):
-    """The skeleton with the lines, the other sides of their patches held. A run of the solve with a moved end takes
-    its new vector and is recorded as released; the rows of a moved node go."""
+    """The skeleton with the lines, the other sides of their patches held. A run of the solve with a moved end takes its
+    new vector, and one that is held in its shape its vector: both are recorded as released. The rows of a moved node go."""
     skeleton, runs, ends, at = quilt.skeleton, quilt.runs, quilt.ends, quilt.at
     patches = _beside(lines, ends, runs)
     held = dict.fromkeys(node for run, e in runs.items() if e.patch_id in patches for node in ends[run])
     moved = {node: place for node, place in {**{node: at[node] for node in held if node in at}, **places}.items()
              if node not in quilt.solved or not same_place(place, at[node])}
     on_line = {run for path in lines for run in path}
-    released = {run: kind for run, kind in quilt.standing.items() if moved.keys() & ends[run]}
-    straight = {run for run in ends if run in on_line and run not in quilt.standing
-                or run in quilt.oblique and runs[run].patch_id in patches}
+    beds = {run: ({*ends[run]}, {*e.source_edge_ids}) for run, e in runs.items()}  # one for the two sides of a sewn seam
+    shaped = {run: kind for run, kind in quilt.shaped.items()
+              if runs[run].patch_id in patches and beds[run] not in [beds[one] for one in on_line]}
+    released = {run: kind for run, kind in quilt.standing.items() if moved.keys() & ends[run]} | shaped
+    straight = on_line - quilt.standing.keys() | shaped.keys()
     roles, vectors, at, new = {**skeleton.axis_role_by_run}, {**skeleton.bridge_vector_by_run}, at | moved, {}
     for run in [run for run in ends if run in released or run in straight]:
         (x, y), (u, v) = map(at.get, ends[run])
         a, b = new[run] = u - x, v - y
         if roles[run] == "OBLIQUE":
             roles[run] = "AXIS_B" if abs(b) > abs(a) else "AXIS_A"
-        if run in vectors or (b if roles[run] == "AXIS_A" else a) != 0.:
+        if run in vectors or run in shaped or (b if roles[run] == "AXIS_A" else a) != 0.:
             vectors[run] = a, b
     axis_a, axis_b = (replace(
         axis, coordinate_by_node={**axis.coordinate_by_node, **{node: place[i] for node, place in moved.items()}},
