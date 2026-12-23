@@ -43,6 +43,5 @@
 
 ## Гейты
 
-- ACTIVE · filter-switches · ветка claude/gate-filter-switches · gates/filter-switches.md · тумблеры Walls Apart и Cut Inner Corners
-- NEXT · straighten-chain · ветка claude/gate-straighten-chain · gates/straighten-chain.md · выбранный волнистый верх стены стал прямым
+- ACTIVE · straighten-chain · ветка claude/gate-straighten-chain · gates/straighten-chain.md · выбранный волнистый верх стены стал прямым
 - NEXT · patch-apart · ветка claude/gate-patch-apart · gates/patch-apart.md · патч под курсором отделён в свой квилт
