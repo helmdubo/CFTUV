@@ -240,8 +240,8 @@ def standing_lines(result, corners):
         at[result.patch_by_source_face[face], result.vertex_by_face_corner.get((face, f"v{vertex}"))].add((vertex, uv))
     for number, line in enumerate(result.line_outcomes):
         path = [site for run in line.run_ids for site in _sites(runs[run])]
-        if line.reason or not all(site in at and site in pins for site in path):
-            continue  # not laid, its pins replaced, or outside this map
+        if line.reason or not all(site in pins for site in path):
+            continue  # not laid, or its pins replaced
         places = set().union(*(at[site] for site in path))
         (_, a), (_, b) = min(at[path[0]]), min(at[path[-1]])
         dx, dy, span = b[0] - a[0], b[1] - a[1], dist(a, b)
