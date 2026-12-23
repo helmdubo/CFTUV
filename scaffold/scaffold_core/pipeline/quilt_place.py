@@ -6,18 +6,20 @@ Rules:
 - Home is the answer the map was written from, with the scale of the setting then. Map against home is the hand of the
   user, whatever became of the mesh, the cuts or the setting since.
 - The exact half of the mesh area and the float32 step decide, and the order of the mesh breaks a tie.
+- A sewn quilt goes where its largest part lies, so of the parts of a cut one the largest stays: `_larger_first` at both.
 """
 
 from __future__ import annotations
 
 from bisect import bisect_left
-from collections import defaultdict
+from collections import Counter, defaultdict
 from itertools import accumulate, count
 from math import fsum, ldexp
 
 from scaffold_core.layer_5_runtime.axis_solve import component_roots
 from scaffold_core.layer_5_runtime.uv_quality import closed, stored_uv
 from scaffold_core.pipeline.height_layout import _area, _edge_keys, _f32, visible_residual
+from scaffold_core.pipeline.seam_plan import _equal
 
 
 def _pairs(points, mirrored=False):
@@ -112,6 +114,14 @@ def _sewn(sides, faces):
     return component_roots(((fs[0], f) for fs in banks.values() for f in fs[1:]), faces)
 
 
+def _larger_first(left):
+    """Take the largest one left. Of those equal to it within the tolerance, the first in the order given."""
+    while left:
+        top = max(left.values())
+        yield (key := next(key for key, size in left.items() if _equal((top - size) / (top or 1))))
+        del left[key]
+
+
 def _meet(sides, a, others, b):
     """No float32 coordinate tells the two sides of one edge apart."""
     return a in sides and b in others and closed(*zip(*((p, dict(others[b][1])[v]) for v, p in sides[a][1])))
@@ -132,7 +142,7 @@ def place_quilts(source, result, aligned, fresh, uv, home, areas, scale, retaine
     start, goal, pose = ({f: [complex(*p) for p in row] for f, row in rows.items()} for rows in (was, uv, fresh))
     in_map, in_home = _sides(source, weight, uv), _sides(source, weight, was)
     old, piece_of = _sewn(in_home, weight), _sewn({a: (in_map[a], in_home[a]) for a in in_map}, weight)
-    placed, written, notes, waiting = {}, {}, [], []
+    placed, written, notes, waiting, members = {}, {}, [], {}, Counter(old.values())
 
     def take(sides, rows, back):
         for a, (edge, _) in sides.items():
@@ -146,6 +156,8 @@ def place_quilts(source, result, aligned, fresh, uv, home, areas, scale, retaine
         for trial in trials:
             laid = {f: _f32([(x + trial / 1024 if trial else x, y) for x, y in row]) for f, row in rows.items()}
             sides = _sides(source, rows, laid)
+            if laid == last and trial:  # so far from zero that no float32 step is as small as the gap
+                return False
             if laid == last:
                 notes.append(("PLACE_ROUNDED", key, "HEIGHT_CUT_COLLISION"))
             elif any(_meet(sides, a, others, b) and (_meet(in_home, a, in_home, b) or not _meet(in_map, a, in_map, b))
@@ -168,7 +180,7 @@ def place_quilts(source, result, aligned, fresh, uv, home, areas, scale, retaine
             pieces[piece_of[f]].append(f)
         held = {root: sum(map(weight.get, piece)) for root, piece in pieces.items() if any(_area(uv[f]) for f in piece)}
         # An old quilt has the hand of its largest piece here, none without area in the map. The first places the quilt.
-        for root in sorted(held, key=held.get, reverse=True):
+        for root in _larger_first(held):
             if old[root] not in hands and (hand := _hand(pieces[root], start, goal, weight))[0]:
                 turn, shift, mirrored = hand
                 unit = _middle([(s, weight[f]) for f in pieces[root] for _, _, s in home[f]]).real
@@ -180,7 +192,7 @@ def place_quilts(source, result, aligned, fresh, uv, home, areas, scale, retaine
                         del strays[f]
         if strays:
             notes.append(("PLACE_RESHAPED", key, tuple(strays)))
-        bits, rows, back, mirrored = {f: uv[f] for f in faces}, {f: fresh[f] for f in faces}, None, False
+        bits, rows, back, mirrored, piece = {f: uv[f] for f in faces}, {f: fresh[f] for f in faces}, None, False, ()
         if not hands:
             notes.append(("PLACE_NEW", key, None))
         else:
@@ -206,10 +218,13 @@ def place_quilts(source, result, aligned, fresh, uv, home, areas, scale, retaine
         # The bits of the map stay if they are the new ones and leave no new joint open.
         same = closed([p for row in rows.values() for p in _f32(row)], [p for row in bits.values() for p in row]) and (
             len({*_sides(source, faces, bits).values()}) <= len({*_sides(source, faces, fresh).values()}))
-        if not (same and settle(key, bits, mirrored, back, (0,))):
-            waiting.append((key, rows, mirrored, back))
-    for quilt in waiting:
-        settle(*quilt, count())
+        cut = sum(members[root] for root in {old[f] for f in pieces}) > sum(map(len, pieces.values()))
+        if cut or not (same and settle(key, bits, mirrored, back, (0,))):
+            waiting[(piece or faces)[0]] = sum(map(weight.get, piece)), (key, bits if same else rows, mirrored, back)
+    # The parts of cut quilts and the new places, the larger first. One that no gap can open waits for all the others.
+    order = _larger_first({f: waiting[f][0] for f in source.faces if f in waiting})
+    for f in [f for f in order if not settle(*waiting[f][1], count())]:
+        settle(*waiting[f][1], (0, 0))
     for key, faces in quilts.items():
         # Blender leaves a corner of a new face at 0. Elsewhere it was laid: by the user, a primitive or another object.
         if laid := tuple(f for f in faces if _area(uv[f]) and not closed(placed[f], uv[f])

@@ -1442,6 +1442,8 @@ def _undo_overlay():
 # --------------------------------------------------------------------------- the switches of the filters
 
 L_PLAN = ((0., 0.), (6., 0.), (6., 3.), (3., 3.), (3., 6.), (0., 6.))
+# A court. The wall at its bottom comes first in the mesh, and an inner corner cuts it off the six others.
+U_PLAN = ((6., 3.), (3., 3.), (3., 6.), (0., 6.), (0., 0.), (9., 0.), (9., 6.), (6., 6.))
 SWITCHES = [(walls, corners) for walls in (True, False) for corners in (False, True)]
 SWITCH_NAMES = ("walls_apart", "cut_inner_corners")
 
@@ -1451,11 +1453,11 @@ def _switch(walls=True, corners=False):
     settings.walls_apart, settings.cut_inner_corners = walls, corners
 
 
-def _room():
+def _room(plan=L_PLAN):
     """Five walls on an L-shaped plan, a floor and a roof, a seam on every edge. The wall that would close the plan is
     left out: the walls are no ring, so no cut of a ring can hide the one inner corner of two walls."""
-    n = len(L_PLAN)
-    points = [(x, y, z) for z in (0., 3.) for x, y in L_PLAN]
+    n = len(plan)
+    points = [(x, y, z) for z in (0., 3.) for x, y in plan]
     faces = [(i, i + 1, n + i + 1, n + i) for i in range(n - 1)]
     faces += [tuple(range(n - 1, -1, -1)), tuple(range(n, 2 * n))]
     mesh = bpy.data.meshes.new("room")
@@ -1603,6 +1605,26 @@ def _switch_back_gives_the_map_back():
                 # the other quilts: the same sheet, laid by the corners it shared, so another place and turn
                 spread = lambda uv: [dist(uv[i], uv[j]) for i in loops for j in loops]
                 assert all(abs(x - y) < 1e-4 for x, y in zip(spread(after[0]), spread(before[0]))), (straighten, change)
+
+
+def _ten_rounds_do_not_walk():
+    """A switch, a press, the switch back, a press, ten times, and no quilt moved by hand: after the first round both maps
+    are the same to the bit. A sewn quilt goes where its largest part lies: pushed off a smaller part at the cut, that
+    part made a place of the gap, and the quilt went on by 1/1024 every round."""
+    for plan in (L_PLAN, U_PLAN):
+        for straighten in (False, True):
+            for change in ((True, True), (False, False), (False, True)):
+                _switch()
+                mesh, rounds = _room(plan), []
+                _press(straighten)
+                before = _map(mesh)
+                for _ in range(10):
+                    for switches in (change, ()):
+                        _switch(*switches)
+                        _press(straighten)
+                        rounds.append(_map(mesh))
+                assert rounds == rounds[:2] * 10 and rounds[0] != rounds[1], (len(plan), straighten, change)
+                assert change != (True, True) or rounds[1] == before, (len(plan), straighten)
 
 
 def _hand(point):
@@ -1757,6 +1779,7 @@ if __name__ == "__main__":
         _texel_density_switch()
         _switches_cut_the_same_everywhere()
         _switch_back_gives_the_map_back()
+        _ten_rounds_do_not_walk()
         _quilts_keep_their_place()
         _a_switch_closes_the_overlay()
         _the_wall_cut_has_its_own_options()
