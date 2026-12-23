@@ -11,22 +11,21 @@ from types import SimpleNamespace as Record
 
 import pytest
 
+from scaffold_core.layer_5_runtime import uv_transfer
 from scaffold_core.layer_5_runtime.uv_quality import storage_step
 from scaffold_core.pipeline.height_layout import make_height_layout, moved_corners
 from scaffold_core.pipeline.quilt_place import place_quilts
 from scaffold_core.tests.test_filter_switches import UP
 from scaffold_core.tests.test_names_decide_nothing import named
 from scaffold_core.tests.test_quilt_place import _loops, _Map, _near, _result, _row as _charts
-from scaffold_core.tests.test_straight_fill import IDENTITY, _press, _written
+from scaffold_core.tests.test_straight_fill import IDENTITY, _press
 from scaffold_core.tests.test_straight_lines import _marked, _panels, _row, _solved, _three, _walls, _wave
 
 
 def _rows(press):
     """The faces of the written map, in the order of their vertices."""
-    rows = {}
-    for face, _, uv in _written(press).values():
-        rows.setdefault(face, []).append(uv)
-    return rows
+    uv = press.mesh.uv_layers.active.uv
+    return {face: [tuple(uv[i].vector) for i in press.mesh.polygons[int(face[1:])].loop_indices] for face in press.source.faces}
 
 
 def _laid(source, mode, up):
@@ -133,13 +132,29 @@ def test_where_nothing_of_the_old_quilt_kept_its_place_all_of_it_votes():
     assert _near(now, walls)
 
 
-def test_only_a_laid_line_moves_corners_and_only_in_its_quilt():
+def _two_quilts():
+    """Two quilts: the first with a laid line, the second with a refused one."""
     (first, tops, sides), (other, others, _) = _three(), _walls([(x, (x, 2.)) for x in (20., 24.)], [_wave((20., 2.), (24., 2.), 8)])
     points = {**{v: ref.position for v, ref in first.vertices.items()}, **{f"o{v}": ref.position for v, ref in other.vertices.items()}}
     faces = [ref.vertex_ids for ref in first.faces.values()], [[f"o{v}" for v in ref.vertex_ids] for ref in other.faces.values()]
     source = _panels(points, *faces[0], *faces[1], seams=[pair for side in sides[1:-1] for pair in pairwise(side)])
-    result = _solved(_marked(source, tops[0], [f"o{v}" for v in others[0][3:6]]))
+    return first, source, _solved(_marked(source, tops[0], [f"o{v}" for v in others[0][3:6]]))
+
+
+def test_only_a_laid_line_moves_corners_and_only_in_its_quilt():
+    first, source, result = _two_quilts()
     assert sorted(outcome.reason for outcome in result.line_outcomes) == ["", "LINE_PARTIAL_RUN"]
     moved = moved_corners(source, result)
     assert moved and {v for _, v in moved} <= first.vertices.keys() and {f"{v[:-1]}0" for _, v in moved}.isdisjoint(v for _, v in moved)
     assert moved_corners(source, _solved(source)) == set()
+
+
+def test_only_the_quilt_with_a_laid_line_is_asked_about_it(monkeypatch):
+    first, source, result = _two_quilts()
+    lined = {f for f, ref in source.faces.items() if first.vertices.keys() >= {*ref.vertex_ids}}
+    assert {*uv_transfer._lined_faces(result)} == lined < source.faces.keys()
+    cells, asked = [((f, 0), (f, i), (f, i + 1)) for f in source.faces for i in (1, 2)], []
+    monkeypatch.setattr(uv_transfer, "turn_diagonals", lambda _, corners, near: asked.append((corners, near)) or [cell[::-1] for cell in near])
+    corners = {(f, i): None for f in uv_transfer._lined_faces(result) for i in range(4)}
+    assert uv_transfer._turned(result, corners, [*cells]) == [cell[::-1] if cell[0][0] in lined else cell for cell in cells]
+    assert asked == [(corners, [cell for cell in cells if cell[0][0] in lined])]
