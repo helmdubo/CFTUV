@@ -56,7 +56,7 @@
         "pipeline/",
         "user_filters/"
       ],
-      "note": "SeamDirective.by_user (user_filters/model.py) — сравнение имён правил, не порог"
+      "note": "SeamDirective.by_user (user_filters/model.py) — сравнение имён правил, не порог. with_apart_directives (user_filters/build.py): у патча с гранями двух групп решает большая площадь, relative_match — равные площади; та же ничья, что у весов опор острова (frame_free.py), нового порога нет"
     },
     "solver": {
       "name": "солвер",
@@ -81,7 +81,7 @@
       "position_reads": 11
     },
     "plan": {
-      "tolerance_calls": 15,
+      "tolerance_calls": 16,
       "float_thresholds": 25,
       "named_threshold_compares": 55,
       "raw_value_keys": 7,
@@ -170,7 +170,7 @@
         "pipeline/seam_plan.py": 1,
         "pipeline/wall_belts.py": 1,
         "pipeline/wall_cut.py": 1,
-        "user_filters/build.py": 1
+        "user_filters/build.py": 2
       },
       "float_thresholds": {
         "pipeline/display/patch_traits.py": 1,
