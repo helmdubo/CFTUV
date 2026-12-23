@@ -723,10 +723,10 @@ def test_a_strip_that_kept_its_shape_is_named_in_the_status(host):
         assert level == ("WARNING" if text else "INFO")
 
 
-def _line(edges, *, corners=(), at=((0., 0.), (4., .4))):
+def _line(edges, *, corners=(), at=((0., 0.), (4., .4)), joint=0.):
     """An outcome of the core on these edges, and the side of the solve that it names."""
     key = f"run:{edges}"
-    outcome = NS(source_edge_ids=edges, corner_vertex_ids=corners, run_ids=(key,))
+    outcome = NS(source_edge_ids=edges, corner_vertex_ids=corners, run_ids=(key,), joint_change_percent=joint)
     return outcome, NS(run_id=key, start=NS(a=at[0][0], b=at[0][1]), end=NS(a=at[1][0], b=at[1][1]))
 
 
@@ -742,6 +742,11 @@ ROAD = NS(edges=[NS(vertices=(i, i + 1)) for i in range(9)])  # the edge e3 goes
     # The word on both sides of a sewn seam is one line. Two walls give two, and the larger slope.
     (((_line(("e1", "e2")), "", ()), (_line(("e2", "e1")), "", ())), (), "e1 e2", " | 1 straight line, slope 5.71°", []),
     (((_line(("e1",)), "", ()), (_line(("e5",), at=((0., 0.), (1., 0.))), "", ())), (), "e1 e5", " | 2 straight lines, slope 5.71°", []),
+    # The joint of two walls that changes most, longer or shorter, of all the lines. What rounds to nothing is not said.
+    (((_line(("e1",), joint=2.04), "", ()), (_line(("e5",), joint=-12.36), "", ()), (_line(("e7",), joint=.01), "", ())), (), "e1 e5 e7",
+     " | 3 straight lines, slope 5.71°, a joint -12.4%", []),
+    (((_line(("e1",), joint=2.04), "", ()),), (), "e1", " | 1 straight line, slope 5.71°, a joint +2.0%", []),
+    (((_line(("e1",), joint=-.01), "", ()),), (), "e1", " | 1 straight line, slope 5.71°", []),
     # One word, two lines with a common end. Two words with a common end are no corner of this press.
     (((_line(("e1",)), "", ()), (_line(("e2",)), "", ())), (), "e1 e2", " | 2 straight lines, slope 5.71°",
      ["LINE_CORNER v2: two lines meet"]),

@@ -330,7 +330,7 @@ def _place_lines(notes):
 
 def _lines(api, mesh, plan, result, info, word):
     """The straight lines as the temporary map has them, for the status and by name. An edge of the word on none is a refusal."""
-    read, lines, slopes, notes = api.read_lines(mesh, result, info) if result.line_outcomes else (), [], [], {}
+    read, lines, slopes, joint, notes = api.read_lines(mesh, result, info) if result.line_outcomes else (), [], [], 0., {}
     filters = plan.context.filter_snapshot
     named = [(d.code, d.entity_ids) for d in filters.diagnostics if d.code == "LINE_INNER_EDGE"]
     asked = {*word}.intersection(e for ids in (*(x.source_edge_ids for x in filters.lines), *(ids for _, ids in named)) for e in ids)
@@ -342,6 +342,7 @@ def _lines(api, mesh, plan, result, info, word):
         lines = [x for x in lines if not x & edges] + [edges.union(*(x for x in lines if x & edges))]
         run = next(run for quilt in result.constraints for run in quilt.runs if run.run_id == line.run_ids[0])
         slopes.append(degrees(atan2(*sorted((abs(run.end.a - run.start.a), abs(run.end.b - run.start.b))))))
+        joint = max(joint, line.joint_change_percent, key=abs)
         named += (name, lost), ("Straight over", line.corner_vertex_ids)
     wrong = asked.difference(*lines)
     ends = [v for line in lines for v in {f"v{v}" for edge in line.intersection(word) for v in mesh.edges[int(edge[1:])].vertices}]
@@ -351,7 +352,8 @@ def _lines(api, mesh, plan, result, info, word):
              + "; ".join(_LINE_NAMES[x] for x in name.split() if x in _LINE_NAMES) for name, ids in notes.items() if ids]
     if wrong:
         raise ValueError(" | ".join(notes))
-    return f" | {len(lines)} straight line{'s' * (len(lines) > 1)}, slope {max(slopes):.2f}°" if lines else "", notes
+    changed = f", a joint {joint:+.1f}%" if round(joint, 1) else ""
+    return f" | {len(lines)} straight line{'s' * (len(lines) > 1)}, slope {max(slopes):.2f}°{changed}" if lines else "", notes
 
 
 def _show(mesh, active, render, attribute):

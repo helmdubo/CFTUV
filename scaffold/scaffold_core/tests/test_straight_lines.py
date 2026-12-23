@@ -21,7 +21,7 @@ from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind
 from scaffold_core.layer_4_features.model import FeatureOptions
 from scaffold_core.layer_5_runtime import pins
 from scaffold_core.layer_5_runtime.constraints import RESIDUAL_TOLERANCE, run_transfer_status
-from scaffold_core.layer_5_runtime.lines import lay_lines
+from scaffold_core.layer_5_runtime.lines import LineOutcome, lay_lines
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.quilt_plan import solve_quilts
 from scaffold_core.tests.fixtures.bevel_patches import _mesh
@@ -119,6 +119,11 @@ def _corners(result):
     return sorted(outcome.corner_vertex_ids for outcome in result.line_outcomes)
 
 
+def _patches_of(result, outcome):
+    """The patches of the runs of a path."""
+    return {run.start.patch_id for quilt in result.constraints for run in quilt.runs if run.run_id in outcome.run_ids}
+
+
 def _reasons(result):
     return sorted(outcome.reason for outcome in result.line_outcomes)
 
@@ -151,7 +156,7 @@ def _check_untouched(base, result, but=()):
     kept = {site: uv for site, uv in before.items() if site[0] not in but}
     assert len(kept) > 1 and kept == {site: after.get(site) for site in kept}
     assert {patch for _, patch in after.keys() - before.keys()} <= {
-        patch for outcome in result.line_outcomes if not outcome.reason for patch in outcome.patch_ids}
+        patch for outcome in result.line_outcomes if not outcome.reason for patch in _patches_of(result, outcome)}
 
 
 def _check_refused(source, paths, name, count=1, up=UP):
@@ -192,7 +197,7 @@ def test_a_wavy_top_between_two_walls_is_the_line_between_its_corners(percent, m
     _check_untouched(base, result)
     assert not result.axis_parallel_violations and result.assembly == base.assembly
     outcome, = result.line_outcomes
-    assert outcome.island_id == base.skeletons[0].island_id and len(outcome.patch_ids) == 1
+    assert outcome.island_id == base.skeletons[0].island_id and len(_patches_of(result, outcome)) == 1
     assert len(outcome.source_edge_ids) == 14 and len(outcome.run_ids) > 1
 
 
@@ -237,7 +242,7 @@ def test_a_bend_of_60_degrees_inside_a_chain_is_a_wave_and_between_two_chains_th
     result = _solved(_marked(source, names), mode, rows)
     assert _reasons(result) == ["", ""] and {len(o.source_edge_ids) for o in result.line_outcomes} == {3}
     assert _corners(result) == [(), ()]
-    wall, = {o.patch_ids for o in result.line_outcomes}
+    wall, = {frozenset(_patches_of(result, o)) for o in result.line_outcomes}
     _check_line(source, result, names[:4], (0., 2.), ridge, wall)
     _check_line(source, result, names[3:], ridge, (4., 2.), wall)
     # Under two patches of its own plane, sewn at the ridge, the line of those goes on over it: that one names it.
@@ -670,11 +675,11 @@ def test_a_path_never_turns_onto_the_other_side_of_its_chain(mode, rows):
     source, tops = _room_corner()
     base, result = (_solved(mesh, mode, rows, None) for mesh in (source, _marked(source, tops)))
     assert len(base.assembly.islands) == 1 and len(base.stitched_chain_ids) == 2
-    assert _reasons(result) == ["", ""] and all(len(o.patch_ids) == 1 for o in result.line_outcomes)
+    assert _reasons(result) == ["", ""] and all(len(_patches_of(result, o)) == 1 for o in result.line_outcomes)
     _check_untouched(base, result, but=tops[1:-1])
     sites, lines = _sites(result), []
     for outcome in result.line_outcomes:
-        lines.append([sites[vertex, *outcome.patch_ids] for vertex in tops])
+        lines.append([sites[vertex, *_patches_of(result, outcome)] for vertex in tops])
         for uv, share in zip(lines[-1], _shares(source, tops)):
             assert uv == pytest.approx([a + share * (b - a) for a, b in zip(lines[-1][0], lines[-1][-1])], abs=RESIDUAL_TOLERANCE)
         assert dist(lines[-1][0], lines[-1][-1]) == pytest.approx(4.)
@@ -809,7 +814,7 @@ def test_a_closed_path_is_refused():
     # The rim of the cap is closed; the walls it goes round open somewhere, and their side of it is a line.
     assert _reasons(result) == ["", "LINE_CLOSED"]
     refused = next(outcome for outcome in result.line_outcomes if outcome.reason)
-    assert refused.patch_ids == ("patch:seed:f_cap_top",) and len(refused.source_edge_ids) == 10
+    assert _patches_of(result, refused) == {"patch:seed:f_cap_top"} and len(refused.source_edge_ids) == 10
     assert replace(result, line_outcomes=()) == base and base.vertices
 
 
@@ -1000,9 +1005,8 @@ def test_the_strip_that_a_wall_cut_develops_names_every_side_with_the_word(make)
     result, plain = (pins.run_skeleton_solve(context, developable_cut=cut) for context in (marked, bare))
     assert [skeleton.frame for skeleton in result.skeletons] == ["DEVELOPED_STRIP"]
     assert result.vertices and result.constraints == plain.constraints and replace(result, line_outcomes=()) == plain
-    owner = marked.topology_snapshot.patch_chains
-    assert [(o.patch_ids, o.source_edge_ids, o.run_ids, o.reason) for o in result.line_outcomes] == [
-        ((owner[line.patch_chain_id].patch_id,), line.source_edge_ids, (), "LINE_DEVELOPED_STRIP") for line in lines]
+    island, = {skeleton.island_id for skeleton in result.skeletons}
+    assert result.line_outcomes == tuple(LineOutcome(island, line.source_edge_ids, (), "LINE_DEVELOPED_STRIP", (), 0.) for line in lines)
 
 
 def _word_on_all(source):

@@ -183,8 +183,7 @@ def _solve_assembly(context, topology: QuiltTopology, relations, rigidity, struc
     if lines and development is None:
         skeletons, line_outcomes = lay_lines(skeletons, lines, relations, evidence_by_id, topology.stitched_chain_ids)
     elif lines:  # the unrolled strip keeps its measured shape
-        line_outcomes = tuple(LineOutcome(skeletons[0].island_id, (context.topology_snapshot.patch_chains[
-            line.patch_chain_id].patch_id,), line.source_edge_ids, (), "LINE_DEVELOPED_STRIP", ()) for line in lines)
+        line_outcomes = tuple(LineOutcome(skeletons[0].island_id, line.source_edge_ids, (), "LINE_DEVELOPED_STRIP", (), 0.) for line in lines)
     for skeleton in skeletons:
         residual_max = max(residual_max, skeleton.axis_a.residual_max, skeleton.axis_b.residual_max)
         diagnostics.extend(skeleton.diagnostics)

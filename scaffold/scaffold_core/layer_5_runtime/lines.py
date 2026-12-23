@@ -33,7 +33,6 @@ class LineOutcome:
     """What became of one path. The word on both sides of a sewn seam gives two paths of one line."""
 
     island_id: str
-    patch_ids: tuple[str, ...]
     source_edge_ids: tuple[str, ...]  # the marked ones
     run_ids: tuple[str, ...]  # in the walk of the path
     reason: str  # empty: laid. Else every name, in the order of the alphabet, a space between
@@ -76,8 +75,7 @@ def lay_lines(skeletons, directives, relations, evidence_by_id, sewn):
             places, refused, changes = _places(lines, quilt)
             reasons.update(refused)
         result.append(_with_lines(quilt, lines, places) if lines else skeleton)
-        outcomes += [LineOutcome(skeleton.island_id, tuple(dict.fromkeys(quilt.runs[run].patch_id for run in path)),
-                                 tuple(edge for run in path for edge in words[run]), path, reason,
+        outcomes += [LineOutcome(skeleton.island_id, tuple(edge for run in path for edge in words[run]), path, reason,
                                  () if reason else tuple(bends[run] for run in path if run in bends), changes.get(path, 0.))
                      for path, reason in reasons.items()]
     return result, tuple(outcomes)
