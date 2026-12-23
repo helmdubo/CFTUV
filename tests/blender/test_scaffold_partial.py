@@ -3,6 +3,7 @@
 On the working map the previous map is the map itself: a bad quilt keeps its corners there, or is written where it lay."""
 
 from array import array
+from dataclasses import replace
 from pathlib import Path
 import random
 import re
@@ -14,7 +15,7 @@ import bpy
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / "kernel" / "src"), str(ROOT / "scaffold")]
 import cftuv
-from cftuv import scaffold_uv_operator as op
+from cftuv import bevel_faces as bf, bevel_native, scaffold_uv_operator as op
 
 WALL = 12  # faces of the good wall: the first ones of every mesh, 4 loops each
 
@@ -152,11 +153,71 @@ def _old_maps(mesh, chart=None):
     mesh.polygons[1].select = True
 
 
-def _press(mesh):
+def _notched_box(bent):
+    """A box with an inner corner in plan, every edge a bevel of one face between two seams, every corner a triangle.
+
+    bent: the triangle at the top of the inner corner is three faces about a point off its plane. Returned beside the
+    shell: the two edges where the bevels that meet there touch the top.
+    """
+    plan = {(-1, -1): -1 - 1j, (1, -1): 2 - 1.3j, (1, 1): .1 + 0j, (-1, 1): -1.2 + 1.8j}
+    points, faces = [], []
+    for corner in range(8):  # its bits are the signs of x, y and z; three points each, on the sides x, y and z
+        i, j, k = (1 if corner >> axis & 1 else -1 for axis in range(3))
+        at = plan[i, j]
+        s, t = ((end - at) / abs(end - at) for end in (plan[i, -j], plan[-i, j]))
+        for step, z in ((s, .9), (t, .9), (-(s + t) / (i * j * (s.conjugate() * t).imag), 1.)):
+            points.append(((at + .1 * step).real, (at + .1 * step).imag, k * z))
+        ring = tuple(3 * corner + axis for axis in range(3))
+        faces.append(ring if corner.bit_count() % 2 else ring[::-1])
+    for i in range(3):
+        j, k = (i + 1) % 3, (i + 2) % 3
+        for side in (0, 1):
+            low = side << i
+            ring = tuple(3 * c + i for c in (low, low | 1 << j, low | 1 << j | 1 << k, low | 1 << k))
+            faces.append(ring if side else ring[::-1])
+            for other in (0, 1):
+                a = low | other << j
+                b = a | 1 << k
+                ring = 3 * a + i, 3 * a + j, 3 * b + j, 3 * b + i
+                faces.append(ring if side == other else ring[::-1])
+    seams = {frozenset(pair) for ring in faces for pair in zip(ring, ring[1:] + ring[:1])}
+    if bent:
+        ring = faces.pop(7)
+        x, y, z = (sum(points[v][axis] for v in ring) / 3 for axis in range(3))
+        faces += [(a, b, len(points)) for a, b in zip(ring, ring[1:] + ring[:1])]
+        points.append((x, y, z + .05))
+    return (points, faces, seams), (frozenset((17, 23)), frozenset((20, 23)))
+
+
+def _asked(mesh, cuts):
+    """Pass 3 with the user's SPLIT on these edges beside its own directives."""
+    api = op.bridge._scaffold()  # the one loader of the core: its passes, and the module of its filter options
+    model, classify = sys.modules[api.filters.__module__], api.passes.run_pass_3_filters
+    edges = {f"e{e.index}" for e in mesh.edges if frozenset(e.vertices) in cuts}
+
+    def said(context, options):
+        context = classify(context, options)
+        if not cuts:
+            return context
+        chains = context.topology_snapshot.chains
+        word = {a.chain_id: model.SeamDirective(a.chain_id, a.first_patch_id, a.second_patch_id,
+                                                model.SeamDirectiveKind.SPLIT, model.RULE_USER_CUT)
+                for a in context.relation_snapshot.patch_adjacencies.values()
+                if edges & set(chains[a.chain_id].source_edge_ids)}
+        assert len(word) == len(edges) == len(cuts)
+        filters = context.filter_snapshot
+        rest = tuple(d for d in filters.directives if d.chain_id not in word)
+        return replace(context, filter_snapshot=filters.with_directives("test", (*rest, *word.values())))
+
+    return patch.object(api.passes, "run_pass_3_filters", said)
+
+
+def _press(mesh, cuts=()):
     """Button U: the status line and the records by the quilt of the wall and of the other shell."""
     seen, verify, build = {}, op._verify, op._build
 
     def watch(api, target, plan, result, info, *args):
+        seen["plan"] = plan
         seen["written"] = _bits(target.uv_layers.active)
         issues = verify(api, target, plan, result, info, *args)
         owner = result.assembly.island_by_patch_id
@@ -168,7 +229,7 @@ def _press(mesh):
         seen["report"] = build(*args)
         return seen["report"]
 
-    with patch.object(op, "_verify", watch), patch.object(op, "_build", report):
+    with patch.object(op, "_verify", watch), patch.object(op, "_build", report), _asked(mesh, cuts):
         assert bpy.ops.hotspotuv.unwrap_scaffold(straighten_strips=False) == {"FINISHED"}
     return seen
 
@@ -345,6 +406,33 @@ def lone_box():
         assert _state(mesh) == before and mesh.uv_layers.active_index == active and len(mesh.uv_layers) == 2 * maps
 
 
+def two_cuts_at_an_inner_corner():
+    """Both bevels cut off the top. The flat junction between them lies apart, and the report of the press says so.
+
+    Stated limit: the bent one is sewn without a check for overlap, and the written quilt is BROKEN. Not by either cut
+    alone.
+    """
+    # The native selection names no bevel: they are read from the seams, as for the artist who drew only those.
+    empty = frozenset()
+    split = bf.BevelSplitV1(empty, empty, empty, bf.BEVEL_SELECT_GEOMETRIC)
+    roles = bevel_native.WholeMeshRoles(split, empty, empty, empty, bf.BEVEL_SELECT_GEOMETRIC, {})
+    for bent in (False, True):
+        shell, both = _notched_box(bent)
+        for cuts in ((), both[:1], both[1:], both):
+            with patch.object(bevel_native, "whole_mesh_roles", return_value=roles):
+                seen = _press(_mesh(shell), cuts)
+            text, level = seen["report"]
+            assert len(seen["plan"].binding.strips) == 12, text
+            apart = [part for part in text.split(" | ") if "APART" in part]
+            broken = [r for r in seen["records"].values() if r["verdict"] == "BROKEN"]
+            assert (len(apart), len(broken)) == ((cuts == both and not bent), (cuts == both and bent)), text
+            for part in apart:
+                assert level == "WARNING" and re.fullmatch(r"BEVEL_JOIN_APART_BY_USER \S+ \S+ OVERLAP", part), text
+            for row in broken:
+                assert level == "WARNING" and row["reason"] == "QUILT_INVALID_UV", text
+                assert (row["flipped"], row["collapsed"], row["within_patch"], row["between_patches"]) == (0, 0, 0, 2)
+
+
 def run():
     assert bpy.app.background
     cftuv.register()
@@ -352,6 +440,7 @@ def run():
     previous_chart(beside_a_good_wall())
     on_the_working_map()
     lone_box()
+    two_cuts_at_an_inner_corner()
     print("PARTIAL_OK")
 
 

@@ -361,6 +361,26 @@ def test_same_seam_conflict_refused_in_both_submission_orders():
     assert not context.filter_snapshot.directives
 
 
+@pytest.mark.parametrize("kind, conflict", [("JOIN_BEVELS", "BEVEL_JOIN_CONFLICT"), ("BELT_CUT", "SEAM_DIRECTIVE_CONFLICT")])
+def test_a_proposal_that_repeats_the_directive_already_there_is_no_conflict(kind, conflict):
+    context, binding = _corner()
+    proposal, = bevel_proposals(context, binding)
+    proposal = replace(proposal, scope=replace(proposal.scope, kind=kind))
+    assert {d.kind for d in proposal.directives} == set(SeamDirectiveKind)
+    for i, said in enumerate(proposal.directives):
+        def resolved(prior):
+            there = replace(context, filter_snapshot=replace(context.filter_snapshot, directives=(prior,)))
+            return resolve_seams(there, (proposal,))[0].filter_snapshot
+
+        found = resolved(said)
+        assert set(found.directives) == set(proposal.directives)
+        assert [change.after for change in found.directive_changes] == [proposal.directives[1 - i]]
+        turned, = set(SeamDirectiveKind) - {said.kind}
+        for prior in (replace(said, rule="user"), replace(said, kind=turned)):
+            with pytest.raises(ValueError, match=f"^{conflict} {said.chain_id}$"):
+                resolved(prior)
+
+
 def test_ambiguous_band_scopes_preserve_the_original_splits_in_both_orders():
     context = _pitch(double=True)
     pair = tuple(slope_proposals(context))

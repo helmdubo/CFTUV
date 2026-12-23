@@ -375,6 +375,7 @@ def _unwrap(context, straighten_strips, trace):
     if trace is not None:
         trace.start(plan.route)
     result, rows_info, notes = bridge.solve_rows(api, plan, enabled=True)
+    warnings.extend(n for n in notes if n.startswith("BEVEL_JOIN_APART_BY_USER "))
     if result.patch_by_source_face.keys() != plan.context.source_snapshot.faces.keys():
         raise ValueError("SCAFFOLD_UV_INCOMPLETE")
     layout = api.layout(plan.context.source_snapshot, result, mode="NEAREST", matrix_world=tuple(map(tuple, obj.matrix_world)),

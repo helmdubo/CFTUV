@@ -304,6 +304,16 @@ def test_final_stretch_warns_on_the_owning_quilt_without_undoing_the_map(host, c
     json.dumps(meta, allow_nan=False)
 
 
+def test_a_bevel_left_apart_by_the_user_is_one_warning_of_the_press(host):
+    h = host("join")
+    note = "BEVEL_JOIN_APART_BY_USER patch:p chain:c OVERLAP"
+    h.api.solve_quilts.return_value = h.result, ("PLAN_NOTE", note)
+    capture = {}
+    message, level = h.build(False, capture)
+    assert level == "WARNING" and message.split(" | ").count(note) == 1 and "PLAN_NOTE" not in message
+    assert capture["meta"]["warnings"] == [note] and capture["meta"]["guides"] == ["PLAN_NOTE", note]
+
+
 @pytest.mark.parametrize("final", ["MATCH", "MISMATCH", "MISSING_UV", "INVALID_UV"])
 def test_final_self_seam_lengths_decide_the_warning_independently_of_pins(host, final):
     h = host("join")

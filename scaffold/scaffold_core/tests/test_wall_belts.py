@@ -7,25 +7,28 @@ Rules:
 """
 
 from dataclasses import replace
+from itertools import combinations, product
 from math import cos, pi, sin
 from unittest.mock import patch
 
 import pytest
 
 from scaffold_core.layer_3_relations.model import DihedralKind
-from scaffold_core.layer_5_runtime.islands import build_islands
+from scaffold_core.layer_5_runtime.islands import Island, build_islands
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.loop_outline import projected_winding
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
+from scaffold_core.pipeline.quilt_plan import solve_quilts
 from scaffold_core.pipeline.wall_belts import _cycles, wall_belt_islands, wall_proposals
-from scaffold_core.tests.fixtures.planning import plan_wall_belts
+from scaffold_core.tests.fixtures.planning import plan_quilts, plan_wall_belts
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.test_lattice_invariance import without_step
 from scaffold_core.tests.test_seam_plan import _belt
-from scaffold_core.user_filters.model import FilterOptions, SeamDirectiveKind
+from scaffold_core.user_filters.model import RULE_USER_CUT, FilterOptions, SeamDirective, SeamDirectiveKind
 
 
-def _walls(*, offsets=(.01, .02, .03, .04), bridge=True, recess=True, reverse=False, reveal=False, lip=()):
+def _walls(*, offsets=(.01, .02, .03, .04), bridge=True, recess=True, reverse=False, reveal=False, stack=False,
+           lip=()):
     points, faces, seams = {}, [], []
     for side, size in (("a", 4.), ("b", 3.)):
         for i, (x, y) in enumerate(((-1, -1), (1, -1), (1, 1), (-1, 1))):
@@ -54,6 +57,12 @@ def _walls(*, offsets=(.01, .02, .03, .04), bridge=True, recess=True, reverse=Fa
     if reveal:
         faces.append(("aw1", "aw2", "bw2", "bw1"))
         seams.extend((("aw1", "aw2"), ("bw1", "bw2"), ("aw1", "bw1")))
+    if stack:  # four more walls on top of the inner ring
+        for i in range(4):
+            a, b, c, d = f"b{i}2", f"b{(i + 1) % 4}2", f"c{(i + 1) % 4}", f"c{i}"
+            points[d] = (*points[a][:2], 6.)
+            faces.append((d, c, b, a))
+            seams.extend(((a, d), (a, b)))
     if reverse:
         faces.reverse()
     source = _mesh("rings", points, faces, seams)
@@ -201,6 +210,185 @@ def test_an_explicit_cut_of_the_only_opening_prevents_a_proposal():
     cut, = (d for d in plan.filter_snapshot.directives if d.chain_id in belt.contacts)
     explicit = replace(c, filter_snapshot=replace(c.filter_snapshot, directives=(cut,)))
     assert plan_wall_belts(explicit) == (explicit, ())
+
+
+OUTER, INNER = ("a0", "a1", "a2", "a3"), ("b0", "b1", "b2", "b3")
+# The damaged hinge is a0: there the outer ring opens by itself.
+USER_CUTS = (*((k,) for k in OUTER + INNER), OUTER, INNER, *product(OUTER, INNER))
+
+
+def _names(context):
+    """The seams by the corner they stand on, the bridge as "bw". The wall a1 runs from the hinge a1 to the hinge a2."""
+    runs, sides = context.geometry_facts.chain_facts, context.relation_snapshot.patch_adjacencies.values()
+    seams = {runs[a.chain_id].source_vertex_run[0][:2]: a for a in sides}
+    assert seams.keys() == {*OUTER, *INNER, "bw"}
+    ends = {name: {a.first_patch_id, a.second_patch_id} for name, a in seams.items()}
+    walls = {p: ring[i] for ring in (OUTER, INNER) for i in range(4) for p in ends[ring[i]] & ends[ring[(i + 1) % 4]]}
+    assert len(walls) == 8
+    return {name: a.chain_id for name, a in seams.items()}, walls
+
+
+def _asked(context, chains, kind=SeamDirectiveKind.SPLIT, rule=RULE_USER_CUT):
+    seams = {a.chain_id: a for a in context.relation_snapshot.patch_adjacencies.values()}
+    word = tuple(SeamDirective(k, seams[k].first_patch_id, seams[k].second_patch_id, kind, rule) for k in chains)
+    return replace(context, filter_snapshot=replace(context.filter_snapshot, directives=word))
+
+
+def _planned(context):
+    plan = plan_quilts(context)
+    solve_quilts(plan, structural_rows=True)
+    belt, = (p.evidence for p in plan.accepted if p.scope.kind == "WALL_BELT")
+    word = context.filter_snapshot.directives
+    assert tuple(d for d in plan.context.filter_snapshot.directives if d.chain_id in {w.chain_id for w in word}) == word
+    return plan, belt, {d.chain_id: d for d in plan.topology.assembly.decisions}
+
+
+def _arcs(ring, cuts):
+    """The walls between one cut of a ring and the next."""
+    at = [i for i, name in enumerate(ring) if name in cuts]
+    return {frozenset(ring[j % 4] for j in range(a, b)) for a, b in zip(at, at[1:] + [at[0] + 4])}
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a_cut_of_the_user_opens_its_hinge_and_changes_nothing_else_of_the_belt(reverse):
+    context = _single_defect(reverse=reverse)
+    seams, walls = _names(context)
+    _, own_belt, own = _planned(context)
+    own_inner, = (name for name in INNER if not own[seams[name]].accepted)
+    assert len(USER_CUTS) == 26
+    for names in USER_CUTS:
+        plan, belt, decisions = _planned(_asked(context, map(seams.get, names)))
+        assert belt == own_belt and decisions.keys() == own.keys()
+        inner = set(names) & set(INNER)  # there the inner ring is open, else where it opens by itself
+        cuts = {"a0", *names} | (inner or {own_inner})
+        assert {name for name, k in seams.items() if not decisions[k].accepted} == cuts | {"bw"}
+        for name in seams.keys() - {*names, *(INNER if inner else ())}:
+            # But for the note that two equal seams tie: the user's cut leaves one of them without its equal.
+            assert replace(decisions[seams[name]], priority_tie=False) == replace(own[seams[name]], priority_tie=False)
+        quilts = {q.id: frozenset(map(walls.get, q.patch_ids)) for q in plan.topology.assembly.islands}
+        assert set(quilts.values()) == _arcs(OUTER, cuts) | _arcs(INNER, cuts) and len(quilts) == len(cuts)
+        assert plan.walls == {q for q, members in quilts.items() if members <= {*OUTER}}
+
+
+@pytest.mark.parametrize("options, contacts", [({}, 1), ({"reveal": True}, 3)])
+def test_a_cut_of_the_user_on_a_contact_keeps_the_belt(options, contacts):
+    context = _single_defect(**options)
+    plan, belt, own = _planned(context)
+    assert len(belt.contacts) == contacts
+    for k in belt.contacts:
+        other, same, decisions = _planned(_asked(context, [k]))
+        assert same == belt and other.walls == plan.walls
+        assert {j: d.accepted for j, d in decisions.items()} == {j: d.accepted for j, d in own.items()}
+        assert other.topology.assembly.islands == plan.topology.assembly.islands
+
+
+def test_walls_above_the_inner_ring_hold_its_cut_arcs_in_one_quilt():
+    context = _single_defect(stack=True)
+    _, own_belt, _ = _planned(context)
+    hinges = sorted(own_belt.inner_rails)
+    asked = [c for n in (1, 2, 4) for c in combinations(hinges, n)]
+    assert len(asked) == 11
+    for chains in asked:
+        plan, belt, decisions = _planned(_asked(context, chains))
+        assert belt == own_belt and {k for k in hinges if not decisions[k].accepted} == set(chains)
+        assert set(chains) <= set(plan.topology.uv_cut_chain_ids)
+        wall, = (q for q in plan.topology.assembly.islands if q.id in plan.walls)
+        inner, = (q for q in plan.topology.assembly.islands if q is not wall)
+        assert set(wall.patch_ids) == belt.members and belt.inner_members < set(inner.patch_ids)
+
+
+def test_only_a_split_by_the_rule_of_the_user_opens_a_hinge():
+    context = _single_defect()
+    split, join = SeamDirectiveKind.SPLIT, SeamDirectiveKind.JOIN
+    words = (split, "user-selected wall cut"), (split, RULE_USER_CUT + " elsewhere"), (join, RULE_USER_CUT)
+    for k, word in product(_names(context)[0].values(), words):
+        directed = _asked(context, [k], *word)
+        assert plan_wall_belts(directed) == (directed, ())
+
+
+def test_a_belt_refused_for_its_damage_stays_refused_when_the_user_cuts_there():
+    """The user's cuts take the damage off every stitch. The other seams still stay as they are without them."""
+    context = _walls(recess=False)
+    seams, _ = _names(context)
+    asked = _asked(context, (seams["a0"], seams["a1"], seams["a2"]))
+    plan, other = plan_quilts(context), plan_quilts(asked)
+    refusal, = (d for d in plan.context.filter_snapshot.diagnostics if d.code == "WALL_BELT_ANGLE_DEFECT")
+    assert refusal.evidence["cut"] == seams["a3"] and len(refusal.evidence["blocked_rails"]) == 3
+    assert refusal in other.context.filter_snapshot.diagnostics and not other.walls
+    assert other.context.filter_snapshot.directives == asked.filter_snapshot.directives
+    assert other.topology.assembly.islands == plan.topology.assembly.islands
+
+
+def _turned(assembly, chains, regroup):
+    """The assembly with these decisions turned over, its quilts sewn to match them or left as they were."""
+    decisions = tuple(replace(d, accepted=not d.accepted) if d.chain_id in chains else d for d in assembly.decisions)
+    if not regroup:
+        return replace(assembly, decisions=decisions)
+    groups = {p: frozenset((p,)) for p in assembly.island_by_patch_id}
+    sewn = [d for d in decisions if d.accepted]
+    for d in sewn:
+        joined = groups[d.first_patch_id] | groups[d.second_patch_id]
+        groups.update(dict.fromkeys(joined, joined))
+    islands = tuple(Island(f"quilt:{i}", tuple(group), tuple(d.chain_id for d in sewn if d.first_patch_id in group))
+                    for i, group in enumerate(set(groups.values())))
+    return replace(assembly, islands=islands, decisions=decisions)
+
+
+def test_the_assembly_is_cut_where_the_belt_and_the_user_say_and_nowhere_else():
+    context = _single_defect()
+    seams, _ = _names(context)
+    decisions = _planned(context)[2]
+    own_inner, spare, *_ = sorted(INNER, key=lambda name: decisions[seams[name]].accepted)
+    outer, partner = "WALL_BELT_(MEMBERSHIP|STITCH_DELTA)", "WALL_BELT_PARTNER"
+    for names, turned, error in (
+        (("a2",), ("a2",), outer),  # sewn after all
+        (OUTER, ("a1",), outer),
+        (("a2",), ("a0",), outer),  # the damaged hinge is sewn since the user cut another one
+        (("a2",), ("a1",), outer),  # a third cut nobody asked for
+        (("a2",), ("a2", "a1"), outer),  # two cuts, one of them in the wrong place
+        ((), ("a1",), outer),
+        (("b1",), ("b1",), partner),
+        (INNER, ("b0",), partner),
+        (("b1",), ("b1", "b2"), partner),  # one cut, in the wrong place
+        (("b1",), ("b2",), partner),  # a second cut nobody asked for
+        ((), (spare,), partner),
+        ((), (own_inner,), partner),
+    ):
+        plan, belt, _ = _planned(_asked(context, map(seams.get, names)))
+        assembly, chains = plan.topology.assembly, [seams[name] for name in turned]
+        assert len(wall_belt_islands((belt,), _turned(assembly, (), True))) == len(plan.walls)
+        for regroup in (False, True):
+            with pytest.raises(ValueError, match=error):
+                wall_belt_islands((belt,), _turned(assembly, chains, regroup))
+
+
+@pytest.mark.parametrize("ring, error", [(OUTER, "WALL_BELT_MEMBERSHIP"), (INNER, "WALL_BELT_PARTNER")])
+def test_the_quilts_of_a_cut_ring_hold_every_wall_and_every_stitch(ring, error):
+    context = _single_defect()
+    seams, walls = _names(context)
+    plan, belt, _ = _planned(_asked(context, (seams[ring[0]], seams[ring[1]])))
+    assembly = plan.topology.assembly
+    # One wall alone, a row of three, and the other ring.
+    alone, row, other = sorted(assembly.islands, key=lambda q: (not {*ring}.issuperset(map(walls.get, q.patch_ids)),
+                                                               len(q.patch_ids)))
+    end, = (p for p in row.patch_ids if walls[p] == ring[1])
+    wrong = [
+        (row, other),
+        (alone, replace(row, stitched_chain_ids=row.stitched_chain_ids[:1]), other),
+        # As many quilts, walls and stitches as before, one wall apart from its stitch.
+        (replace(alone, patch_ids=(*alone.patch_ids, end)),
+         replace(row, patch_ids=tuple(p for p in row.patch_ids if p != end)), other),
+    ]
+    if ring is OUTER:
+        wrong += [
+            (replace(row, patch_ids=row.patch_ids + alone.patch_ids), other),
+            (alone, replace(row, patch_ids=row.patch_ids + other.patch_ids)),
+            (alone, replace(row, stitched_chain_ids=(*row.stitched_chain_ids, seams["bw"])), other),
+        ]
+    assert wall_belt_islands((belt,), assembly) == plan.walls
+    for islands in wrong:
+        with pytest.raises(ValueError, match=error):
+            wall_belt_islands((belt,), replace(assembly, islands=islands))
 
 
 def test_a_reveal_between_apertures_stays_off_both_wall_paths():

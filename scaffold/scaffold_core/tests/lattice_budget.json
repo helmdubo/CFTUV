@@ -55,7 +55,8 @@
       "dirs": [
         "pipeline/",
         "user_filters/"
-      ]
+      ],
+      "note": "SeamDirective.by_user (user_filters/model.py) — сравнение имён правил, не порог"
     },
     "solver": {
       "name": "солвер",
@@ -82,7 +83,7 @@
     "plan": {
       "tolerance_calls": 15,
       "float_thresholds": 25,
-      "named_threshold_compares": 54,
+      "named_threshold_compares": 55,
       "raw_value_keys": 7,
       "round_calls": 7,
       "position_reads": 28
@@ -191,7 +192,8 @@
         "pipeline/slope_bands.py": 1,
         "pipeline/wall_belts.py": 1,
         "pipeline/wall_cut.py": 1,
-        "user_filters/build.py": 5
+        "user_filters/build.py": 5,
+        "user_filters/model.py": 1
       },
       "raw_value_keys": {
         "pipeline/bevel_joins.py": 2,
