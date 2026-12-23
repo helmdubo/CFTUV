@@ -749,27 +749,27 @@ ROAD = NS(edges=[NS(vertices=(i, i + 1)) for i in range(9)],  # the edge e3 goes
     # Nothing was said, and nothing is.
     ((), (), "", "", []),
     # One line, level or on end or oblique: the angle to the nearer axis of the map.
-    (((_line(("e1", "e2")), "", ()),), (), "e1 e2", " | 1 straight line, slope 5.71°", []),
-    (((_line(("e1",), at=((4., 9.), (4., 1.))), "", ()),), (), "e1", " | 1 straight line, slope 0.00°", []),
+    (((_line(("e1", "e2")), "", ()),), (), "e1 e2", " | 1 straight line, 5.71° off the UV axis", []),
+    (((_line(("e1",), at=((4., 9.), (4., 1.))), "", ()),), (), "e1", " | 1 straight line, 0.00° off the UV axis", []),
     # The word on both sides of a sewn seam is one line. Two walls give two, and the larger slope.
-    (((_line(("e1", "e2")), "", ()), (_line(("e2", "e1")), "", ())), (), "e1 e2", " | 1 straight line, slope 5.71°", []),
-    (((_line(("e1",)), "", ()), (_line(("e5",), at=((0., 0.), (1., 0.))), "", ())), (), "e1 e5", " | 2 straight lines, slope 5.71°", []),
+    (((_line(("e1", "e2")), "", ()), (_line(("e2", "e1")), "", ())), (), "e1 e2", " | 1 straight line, 5.71° off the UV axis", []),
+    (((_line(("e1",)), "", ()), (_line(("e5",), at=((0., 0.), (1., 0.))), "", ())), (), "e1 e5", " | 2 straight lines, 5.71° off the UV axis", []),
     # The joint of two walls that changes most, longer or shorter, of all the lines. What rounds to nothing is not said.
     (((_line(("e1",), joint=2.04), "", ()), (_line(("e5",), joint=-12.36), "", ()), (_line(("e7",), joint=.01), "", ())), (), "e1 e5 e7",
-     " | 3 straight lines, slope 5.71°, a joint -12.4%", []),
-    (((_line(("e1",), joint=2.04), "", ()),), (), "e1", " | 1 straight line, slope 5.71°, a joint +2.0%", []),
-    (((_line(("e1",), joint=-.01), "", ()),), (), "e1", " | 1 straight line, slope 5.71°", []),
+     " | 3 straight lines, 5.71° off the UV axis, a joint -12.4%", []),
+    (((_line(("e1",), joint=2.04), "", ()),), (), "e1", " | 1 straight line, 5.71° off the UV axis, a joint +2.0%", []),
+    (((_line(("e1",), joint=-.01), "", ()),), (), "e1", " | 1 straight line, 5.71° off the UV axis", []),
     # One word, two lines with a common end. Two words with a common end are no corner of this press.
-    (((_line(("e1",)), "", ()), (_line(("e2",)), "", ())), (), "e1 e2", " | 2 straight lines, slope 5.71°",
+    (((_line(("e1",)), "", ()), (_line(("e2",)), "", ())), (), "e1 e2", " | 2 straight lines, 5.71° off the UV axis",
      ["LINE_CORNER v2: two lines meet"]),
-    (((_line(("e1",)), "", ()), (_line(("e2",)), "", ())), (), "e2", " | 2 straight lines, slope 5.71°", []),
+    (((_line(("e1",)), "", ()), (_line(("e2",)), "", ())), (), "e2", " | 2 straight lines, 5.71° off the UV axis", []),
     # An edge without length between them, that nobody sees: they meet at its place, under its first vertex.
-    (((_line(("e4",)), "", ()), (_line(("e2",)), "", ())), (), "e2 e3 e4", " | 2 straight lines, slope 5.71°", ["LINE_CORNER v3: two lines meet"]),
+    (((_line(("e4",)), "", ()), (_line(("e2",)), "", ())), (), "e2 e3 e4", " | 2 straight lines, 5.71° off the UV axis", ["LINE_CORNER v3: two lines meet"]),
     # What a line cost, and what it passed over.
-    (((_line(("e1",), corners=("v7",)), "LINE_REPAIR_LOST", ("f1", "f2")),), (), "e1", " | 1 straight line, slope 5.71°",
+    (((_line(("e1",), corners=("v7",)), "LINE_REPAIR_LOST", ("f1", "f2")),), (), "e1", " | 1 straight line, 5.71° off the UV axis",
      ["LINE_REPAIR_LOST f1, f2: straight, but slopes lost their repair", "Straight over v7: a turn as large as a corner"]),
     # Straight on one side of the seam, and no line on the other.
-    (((_line(("e1",)), "", ()), (_line(("e1",)), "LINE_END_FREE", ())), (), "e1", " | 1 straight line, slope 5.71°",
+    (((_line(("e1",)), "", ()), (_line(("e1",)), "LINE_END_FREE", ())), (), "e1", " | 1 straight line, 5.71° off the UV axis",
      ["LINE_END_FREE on one side e1: an end has no fixed place"]),
     # An old word is on the mesh, and no button of this press asked: all its names, and the press goes on.
     (((_line(("e1",)), "LINE_NOT_STRAIGHT", ("RETAINED", "SOURCE_CONTACT_MOVED")),), ("e8",), "", "",
@@ -785,7 +785,7 @@ def test_the_status_of_the_lines(host, rows, inner, asked, laid, notes):
 def test_the_two_sides_of_a_seam_are_one_line_also_where_neither_has_all_of_it(host):
     from cftuv import scaffold_uv_operator as uv
     rows = [(_line(edges), "", ()) for edges in (("e5", "e6"), ("e1",), ("e6", "e7"))]
-    assert _read_lines(uv, rows, (), ["e1", "e5", "e6", "e7"]) == (" | 2 straight lines, slope 5.71°", [])
+    assert _read_lines(uv, rows, (), ["e1", "e5", "e6", "e7"]) == (" | 2 straight lines, 5.71° off the UV axis", [])
 
 
 def _read_lines(uv, rows, inner, word):
@@ -819,7 +819,7 @@ def test_an_asked_edge_on_no_line_is_a_refusal_with_its_reason(host, rows, inner
 def test_an_edge_the_core_asks_nothing_about_is_neither_refused_nor_named(host):
     from cftuv import scaffold_uv_operator as uv
     line = ((_line(("e1",)), "", ()),)
-    assert _read_lines(uv, line, (), ("e1", "e4")) == (" | 1 straight line, slope 5.71°", [])
+    assert _read_lines(uv, line, (), ("e1", "e4")) == (" | 1 straight line, 5.71° off the UV axis", [])
     with pytest.raises(ValueError, match="^LINE_NO_EDGES the selected edges have no length$"):
         _read_lines(uv, line, ("e8",), ("e4",))
 
@@ -867,4 +867,44 @@ def test_the_lines_are_read_from_the_temporary_map_before_the_place(host, name):
     message, level = h.build(False, None)
     h.api.read_lines.assert_called_once()
     assert (message, level) == (("Artist | 1 island | LINE_END_FREE e1: an end has no fixed place", "WARNING") if name else
-                                ("Artist | 1 island | 1 straight line, slope 5.71°", "INFO"))
+                                ("Artist | 1 island | 1 straight line, 5.71° off the UV axis", "INFO"))
+
+
+TORN = "BROKEN plain/f0 QUILT_INVALID_UV: 1 flipped, 0 collapsed, 0 overlapping face pairs"
+SPLIT = ("LINE_NOT_STRAIGHT", ("BROKEN", "BASE_FILL")), "LINE_NOT_STRAIGHT BROKEN BASE_FILL"
+FREE = ("LINE_END_FREE", ()), "LINE_END_FREE"
+
+
+@pytest.mark.parametrize("working", [False, True])
+@pytest.mark.parametrize("word, behind, sides, refusal", [
+    # The line stands on the sound side of the seam; behind it, laid or not, the word is on the broken quilt.
+    ({"e1": True}, SPLIT, ("e1", "e1"), ""),
+    ({"e1": True}, FREE, ("e1", "e1"), ""),
+    # A line on the broken quilt alone is refused with or without a map, so no advice.
+    ({"e5": True}, SPLIT, ("e1", "e5"), " | LINE_NOT_STRAIGHT BROKEN BASE_FILL e5: the island cannot hold it"),
+    # Not said by this press: an old word on the broken quilt, Clear, and the buttons U and S.
+    ({"e1": True}, SPLIT, ("e1", "e5"), None),
+    ({"e1": False}, SPLIT, ("e1", "e1"), None),
+    ((), SPLIT, ("e1", "e1"), None),
+])
+def test_a_pressed_word_on_a_broken_quilt_is_refused(host, working, word, behind, sides, refusal):
+    from cftuv import scaffold_uv_operator as uv
+    h = host("profile", working=working)
+    if working:
+        h.mesh[uv._MAP_MODES] = {_home("Artist"): "S"}
+    _spoil(h, "plain", "flipped")
+    h.mesh.edges, h.mesh.vertices = ROAD.edges, ROAD.vertices
+    (sound, run), (other, _) = (_line((side,)) for side in sides)
+    sound.island_id, other.island_id = "profile", "plain"
+    h.result.line_outcomes, h.plan.context.filter_snapshot.lines = (sound, other), (sound, other)
+    h.result.constraints[0].runs = (run,)
+    h.api.read_lines = Mock(return_value=[(sound, "", ()), (other, *behind[0])])
+    if refusal is None:
+        message, level = uv._build(h.ctx, False, word=word)
+        assert TORN in message and " | 1 straight line, 5.71° off the UV axis" in message and level == "WARNING"
+        return
+    with pytest.raises(ValueError) as caught:
+        uv._build(h.ctx, False, word=word)
+    assert str(caught.value) == TORN + (refusal or " | Unwrap first, then Straighten" * (not working))
+    assert h.layers.events == ["new", "write", "remove"] and h.layers.snapshot() == h.before
+    assert (tuple(h.attrs.keys()), h.attrs.active_index) == (h.attrs_before if not working else (tuple(h.attrs.keys()), h.attrs.find("color")))

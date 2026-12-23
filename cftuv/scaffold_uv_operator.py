@@ -335,8 +335,9 @@ def _place_lines(notes):
                           for s in dict.fromkeys(scales) if s != "1")
 
 
-def _lines(read, mesh, plan, result, word):
-    """The straight lines as read from the map, for the status and by name. An edge of the word on none is a refusal."""
+def _lines(read, mesh, plan, result, word, torn=()):
+    """The straight lines as read from the map, for the status and by name. An edge of the word on none is a refusal, that
+    begins with the broken quilts of the word."""
     lines, slopes, joint, notes = [], [], 0., {}
     filters = plan.context.filter_snapshot
     named = [(d.code, d.entity_ids) for d in filters.diagnostics if d.code == "LINE_INNER_EDGE"]
@@ -359,9 +360,9 @@ def _lines(read, mesh, plan, result, word):
     notes = [f"{name} {', '.join([*ids][:5])}{f' +{len(ids) - 5} more' * (len(ids) > 5)}: "
              + "; ".join(_LINE_NAMES[x] for x in name.split() if x in _LINE_NAMES) for name, ids in notes.items() if ids]
     if wrong:
-        raise ValueError(" | ".join(notes))
+        raise ValueError(" | ".join([*torn, *notes]))
     changed = f", a joint {joint:+.1f}%" if round(joint, 1) else ""
-    return f" | {len(lines)} straight line{'s' * (len(lines) > 1)}, slope {max(slopes):.2f}°{changed}" if lines else "", notes
+    return f" | {len(lines)} straight line{'s' * (len(lines) > 1)}, {max(slopes):.2f}° off the UV axis{changed}" if lines else "", notes
 
 
 def _show(mesh, active, render, attribute):
@@ -457,7 +458,12 @@ def _unwrap(context, straighten_strips, trace, word=()):
             warnings.append(f"{len(curved)} strips not straightened: {', '.join(curved[:3])}")
         issues = _verify(api, mesh, plan, result, info, notes, trace)
         read = api.read_lines(mesh, result, info) if result.line_outcomes else ()
-        laid, named = _lines(read, mesh, plan, result, {edge for edge in word if word[edge]})
+        asked = {edge for edge in word if word[edge]}
+        torn = _broken_lines({line.island_id: info["quality"][line.island_id] for line in result.line_outcomes
+                              if asked.intersection(line.source_edge_ids)})
+        laid, named = _lines(read, mesh, plan, result, asked, torn=torn)
+        if torn:  # After the other button this quilt has a map to keep, and the line stands on the other side of its seam.
+            raise ValueError(" | ".join(torn + ["Unwrap first, then Straighten"] * (working is None)))
         written, (lines, scaled) = _placed(api, mesh, plan, result, info, name, working, scale, density,
                                            [edge for edge in word if not word[edge]])
         lines, scaled = lines + named, laid + scaled

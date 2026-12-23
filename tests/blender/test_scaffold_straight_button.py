@@ -204,7 +204,7 @@ def straight_and_back(straighten):
     assert off(places(mesh, range(9), WALL)) > WAVE and said(mesh) is None
     chosen = pick(TOP)
     text, level = press()
-    assert re.search(r"^Scaffold \| \d islands? \| 1 straight line, slope 5\.71° \| ", text) and level == "WARNING", text
+    assert re.search(r"^Scaffold \| \d islands? \| 1 straight line, 5\.71° off the UV axis \| ", text) and level == "WARNING", text
     bpy.ops.object.mode_set(mode="OBJECT")
     row = places(mesh, range(9), WALL)
     assert off(row) < STRAIGHT and abs(slope(row) - 5.71) < 5e-3 and said(mesh) == sorted(chosen)
@@ -212,7 +212,7 @@ def straight_and_back(straighten):
     line = stored(mesh)
     assert line != plain
     text, _ = unwrap(straighten)
-    assert stored(mesh) == line and said(mesh) == sorted(chosen) and " | 1 straight line, slope 5.71°" in text
+    assert stored(mesh) == line and said(mesh) == sorted(chosen) and " | 1 straight line, 5.71° off the UV axis" in text
     pick(TOP)
     text, _ = press(clear=True)
     bpy.ops.object.mode_set(mode="OBJECT")
@@ -241,12 +241,12 @@ def exactly_the_selected_edges():
     pick(second)
     text, _ = press()
     bpy.ops.object.mode_set(mode="OBJECT")
-    assert said(mesh) == sorted(first + other) and " | 2 straight lines, slope 5.71°" in text and "LINE_CORNER" not in text
+    assert said(mesh) == sorted(first + other) and " | 2 straight lines, 5.71° off the UV axis" in text and "LINE_CORNER" not in text
     assert off(places(mesh, range(46, 55), (30,))) < STRAIGHT and off(places(mesh, range(9), WALL)) < STRAIGHT
     pick(second)
     text, _ = press(clear=True)
     bpy.ops.object.mode_set(mode="OBJECT")
-    assert said(mesh) == sorted(first) and " | 1 straight line, slope 5.71°" in text
+    assert said(mesh) == sorted(first) and " | 1 straight line, 5.71° off the UV axis" in text
     assert off(places(mesh, range(46, 55), (30,))) > WAVE
     # Pressed right after the clicks: the mesh itself still has the selection from before Edit Mode.
     pick(second)
@@ -510,7 +510,7 @@ def status():
     mesh = mesh_of(sheet(top=top_points())).data
     pick([*tops, (10, 0)])
     text, level = press()
-    assert " | 2 straight lines, slope 5.71° | LINE_CORNER v10: two lines meet" in text and level == "WARNING", text
+    assert " | 2 straight lines, 5.71° off the UV axis | LINE_CORNER v10: two lines meet" in text and level == "WARNING", text
     foot, corner, end = places(mesh, (0, 10, 2), (0,))
     assert corner[0] == foot[0] and abs(dist(foot, corner) / dist(corner, end) - 2. / dist((0., 2.), (4., 2.4))) < 1e-3, (foot, corner, end)
     assert "LINE_CORNER" not in unwrap()[0]  # it was the question of that press
@@ -522,7 +522,7 @@ def status():
     mesh = mesh_of(walls(bumps=(0., 0., 0., 0., .5, 0., 0., 0., 0.))).data
     pick(TOP)
     text = press()[0]
-    assert re.search(r" \| 2 straight lines, slope 19\.29° \| Straight over (v3, v5|v5, v3): a turn as large as a corner "
+    assert re.search(r" \| 2 straight lines, 19\.29° off the UV axis \| Straight over (v3, v5|v5, v3): a turn as large as a corner "
                      r"\| LINE_CORNER v4: two lines meet \| ", text), text
     # A wall 75 mm wide beside the line whose top rises by 2.6 mm: the line holds the end that its repair would move.
     points = [*top_points(rise=0.), (0., 0., 0.), (4., 0., 0.), (4., .075, 0.), (4., .075, 2.0026), (4.05, .0375, 2.0526)]
@@ -537,7 +537,7 @@ def status():
     assert slope(places(mesh, (0, 8), (0,))) < 1e-4
     pick(TOP)
     text, level = press()
-    assert " | 1 straight line, slope 0.01° | LINE_REPAIR_LOST f1, f2: straight, but slopes lost their repair" in text, text
+    assert " | 1 straight line, 0.01° off the UV axis | LINE_REPAIR_LOST f1, f2: straight, but slopes lost their repair" in text, text
     # Under U an old word with no line left only has its name, and stays on the mesh.
     mesh = mesh_of(walls(), sheet()).data
     chosen = pick(TOP)
@@ -588,7 +588,7 @@ def bevels_read_from_seams():
         mesh = mesh_of(walls(), sheet()).data
         chosen = pick(TOP)
         text, level = press()
-        assert query.called and text.endswith(" | 1 straight line, slope 5.71° | " + text.split(" | ")[-1]), text
+        assert query.called and text.endswith(" | 1 straight line, 5.71° off the UV axis | " + text.split(" | ")[-1]), text
         assert off(places(mesh, range(9), WALL)) < STRAIGHT and said(mesh) == sorted(chosen)
         line = stored(mesh)
         unwrap()
@@ -754,6 +754,44 @@ def a_neighbour_that_keeps_its_map(straighten):
         assert f" | LINE_NOT_STRAIGHT RETAINED STORED_QUALITY on one side {named}: the island cannot hold it; it keeps its previous UVs | " in text, text
 
 
+def a_neighbour_that_breaks_refuses_the_press(straighten):
+    """Without a map to fall back to, the quilt behind the line would be written broken: nothing is written. After the other
+    button the press goes through. A map that the button did not make, and that is no good for this quilt, is no help."""
+    torn, advice = r"changed nothing\. BROKEN island:1/f3 QUILT_INVALID_UV: \d+ flipped, \d+ collapsed, \d+ overlapping face pairs", " | Unwrap first, then Straighten"
+    for artist in MODES:
+        mesh = mesh_of(blade()).data
+        if artist:
+            mesh.uv_layers.new(name="Artist")
+            for item in mesh.uv_layers.active.uv:
+                item.vector = (0., 0.)
+        pick(TOP[:3])
+        assert press(refused=torn).rstrip().endswith(advice)
+        bpy.ops.object.mode_set(mode="OBJECT")
+        assert [layer.name for layer in mesh.uv_layers] == ["Artist"] * artist and said(mesh) is None
+        unwrap(straighten)
+        roof = places(mesh, [*range(4), *range(8, 12)], range(3, 6))
+        chosen = pick(TOP[:3])
+        text, level = press()
+        assert level == "WARNING" and " | RETAINED_PREVIOUS_UV Scaffold ['island:1/f3']" in text and "BROKEN" not in text, text
+        assert places(mesh, [*range(4), *range(8, 12)], range(3, 6)) == roof and said(mesh) == sorted(chosen)
+        assert off(places(mesh, range(4), range(3))) < STRAIGHT
+        pick(TOP[:3])
+        text, _ = press(clear=True)
+        assert "straight line" not in text and "BROKEN" not in text and off(places(mesh, range(4), range(3))) > WAVE and said(mesh) == []
+        text, _ = unwrap(straighten)
+        assert "straight line" not in text and "BROKEN" not in text and off(places(mesh, range(4), range(3))) > WAVE
+
+    # An old word on a new mesh: the button of the unwrap goes on, and reports. Straighten on it stays refused, without the advice.
+    mesh = mesh_of(blade()).data
+    word = mesh.attributes.new(NAME, "BOOLEAN", "EDGE").data
+    for i in edges_of(mesh, TOP[:3]):
+        word[i].value = True
+    text, level = unwrap(straighten)
+    assert level == "WARNING" and " | BROKEN island:1/f3 QUILT_INVALID_UV: " in text and " | 1 straight line, " in text and advice not in text, text
+    pick(TOP[:3])
+    assert advice not in press(refused=torn)
+
+
 def tube():
     """Eight strips of one quad round a pipe. Two pairs of them are curved walls, that only the unrolled strip holds together."""
     points = [(cos(k * pi / 4), sin(k * pi / 4), z) for k in range(8) for z in (0., {2: 3.3, 3: 2.8}.get(k, 3.))]
@@ -790,7 +828,7 @@ def the_move_names_every_line_that_it_did_not_lay():
     bpy.ops.object.mode_set(mode="OBJECT")
     assert stored(mesh) == before
     status, wave = move((97, 98), tops, range(24), RING_TOP)
-    assert wave < STRAIGHT and " | 1 straight line, slope 0.00\N{DEGREE SIGN}" in status and " LINE_PARTIAL_RUN e" in status, status
+    assert wave < STRAIGHT and " | 1 straight line, 0.00\N{DEGREE SIGN} off the UV axis" in status and " LINE_PARTIAL_RUN e" in status, status
     mesh_of(tube())
     unwrap()
     status, wave = move((0, 1), [3, 5, 7, 9], (1, 2, 3), [(3, 5), (5, 7), (7, 9)])
@@ -836,6 +874,7 @@ def run():
             refusals(straighten, worked)
         the_cut_of_a_wall(straighten)
         a_neighbour_that_keeps_its_map(straighten)
+        a_neighbour_that_breaks_refuses_the_press(straighten)
     the_move_names_every_line_that_it_did_not_lay()
     the_buttons_of_the_panel()
     exactly_the_selected_edges()
