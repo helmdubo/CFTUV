@@ -23,7 +23,7 @@ from math import fsum, ldexp
 
 from scaffold_core.layer_5_runtime.axis_solve import component_roots
 from scaffold_core.layer_5_runtime.uv_quality import closed, stored_uv
-from scaffold_core.pipeline.height_layout import _area, _edge_keys, _f32, visible_residual
+from scaffold_core.pipeline.height_layout import _area, _edge_keys, _f32, moved_corners, visible_residual
 from scaffold_core.pipeline.seam_plan import _equal
 
 
@@ -155,16 +155,20 @@ def _steps(source, sides, part_of, lead, most):
     return -min(at.values())
 
 
-def place_quilts(source, result, aligned, fresh, uv, home, areas, scale, retained=(), density=False, said=()):
+def place_quilts(source, result, aligned, fresh, uv, home, areas, scale, retained=(), density=False, said=(), word=()):
     """The rows of the map, the rows of its home and the notes (code, quilt, detail). All rows are read from float32.
 
     fresh: the verified answer. uv: the map before the press. home: (u, v, scale it was written with, below 0 if the
     pose is of the word).
     areas: of the faces in the mesh. density: the hand gives up its scale.
-    said: the faces whose word this press changed."""
+    said: the faces that this press detached or attached. word: the edges that are called straight, or were until this
+    press."""
     quilts, banks = defaultdict(list), defaultdict(list)
     for f in (f for f in source.faces if f in result.patch_by_source_face):
         quilts[result.assembly.island_by_patch_id[result.patch_by_source_face[f]]].append(f)
+    # The word votes neither when its line comes nor when it goes, or every round would move the quilt.
+    asked = {key for key, faces in quilts.items() if word and any(not word.isdisjoint(source.faces[f].edge_ids) for f in faces)}
+    mute = moved_corners(source, result, word, asked) if asked else ()
     setting, _ = stored_uv((scale, scale))
     was = {f: tuple(p[:2] for p in home[f]) for faces in quilts.values() for f in faces}
     # A corner at scale 0 was never written. Areas are whole numbers of the least float32, so their half is exact.
@@ -248,7 +252,9 @@ def place_quilts(source, result, aligned, fresh, uv, home, areas, scale, retaine
             def posed(quarter, level):
                 base = {f: [quarter * p for p in pose[f]] for f in faces}
                 # The corners that the mesh did not move stay where they lay.
-                drift = _middle([(ratio * p - q, w) for p, q, w in _corners(piece, start, base, weight)])
+                votes = [(ratio * p - q, w) for p, q, w in _corners(piece, start, base, weight)]
+                corners = [(f, v) for f in piece for v in source.faces[f].vertex_ids]
+                drift = _middle([x for at, x in zip(corners, votes) if at not in mute] or votes)
                 drift = complex(drift.real, 0. if level else drift.imag)
                 flat = [p for row in base.values() for p in row]
                 there = [p + drift for p in flat]

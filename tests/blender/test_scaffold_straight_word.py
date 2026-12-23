@@ -81,6 +81,10 @@ def edit(kind, chosen, action):
     bmesh.update_edit_mesh(obj.data)
     assert action() == {"FINISHED"}
     before, _ = read(obj)
+    edges = bmesh.from_edit_mesh(obj.data).edges
+    if hasattr(edges.layers, "bool"):  # not before Blender 4.5
+        layer = edges.layers.bool[NAME]
+        assert before == {f"e{i}" for i, edge in enumerate(edges) if edge[layer]}
     bpy.ops.object.mode_set(mode="OBJECT")
     assert read(obj)[0] == before
     return obj
@@ -120,6 +124,32 @@ def separated():
     check(piece, 2)
 
 
+def dressed():
+    """Modifiers and shape keys change the picture of the wall, not the edges the word is read from."""
+    for kinds in (("SUBSURF", "MIRROR"), ("DECIMATE", "SOLIDIFY", "TRIANGULATE"), ()):
+        obj, bare = wall(), len(bpy.data.meshes)
+        for kind in kinds:
+            modifier = obj.modifiers.new(kind, kind)
+            modifier.show_in_editmode = modifier.show_on_cage = True
+            if kind == "DECIMATE":
+                modifier.ratio = .4
+        if not kinds:
+            obj.shape_key_add(name="Basis")
+            key = obj.shape_key_add(name="higher")
+            key.value, obj.active_shape_key_index, obj.use_shape_key_edit_mode = 1., 1, True
+            for point in key.data:
+                point.co.z += 3.
+        else:
+            shown = obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+            assert len(shown.edges) != len(obj.data.edges)
+        word, _ = read(obj)
+        activate(obj)
+        bpy.ops.object.mode_set(mode="EDIT")
+        assert len(word) == 6 and read(obj)[0] == word
+        bpy.ops.object.mode_set(mode="OBJECT")
+        assert len(bpy.data.meshes) == bare
+
+
 def taken():
     """A join keeps one attribute of a name. When it is not the word, the reading says so in both modes."""
     for domain, kind in (("POINT", "FLOAT"), ("EDGE", "INT")):
@@ -143,6 +173,7 @@ def run():
     edits()
     joins()
     separated()
+    dressed()
     taken()
     print("STRAIGHT_WORD_OK")
 

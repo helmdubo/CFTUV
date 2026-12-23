@@ -110,8 +110,8 @@ class IslandConstraints:
     level_anchors: tuple[LevelAnchor, ...] = ()
 
 
-def _matches_offset(start, pin, offset):
-    return all(abs(pin.uv[i] - start.uv[i] - offset[i]) <= RESIDUAL_TOLERANCE for i in (0, 1))
+def same_place(place, other, offset=(0., 0.)):
+    return all(abs(place[i] - other[i] - offset[i]) <= RESIDUAL_TOLERANCE for i in (0, 1))
 
 
 def run_transfer_status(run: RunConstraint, pins, island: IslandConstraints) -> str:
@@ -144,11 +144,11 @@ def run_transfer_status(run: RunConstraint, pins, island: IslandConstraints) -> 
         # Pins include an island translation. The solved vector already absorbs
         # permissible equation drift, which the submitted deltas do not.
         vector = run.end.a - run.start.a, run.end.b - run.start.b
-        if not _matches_offset(active[0], active[-1], vector):
+        if not same_place(active[-1].uv, active[0].uv, vector):
             return "REJECTED"
         for site, pin in zip(run.stations, active[1:-1]):
             offset = site.bridge_offset or (site.fraction * vector[0], site.fraction * vector[1])
-            if not _matches_offset(active[0], pin, offset):
+            if not same_place(pin.uv, active[0].uv, offset):
                 return "REJECTED"
     if run.kind in ("SHARED_A", "SHARED_B"):
         axis = 0 if run.kind == "SHARED_A" else 1
@@ -157,10 +157,10 @@ def run_transfer_status(run: RunConstraint, pins, island: IslandConstraints) -> 
     return "APPLIED"
 
 
-def _kind(skeleton, run_id, start, end):
+def run_kind(skeleton, run_id):
     if run_id in skeleton.fill_run_ids:
         return "FREE"
-    if start.node_id == end.node_id:
+    if skeleton.node_by_run_end[run_id, "START"] == skeleton.node_by_run_end[run_id, "END"]:
         return "CLOSED"
     if run_id in skeleton.bridge_vector_by_run:
         return "BRIDGE"
@@ -188,7 +188,7 @@ def island_constraints(skeleton: IslandSkeleton, evidence_by_id, stations_by_run
         evidence = evidence_by_id[run_id]
         start = endpoint(evidence, "START", evidence.start_source_vertex_id)
         end = endpoint(evidence, "END", evidence.end_source_vertex_id)
-        kind = _kind(skeleton, run_id, start, end)
+        kind = run_kind(skeleton, run_id)
         stations = stations_by_run.get(run_id, ()) if kind in ("SHARED_A", "SHARED_B", "BRIDGE") else ()
         issues = []
         if start.vertex_id is None or end.vertex_id is None:
@@ -203,6 +203,6 @@ def island_constraints(skeleton: IslandSkeleton, evidence_by_id, stations_by_run
             run_id, skeleton.line_by_run.get(run_id), str(evidence.patch_chain_id),
             str(evidence.parent_chain_id), tuple(evidence.source_edge_ids), kind,
             skeleton.axis_role_by_run.get(run_id), start, end, stations,
-            delta_a.get(run_id), delta_b.get(run_id), tuple(issues),
+            delta_a.get(run_id), delta_b.get(run_id), tuple(issues), skeleton.released_kind_by_run.get(run_id),
         ))
     return IslandConstraints(skeleton.island_id, skeleton.frame, tuple(runs), a.rows, b.rows)

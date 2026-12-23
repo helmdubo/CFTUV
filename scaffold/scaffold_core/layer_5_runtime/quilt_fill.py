@@ -22,6 +22,7 @@ from scaffold_core.layer_2_geometry.measures import (
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE
 from scaffold_core.layer_5_runtime.conformal import DEFAULT_PROXIMITY, edge_components, solve_conformal
 from scaffold_core.layer_5_runtime.islands import _triangles_overlap
+from scaffold_core.layer_5_runtime.lines import held_sites
 from scaffold_core.layer_5_runtime.relief_fill import (
     contour_checks, contour_fold, guard_contours, seed_levels, support_contours,
 )
@@ -489,9 +490,9 @@ def _source_domain(xyz, triangles, base):
     return usable, fixed
 
 
-def _trial(snapshot, xyz, triangles, uv, sites, guides, pins, faces, base, usable, fixed):
+def _trial(snapshot, xyz, triangles, uv, sites, guides, pins, faces, base, usable, fixed, sloped):
     if not base.source_degenerate:
-        return _fit(snapshot, xyz, triangles, uv, sites, guides, pins, faces, base, fixed)
+        return _fit(snapshot, xyz, triangles, uv, sites, guides, pins, faces, base, fixed, sloped)
     # A zero-area bridge may leave several fans touching at just one site.
     if len({i for tri in usable for i in tri}) != len(uv):
         return None, "SOURCE_DEGENERATE"
@@ -502,13 +503,13 @@ def _trial(snapshot, xyz, triangles, uv, sites, guides, pins, faces, base, usabl
         return None, "SOURCE_DEGENERATE MISSING_GAUGE"
     # Local shape targets use triangle indices in this reduced energy only.
     placed, reason = _fit(snapshot, xyz, usable, uv, sites, guides, pins, faces,
-                          _score(xyz, usable, uv), fixed)
+                          _score(xyz, usable, uv), fixed, sloped)
     if placed and not _improved(base, _score(xyz, triangles, placed), strict_stretch=reason == "LOCAL_FREE"):
         placed, reason = None, "QUALITY"
     return placed, f"{reason} SOURCE_ISOLATED {base.source_degenerate}/{len(triangles)}"
 
 
-def _fit(snapshot, xyz, triangles, uv, sites, guides, pins, faces, base, fixed):
+def _fit(snapshot, xyz, triangles, uv, sites, guides, pins, faces, base, fixed, sloped=None):
     if getattr(snapshot, "station_axis", None):
         # The projected levels already constrain this fill. Keep a valid
         # seed until the stored contour and both quad diagonals are checked.
@@ -559,6 +560,8 @@ def _fit(snapshot, xyz, triangles, uv, sites, guides, pins, faces, base, fixed):
         return None, "UNRESOLVED_ROW"
     u, v, paths, released = groups
     anchors, slopes = _slope_anchors(xyz, faces, uv, (u, v), spans, protected) if spans else ({}, ())
+    if sloped is not None:
+        sloped.update(k for k, face in enumerate(faces) if any({d, c} <= {*face} for _, d, c, _ in slopes))
     for i in fixed:
         if i in anchors and any(a is not None and a != b for a, b in zip(anchors[i], uv[i])):
             return None, "ANCHOR_CONFLICT"
@@ -690,7 +693,7 @@ def _released_runs(snapshot, sites, seed, fixed, *, placed=None):
 
 
 def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False,
-                  released_runs=None, cyclic=None):
+                  released_runs=None, cyclic=None, lost_slopes=None):
     """Faces and triangle corners use source face IDs and polygon-local indices."""
     owners = {f: result.assembly.island_by_patch_id[result.patch_by_source_face[f]] for f in faces}
     charts = defaultdict(list)
@@ -725,6 +728,8 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
         if edge.slit:
             slits[result.assembly.island_by_patch_id[edge.patch_id]].append(edge)
     conflicts = {s.island_id for s in getattr(result, "skeletons", ()) if s.line_frame_conflicts}
+    held = held_sites(result) if getattr(result, "line_outcomes", ()) else ()
+    lost_slopes = {} if lost_slopes is None else lost_slopes
     for snapshot in result.constraints:
         island = snapshot.island_id
         if island in unsafe:
@@ -772,6 +777,7 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
                         comparison_triangulations(points, tris, polygons),
                         *contour_checks(points, tris, polygons, cyclic))
                 usable, contacts = _source_domain(points, tris, base)
+                contacts |= {sites[key] for key in sites.keys() & held} - {None}
                 mesh_scale = getattr(layout, "mesh_scale", None) if stations else None
                 if island in slits and (base.overlaps or mesh_scale):
                     keys = {(f, f"v{faces[f][i]}"): (j, f"v{faces[f][(i+1) % len(faces[f])]}")
@@ -785,7 +791,8 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
                         locked.update(i for line in groups[0] + groups[1] for i in line)
                         locked.update(contacts)
                         slit_data[island] = points, tris, coords, rings, paths, locked, guides, mesh_scale
-                trial_args = points, tris, initial, sites, guides, supported.get(island), polygons, base, usable, contacts
+                sloped = set()
+                trial_args = points, tris, initial, sites, guides, supported.get(island), polygons, base, usable, contacts, sloped
                 candidate, reason = _trial(snapshot, *trial_args)
                 # The frame and the ordered rail disagree. A reversal only
                 # licenses a retry when the current UV actually folds over.
@@ -797,6 +804,7 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
                         relaxed = replace(snapshot, runs=tuple(r for r in snapshot.runs if r.run_id not in blocked))
                         candidate, reason = _trial(relaxed, *trial_args)
                         reason += f" RAIL_REVERSAL_RELEASED {len(blocked)}"
+                lost_slopes[island] = tuple(fs[k] for k in sorted(sloped))
                 if candidate is None and island in supported:
                     banks = (sites.get((edge.patch_id, result.vertex_by_face_corner.get((f, v))))
                              for edge in slits.get(island, ()) for f in edge.faces for v in edge.vertices)
@@ -999,6 +1007,8 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
             raise ValueError(f"CONTOUR_FOLD {island} {diagnostics.get(island, 'BASE_FILL')}")
         if any(not _score(chart.points, cells, final).valid for cells in chart.comparisons):
             raise ValueError(f"CONTOUR_QUAD_QUALITY {island} {diagnostics.get(island, 'BASE_FILL')}")
+    for island in active.difference(repairs):  # its trial is in the map, and the slopes in it
+        lost_slopes.pop(island, None)
     if (proposals or active.intersection(repairs)) and hasattr(layout, "measure"):
         info = layout.measure(output, info["charts"])
     for island in reoriented:

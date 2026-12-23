@@ -1743,6 +1743,9 @@ class HOTSPOTUV_PT_Panel(bpy.types.Panel):
                 row.operator("hotspotuv.apart_patch", text="Attach Patch", icon="LINKED").attach = True
             if context.mode == "OBJECT":
                 col.operator("hotspotuv.inspect_uv_graph", icon="NODETREE")
+            row = col.row(align=True)  # both are grey outside Edit Mode, as Unwrap is in it
+            row.operator("hotspotuv.scaffold_straight", text="Straighten Edges", icon="IPO_LINEAR").clear = False
+            row.operator("hotspotuv.scaffold_straight", text="Clear", icon="X").clear = True
             from .scaffold_overlay import draw_panel
             draw_panel(col, context)
             if context.mode not in {"OBJECT", "EDIT_MESH"}:

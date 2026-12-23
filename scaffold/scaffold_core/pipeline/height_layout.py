@@ -9,7 +9,7 @@ Rules:
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from math import cos, fsum, hypot, isfinite, radians
 from struct import error as StructError
@@ -126,10 +126,10 @@ def _median(samples):
     return value
 
 
-def _inclined_edges(faces, heights, uv, ratio):
+def _inclined_edges(faces, heights, uv, ratio, moved):
     # A wall can be cut entirely on diagonals. Accept its height gradient only
     # if a rigid rotation alone can describe the height of every corner.
-    pts = [(x, y, heights[v]) for fid, vs in faces.items() for (x, y), v in zip(uv[fid], vs)]
+    pts = [(x, y, heights[v]) for fid, vs in faces.items() for (x, y), v in zip(uv[fid], vs) if (fid, v) not in moved]
     x0, y0, z0 = (fsum(col) / len(pts) for col in zip(*pts))
     if max(abs(z - z0) for x, y, z in pts) <= 1e-6:
         return None
@@ -201,7 +201,17 @@ def _transverse_rise(faces, points, heights, uv, limits):
     return signs.pop() if len(sides) == 2 and len(signs) == 1 else None
 
 
-def _placement(faces, points, heights, uv, ratio, *, profile=False, descending_cut=False):
+def moved_corners(source, result, edges, quilts):
+    """The corners of these quilts, by face and vertex, that a line on these edges moves: they do not say how a quilt stands."""
+    on, owner = Counter(v for edge in edges for v in source.edges[edge].vertex_ids), result.patch_by_source_face
+    slid = {(s.patch_id, s.vertex_id) for quilt in result.constraints for run in quilt.runs for s in run.stations
+            if s and max(on[run.start.source_vertex_id], on[run.end.source_vertex_id]) > 1}
+    kept = {(p.patch_id, p.vertex_id) for p in result.vertices if on[p.source_vertex_id] < 2} - slid
+    return {(f, v) for (f, v), corner in result.vertex_by_face_corner.items()
+            if result.assembly.island_by_patch_id[owner[f]] in quilts and (owner[f], corner) not in kept}
+
+
+def _placement(faces, points, heights, uv, ratio, *, profile=False, descending_cut=False, moved=frozenset()):
     # True upright segments are anchors. A small skew in one window opening
     # must not tilt a whole facade: use length-weighted medians, not a mean.
     anchors = []
@@ -217,17 +227,17 @@ def _placement(faces, points, heights, uv, ratio, *, profile=False, descending_c
             size = hypot(u - x, v - y)
             if size > 1e-12:
                 sign = 1 if dz > 0 else -1
-                anchors.append(((u - x) * sign / size, (v - y) * sign / size, abs(dz), a, b, (x, y), (u, v)))
-    if anchors:
-        dx, dy = (_median([(r[k], r[2]) for r in anchors]) for k in (0, 1))
+                anchors.append(((u - x) * sign / size, (v - y) * sign / size, abs(dz), (fid, a), (fid, b), (x, y), (u, v)))
+    if still := [r for r in anchors if moved.isdisjoint(r[3:5])]:
+        dx, dy = (_median([(r[k], r[2]) for r in still]) for k in (0, 1))
         magnitude = hypot(dx, dy)
         if magnitude > 0.5:
             dx, dy = dx * ratio / magnitude, dy * ratio / magnitude
             offset = _median([(heights[vid] - (dx * x + dy * y), weight)
-                              for _, _, weight, a, b, p, q in anchors for vid, (x, y) in ((a, p), (b, q))])
+                              for _, _, weight, a, b, p, q in anchors for (f, vid), (x, y) in ((a, p), (b, q)) if (f, vid) not in moved])
             return dx, dy, offset, None
 
-    elif fit := _inclined_edges(faces, heights, uv, ratio):
+    elif fit := _inclined_edges(faces, heights, uv, ratio, moved):
         return fit
 
     # A floor has no in-plane height direction. Keep its shape and orientation.
@@ -503,7 +513,9 @@ def make_height_layout(source: SourceMeshSnapshot, result: SolveResult, *, mode=
         charts[result.assembly.island_by_patch_id[patch]][fid] = faces[fid]
     pinned = {(p.patch_id, p.source_vertex_id) for p in result.vertices
               if p.island_id in wall_islands and p.pinned} if wall_islands else set()
-    anchors_by_island = defaultdict(list)
+    anchors_by_island, moved = defaultdict(list), set().union(*(
+        moved_corners(source, result, line.source_edge_ids, {line.island_id})
+        for line in getattr(result, "line_outcomes", ()) if not line.reason))
     if belt_anchors:
         try:
             for p, a, b in belt_anchors:
@@ -540,7 +552,7 @@ def make_height_layout(source: SourceMeshSnapshot, result: SolveResult, *, mode=
                 placement = _profile_placement(profiles[cid], chart, uv, unit)
             else:
                 placement = _placement(chart, points, heights, uv, unit,
-                                       profile=frame == "STRIP", descending_cut=descending)
+                                       profile=frame == "STRIP", descending_cut=descending, moved=moved)
             transferred = False
             if cid in anchors_by_island:
                 transferred = placement[3] is not None

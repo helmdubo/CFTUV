@@ -62,7 +62,8 @@
       "name": "солвер",
       "dirs": [
         "layer_5_runtime/"
-      ]
+      ],
+      "note": "lines.py: угол поверхности (structural_match) кончает прямую пользователя; отношения слоёв 3-4 меряют такой угол только внутри одной Chain"
     },
     "shared": {
       "name": "общее",
@@ -89,7 +90,7 @@
       "position_reads": 28
     },
     "solver": {
-      "tolerance_calls": 25,
+      "tolerance_calls": 26,
       "float_thresholds": 26,
       "named_threshold_compares": 60,
       "raw_value_keys": 32,
@@ -222,6 +223,7 @@
       "tolerance_calls": {
         "layer_5_runtime/frame_free.py": 3,
         "layer_5_runtime/islands.py": 12,
+        "layer_5_runtime/lines.py": 1,
         "layer_5_runtime/relief_fill.py": 2,
         "layer_5_runtime/self_seams.py": 1,
         "layer_5_runtime/skeleton.py": 4,

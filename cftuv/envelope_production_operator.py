@@ -87,6 +87,7 @@ from .envelope_request_policy import ENVELOPE_PRODUCT_UV_POLICY_ITEMS, ENVELOPE_
 from .envelope_source_preflight import reject_source, zero_length_edge_refusal, zero_length_refusal_in_faces
 from .envelope_wall_operator import HOTSPOTUV_OT_MoveWallCut, HOTSPOTUV_OT_SeparateWallCopy
 from .scaffold_uv_operator import HOTSPOTUV_OT_UnwrapScaffold
+from .scaffold_uv_operator import HOTSPOTUV_OT_ScaffoldStraight
 from .scaffold_apart import HOTSPOTUV_OT_ApartPatch
 from .scaffold_graph import HOTSPOTUV_OT_InspectUVGraph
 from .scaffold_pick import HOTSPOTUV_OT_PickPatch, close as close_pick
@@ -726,6 +727,7 @@ def _both_status(face_build, arrays, receipt, wings_off: str, split=None) -> str
 
 _CLASSES = (HOTSPOTUV_DecalMeshSettings, HOTSPOTUV_OT_BuildEnvelopeDecalMesh, HOTSPOTUV_OT_RebindDecal, HOTSPOTUV_OT_MoveWallCut,
             HOTSPOTUV_OT_SeparateWallCopy,
+            HOTSPOTUV_OT_ScaffoldStraight,
             HOTSPOTUV_OT_UnwrapScaffold, HOTSPOTUV_OT_InspectUVGraph, HOTSPOTUV_OT_StructureOverlay,
             HOTSPOTUV_OT_PickPatch,
             HOTSPOTUV_OT_ApartPatch,

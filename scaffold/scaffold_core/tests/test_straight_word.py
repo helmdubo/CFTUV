@@ -3,13 +3,12 @@ Layer: tests
 
 Rules:
 - The user's word "these edges lie on one straight line" (G0 DD-57): from the attribute of the mesh to the
-  LineDirectives of the filter stage. No output of a button reads it yet.
+  LineDirectives of the filter stage. Only the solve reads them (test_straight_lines): no quilt and no seam changes.
 - Where a wall stands is read off the heights of the faces here, never from the code under test. Sides are compared by
   the places of their vertices in the mesh as built.
 - No production logic here.
 """
 
-import sys
 from collections import Counter
 from dataclasses import replace
 from itertools import product
@@ -30,6 +29,7 @@ from scaffold_core.tests.fixtures.cylinder_tube import make_segmented_cylinder_t
 from scaffold_core.tests.fixtures.non_manifold import make_three_quad_non_manifold_source
 from scaffold_core.tests.fixtures.perforated_wall import make_perforated_wall_source
 from scaffold_core.tests.fixtures.quad_ladders import make_quad_grid_with_inner_seam_source
+from scaffold_core.tests.fixtures.strip_patches import _mesh
 from scaffold_core.tests.test_bevel_joins import _orders
 from scaffold_core.tests.test_blender_io import _fake_context
 from scaffold_core.tests.test_filter_switches import (
@@ -43,43 +43,53 @@ from scaffold_core.user_filters.model import PatchClass
 
 STRAIGHT = SourceMarkKind.STRAIGHT
 INNER = "LINE_INNER_EDGE"
+LAID = "skeletons", "constraints", "vertices", "skeleton_vertices", "line_outcomes"  # of a solve, where a line is read
 
 
 # --------------------------------------------------------------------------- from the mesh to the marks
 
 
-def _scene(monkeypatch, mode, values, domain="EDGE", data_type="BOOLEAN"):
-    """The fake quad with the attribute. In Edit Mode only the edge layer of the BMesh holds values, as in Blender."""
-    class Edges(list):
-        layers = SimpleNamespace(bool={"scaffold_straight": "the layer"})
+def _scene(mode, values, domain="EDGE", data_type="BOOLEAN"):
+    """The fake quad with the attribute. In Edit Mode only the temporary copy of the object holds values, as in Blender."""
+    def attributes(data):
+        return {"scaffold_straight": SimpleNamespace(
+            domain=domain, data_type=data_type, data=[SimpleNamespace(value=v) for v in data])}
 
-    edit = mode == "EDIT"
-    context = _fake_context(mode=mode)
-    mesh = context.object.data
-    mesh.is_editmode = edit
-    mesh.attributes = {"scaffold_straight": SimpleNamespace(
-        domain=domain, data_type=data_type, data=[] if edit else [SimpleNamespace(value=v) for v in values])}
-    monkeypatch.setitem(sys.modules, "bmesh", SimpleNamespace(
-        from_edit_mesh=lambda _: SimpleNamespace(edges=Edges({"the layer": v} for v in values))))
+    context, held = _fake_context(mode=mode), []
+    context.object.data.is_editmode = mode == "EDIT"
+    context.object.data.attributes = attributes(() if mode == "EDIT" else values)
+    context.object.to_mesh = lambda: held.append(1) or SimpleNamespace(attributes=attributes(values))
+    context.object.to_mesh_clear, context.object.copies = held.clear, held
     return context
 
 
 @pytest.mark.parametrize("strength", [True, False])
 @pytest.mark.parametrize("mode", ["OBJECT", "EDIT"])
-def test_every_true_value_is_a_mark_in_both_modes(monkeypatch, mode, strength):
+def test_every_true_value_is_a_mark_in_both_modes(mode, strength):
     plain = read_source_mesh_from_blender(_fake_context(mode=mode))
     assert len(plain.marks) == 2 and STRAIGHT not in {m.kind for m in plain.marks}  # no attribute, no mark
     for values, edges in (((True, False, True, False), ("e0", "e2")), ((False,) * 4, ())):
-        source = read_source_mesh_from_blender(_scene(monkeypatch, mode, values), include_face_strength=strength)
+        context = _scene(mode, values)
+        source = read_source_mesh_from_blender(context, include_face_strength=strength)
+        assert not context.object.copies  # the temporary mesh is gone
         assert source == replace(plain, marks=(*plain.marks, *(SourceMark(STRAIGHT, e) for e in edges)))
 
 
 @pytest.mark.parametrize("mode", ["OBJECT", "EDIT"])
 @pytest.mark.parametrize("domain, data_type", [("POINT", "BOOLEAN"), ("CORNER", "BOOLEAN"), ("EDGE", "FLOAT"), ("FACE", "INT")])
-def test_another_attribute_of_that_name_is_refused(monkeypatch, mode, domain, data_type):
-    context = _scene(monkeypatch, mode, (True,) * 4, domain, data_type)
+def test_another_attribute_of_that_name_is_refused(mode, domain, data_type):
+    context = _scene(mode, (True,) * 4, domain, data_type)
     with pytest.raises(ValueError, match=f"^LINE_ATTRIBUTE_TAKEN scaffold_straight is {data_type} on {domain}, "):
         read_source_mesh_from_blender(context, include_face_strength=False)
+
+
+def test_the_temporary_mesh_goes_also_when_its_reading_fails():
+    context = _scene("EDIT", (True,) * 4)
+    held = context.object.copies
+    context.object.to_mesh = lambda: held.append(1) or SimpleNamespace(attributes={})
+    with pytest.raises(KeyError):
+        read_source_mesh_from_blender(context)
+    assert not held
 
 
 # --------------------------------------------------------------------------- from the marks to the sides
@@ -238,7 +248,7 @@ def test_the_word_on_every_edge_changes_nothing_but_the_lines(make, modes):
         assert not plan.context.filter_snapshot.lines and context.filter_snapshot.lines
         assert result.vertices and plan.topology.assembly.islands
         assert replace(marked, context=_bare(context)) == replace(plan, context=_bare(plan.context))
-        assert solved == result
+        assert solved.line_outcomes and replace(solved, **{name: getattr(result, name) for name in LAID}) == result
 
 
 def test_only_the_reader_of_the_mesh_and_the_filter_stage_name_the_mark():
@@ -247,3 +257,20 @@ def test_only_the_reader_of_the_mesh_and_the_filter_stage_name_the_mark():
     assert {layer: any(name.startswith(layer) for name in files) for layer in ("layer_1", "layer_2", "layer_3", "layer_4")}
     named_in = {name for name, text in files.items() if "SourceMarkKind.STRAIGHT" in text and not name.startswith("tests/")}
     assert named_in == {"layer_0_source/blender_io.py", "user_filters/build.py"}
+
+
+@pytest.mark.parametrize("gap", (0., 1e-12))
+def test_an_edge_without_length_is_asked_nothing(gap):
+    # Two quads side by side. The vertices 2 and 3 on the seam and 7 and 8 inside the right quad lie at one place.
+    at = {0: (0, 0), 1: (0, 2), 2: (2, 2), 3: (2, 2 + gap), 4: (2, 0), 5: (4, 2), 6: (4, 0), 7: (3, 1), 8: (3, 1 + gap)}
+    points = {f"v{i}": (x, 0, z) for i, (x, z) in at.items()}
+    faces = {"left": ("v0", "v4", "v3", "v2", "v1"), "below": ("v4", "v6", "v7", "v8", "v3"), "above": ("v3", "v8", "v7", "v6", "v5")}
+    source = _mesh("doubled", points, faces, [("v3", "v4"), ("v2", "v3")])
+    none = {"e_v2_v3", "e_v7_v8"}
+    context, solved = _filtered(_word(source), UP)
+    said = {e for _, edges in _said(context) for e in edges}
+    inner, = (d.entity_ids for d in context.filter_snapshot.diagnostics if d.code == INNER)
+    assert none < source.edges.keys() == {*said, *inner} | none and none.isdisjoint((*said, *inner))
+    # It is the very edge that no run holds, so the solve has an answer for all that is asked.
+    held = {e for run in context.relation_snapshot.patch_chain_directional_evidence for e in run.source_edge_ids}
+    assert held == said

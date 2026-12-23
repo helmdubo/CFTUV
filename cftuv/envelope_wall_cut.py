@@ -40,7 +40,7 @@ def _scaffold(*, bevels=False, join_bevels=False, inspection=False, graph=False,
     """Keep optional Scaffold entry points behind one guarded loader."""
     inspection = inspection or graph
     try:
-        from scaffold_core.layer_0_source.blender_io import read_source_mesh_from_blender
+        from scaffold_core.layer_0_source.blender_io import read_source_mesh_from_blender, straight_edge_indices
         from scaffold_core.pipeline.structural_identity import build_structural_identity
         from scaffold_core.pipeline.wall_cut import plan_wall_cut
         from scaffold_core.pipeline import passes
@@ -58,6 +58,9 @@ def _scaffold(*, bevels=False, join_bevels=False, inspection=False, graph=False,
         from scaffold_core.pipeline.quilt_place import place_quilts
         from scaffold_core.pipeline.quilt_plan import assemble_quilts, prepare_quilts, solve_quilts
         from scaffold_core.layer_5_runtime.uv_transfer import measure_quilt_uvs, check_wall_uvs, read_self_seams, retain_quilt_uvs
+        from scaffold_core.layer_5_runtime.uv_transfer import read_lines
+        from scaffold_core.layer_0_source.marks import STRAIGHT_ATTRIBUTE
+        api.read_lines, api.straight, api.said_straight = read_lines, STRAIGHT_ATTRIBUTE, straight_edge_indices
         api.retain, api.place = retain_quilt_uvs, place_quilts
         api.read_self_seams = read_self_seams
         api.prepare_quilts, api.assemble_quilts, api.solve_quilts = prepare_quilts, assemble_quilts, solve_quilts
@@ -163,7 +166,7 @@ def _plan(obj, bm, indices, *, mode="OFF", source=None):
     if (not set(indices).issubset(wall.cut) or set(plan.result.patch_by_source_face) != {f"f{i}" for i in wall.faces}
             or any(bm.faces[i].hide for i in wall.faces)):
         raise ValueError("WALL_CUT_INCOMPLETE_SCOPE")
-    return plan.result, wall, identity
+    return plan, wall, identity
 
 
 def _follower(source, previous):
@@ -351,6 +354,7 @@ def _commit(context, source, bm, result, wall, identity, create_decal, layout=No
 def move(context, *, create_decal):
     from .envelope_production_operator import _session
     from .envelope_resident_history import detach
+    from .scaffold_uv_operator import _lines
 
     source, bm, indices = _source(context)
     controller = _session(context)
@@ -358,8 +362,11 @@ def move(context, *, create_decal):
         raise ValueError("REOPEN_WIDTH_BUSY")
     mode, scale = height_settings(context)
     metric = _metric_source(source)
-    result, wall, identity = _plan(source, bm, indices, mode=mode, source=metric)
+    plan, wall, identity = _plan(source, bm, indices, mode=mode, source=metric)
+    result = plan.result
     layout = _scaffold().layout(metric, result, mode=mode, matrix_world=_IDENTITY, scale=scale)
+    # Nothing after the solve moves a pin of this map, so a line lies as solved.
+    laid, named = _lines([(line, line.reason, ()) for line in result.line_outcomes], source.data, plan, result, ())
     stage, info = _commit(context, source, bm, result, wall, identity, create_decal, layout)
 
     warnings = stage.warnings if stage else []
@@ -372,7 +379,7 @@ def move(context, *, create_decal):
         finally:
             controller.width_build = None
     status = f"Wall UV updated on {len(wall.faces)} faces, linked decals updated: {int(stage is not None)}"
-    return status + layout_status(info), warnings
+    return status + laid + layout_status(info), warnings + named
 
 
 def layout_status(info):
