@@ -5,15 +5,16 @@ import sys
 import pytest
 
 
-def test_missing_scaffold_only_refuses_wall_cut(monkeypatch):
+@pytest.mark.parametrize("bevels, code", [(False, "WALL_CUT_SCAFFOLD_UNAVAILABLE"), (True, "SCAFFOLD_BEVEL_JOIN_UNAVAILABLE")])
+def test_missing_scaffold_only_refuses_the_command_that_needs_it(monkeypatch, bevels, code):
     from cftuv import envelope_wall_cut
 
     for name in tuple(sys.modules):
         if name.startswith("scaffold_core."):
             monkeypatch.delitem(sys.modules, name)
     monkeypatch.setitem(sys.modules, "scaffold_core", None)
-    with pytest.raises(ValueError, match="WALL_CUT_SCAFFOLD_UNAVAILABLE"):
-        envelope_wall_cut._scaffold()
+    with pytest.raises(ValueError, match=f"^{code}$"):
+        envelope_wall_cut._scaffold(bevels=bevels)
 
 
 def test_height_axis_fallback_is_visible_without_claiming_zero_error():

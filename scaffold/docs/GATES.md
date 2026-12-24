@@ -43,8 +43,7 @@
 
 ## Гейты
 
-- ACTIVE · one-caller · ветка claude/gate-one-caller · gates/one-caller.md · ничего, лист побитово прежний
 - NEXT · blender-45 · ветка claude/gate-blender-45 · gates/blender-45.md · ничего, отладочные слои прежние
 - NEXT · quarter-tie · ветка claude/gate-quarter-tie · gates/quarter-tie.md · U и S по очереди не крутят квилт и при ровно 45°
 - NEXT · straighten-keep-u · ветка claude/gate-straighten-keep-u · gates/straighten-keep-u.md · Straighten Edges не двигает вершины вдоль прямой
-- NEXT · select-corners · ветка claude/gate-select-corners · gates/select-corners.md · кнопка Select Corners выделяет углы дома по швам, UV прежние
+- ACTIVE · select-corners · ветка claude/gate-select-corners · gates/select-corners.md · кнопка Select Corners выделяет углы дома по швам, UV прежние
