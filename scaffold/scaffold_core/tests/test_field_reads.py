@@ -147,7 +147,7 @@ KEPT = {
     "LineOutcome": {"cftuv/scaffold_uv_operator.py _lines": "corner_vertex_ids joint_change_percent source_edge_ids",
                     "layer_5_runtime/lines.py held_sites": "run_ids",
                     "layer_5_runtime/lines.py standing_lines": "reason",
-                    "layer_5_runtime/uv_transfer.py read_lines": "island_id"},
+                    "layer_5_runtime/uv_transfer.py read_lines": "island_id slide"},
     "PanelRing": {"pipeline/seam_plan.py cycle_proposals": "openings"},
     "PinChange": {"pipeline/display/uv_graph.py build_uv_graph asdict": "reason"},
     "PinnedVertex": {"layer_5_runtime/slit_fill.py slit_targets": "source",
@@ -201,8 +201,8 @@ UNREAD_TOP = {
         "StitchDecision": "signed_angle_radians",
     },
 }
-UNREAD_TOP_COUNT = 7  # 130 fields the run and the display leave unread
-KEPT_COUNT = 123  # of the 130
+UNREAD_TOP_COUNT = 7  # 131 fields the run and the display leave unread
+KEPT_COUNT = 124  # of the 131
 
 
 def _records(layers=LAYERS):

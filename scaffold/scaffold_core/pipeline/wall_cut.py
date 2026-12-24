@@ -203,7 +203,7 @@ def _local_context(context, seam, patches, chains, cycle):
     directives = tuple(d for d in filters.directives if d.chain_id in chains and d.chain_id != seam.chain_id)
     filters = filters.with_directives("wall_cut", (*directives, split))
     # The rim has other sides here than beside the caps, so the lines of the user are read again.
-    return replace(local, filter_snapshot=with_line_directives(filters, local.source_snapshot, model)), rigidity, rim
+    return replace(local, filter_snapshot=with_line_directives(filters, local.source_snapshot, model, local.relation_snapshot)), rigidity, rim
 
 
 def _validate(result, chain, patches, chains):

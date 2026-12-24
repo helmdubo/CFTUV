@@ -6,7 +6,9 @@ Rules:
   quilt changes. Every path of marked runs is laid, or refused by name and then its quilt is as if not asked.
 - A line is a spring between its two ends, which stay where the solve put them. A side that ends inside the path
   slides along its own line, a wavy one along its last edge; where the sides at a node cannot, or one would turn round,
-  the path is refused. Every other node divides the path by measured length.
+  the path is refused. Every other vertex has its place in the shape of the wall, laid on the chord of the solve, and
+  slides from there along one axis: that of the upright sides at the ends of the path, else the one across the axis nearer
+  to the line. Where a patch beside a path gives no such place, the vertices divide the path by measured length.
 - A corner of the surface beside a run that stands in the solve ends the path. Where no run stands, a turn as large is a
   bend of the wave: the path goes on, and its outcome names the vertex.
 - The other sides of a patch with a line hold: their ends where the solve or else the rigid frame puts them, and between
@@ -16,16 +18,23 @@ Rules:
 
 from __future__ import annotations
 
+from cmath import rect
 from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
 from itertools import accumulate, pairwise
-from math import dist, pi
+from math import dist, nan, pi
 
+from scaffold_core.layer_2_geometry.measures import dot
 from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind, boundary_normals, walks
 from scaffold_core.layer_3_relations.model import RunCornerKind
-from scaffold_core.layer_3_relations.roundoff import SURFACE_CORNER_MIN_TURN, structural_match
+from scaffold_core.layer_3_relations.roundoff import (
+    SURFACE_CORNER_MIN_TURN, is_parallel, is_same_direction, relative_match, structural_match,
+)
+from scaffold_core.layer_3_relations.run_corners import turns
 from scaffold_core.layer_5_runtime.axis_solve import component_roots
 from scaffold_core.layer_5_runtime.constraints import run_kind, same_place
+from scaffold_core.layer_5_runtime.islands import _plane_basis
+from scaffold_core.layer_5_runtime.skeleton import _run_path
 from scaffold_core.layer_5_runtime.uv_quality import storage_step
 
 
@@ -39,13 +48,14 @@ class LineOutcome:
     reason: str  # empty: laid. Else every name, in the order of the alphabet, a space between
     corner_vertex_ids: tuple[str, ...]  # source vertices where the line laid goes on over a turn as large as a corner's
     joint_change_percent: float  # of the length of a side that ends inside the line laid, the one that changes most; else 0
+    slide: str = ""  # the axis along which the vertices came to the line laid; empty: they divide it by measured length
 
 
 class _Quilt:
     """One solved skeleton by its nodes."""
 
-    def __init__(self, skeleton, evidence_by_id, flat):
-        self.skeleton, self.flat = skeleton, flat
+    def __init__(self, skeleton, evidence_by_id, flat, geometry, beside):
+        self.skeleton, self.flat, self.geometry, self.beside = skeleton, flat, geometry, beside
         self.runs = {run: evidence_by_id[run] for run in skeleton.axis_role_by_run}  # in source order
         kinds = {run: run_kind(skeleton, run) for run in self.runs}
         self.standing = {run: kind for run, kind in kinds.items() if kind in ("SHARED_A", "SHARED_B", "BRIDGE")}
@@ -64,19 +74,22 @@ def lay_lines(skeletons, directives, relations, evidence_by_id, sewn, geometry):
     words = {run: edges for run, e in evidence_by_id.items()
              if (edges := [edge for edge in e.source_edge_ids if edge in marked.get(e.patch_chain_id, ())])}
     flat = boundary_normals(evidence_by_id.values(), geometry)
-    quilts, result, outcomes = [_Quilt(skeleton, evidence_by_id, flat) for skeleton in skeletons], [], []
+    upright = {run for d in directives for run in d.upright_run_ids}
+    beside = {key: run for a, b in turns(relations.run_corner_relations) for key, run in (((a, 1), b), ((b, 0), a))}
+    quilts, result, outcomes = [_Quilt(skeleton, evidence_by_id, flat, geometry, beside) for skeleton in skeletons], [], []
     paths, bends = _paths(words, relations, evidence_by_id, sewn, {run for quilt in quilts for run in quilt.standing})
     for skeleton, quilt in zip(skeletons, quilts):
         reasons = {path: reason for path, reason in paths.items() if path[0] in skeleton.axis_role_by_run}
         refused = True
         while refused:  # the others are laid anew without a refused path
             lines = [path for path, reason in reasons.items() if not reason]
-            places, refused, changes = _places(lines, quilt)
+            places, refused, changes, firm = _places(lines, quilt)
             reasons.update(refused)
-        result.append(_with_lines(quilt, lines, places))
+        slides, shares = _by_shape(lines, quilt, places, firm, upright)
+        result.append(replace(_with_lines(quilt, lines, places), station_shares_by_run=shares))
         outcomes += [LineOutcome(skeleton.island_id, tuple(edge for run in path for edge in words[run]), path, reason,
-                                 () if reason else tuple(bends[run] for run in path if run in bends), changes.get(path, 0.))
-                     for path, reason in reasons.items()]
+                                 () if reason else tuple(bends[run] for run in path if run in bends), changes.get(path, 0.),
+                                 slides.get(path, "")) for path, reason in reasons.items()]
     return result, tuple(outcomes)
 
 
@@ -111,9 +124,10 @@ def _paths(words, relations, runs, sewn, standing):
 
 def _places(paths, quilt):
     """The place of every node of the lines, every name of a path that cannot be laid, the change of a side by each in per
-    cent. Two lines cross where their ends as solved say, and none is asked before all have crossed: no order decides."""
+    cent, and the nodes on which no wall has a say: the ends of the lines and of the sides that end inside one. Two lines
+    cross where their ends as solved say, and none is asked before all have crossed: no order decides."""
     at, runs, ends = quilt.at, quilt.runs, quilt.ends
-    nodes = {path: (ends[path[0]][0], *(ends[run][1] for run in path)) for path in sorted(paths, key=len)}
+    nodes = {path: _nodes(path, ends) for path in sorted(paths, key=len)}
     names = defaultdict(list, {path: ["LINE_END_FREE"] for path, on in nodes.items() if not at.keys() >= {on[0], on[-1]}})
     nodes = {path: on for path, on in nodes.items() if path not in names}
     places = {node: at[node] for on in nodes.values() for node in (on[0], on[-1])}
@@ -137,7 +151,7 @@ def _places(paths, quilt):
                 places[node] = spots[0]
             sides[path] += [(tip, node) for run in beside for tip in own[run]
                             if node in at and not same_place(at[tip], at[node])]
-    now = dict.fromkeys(node for on in nodes.values() for node in on) | at | places
+    now, firm = dict.fromkeys(node for on in nodes.values() for node in on) | at | places, {*places}
     free = [run for run, pair in ends.items() if not now.keys() >= {*pair}
             or run in quilt.shaped and runs[run].patch_id not in quilt.flat and not longest[run]]
     for path, on in nodes.items():
@@ -165,7 +179,96 @@ def _places(paths, quilt):
             for k in range(i + 1, j):
                 share = (walked[k] - walked[i]) / (walked[j] - walked[i])
                 places[on[k]] = ax + share * (bx - ax), ay + share * (by - ay)
-    return places, {path: " ".join(sorted(dict.fromkeys(found))) for path, found in names.items()}, changes
+    return places, {path: " ".join(sorted(dict.fromkeys(found))) for path, found in names.items()}, changes, firm
+
+
+def _nodes(path, ends):
+    return ends[path[0]][0], *(ends[run][1] for run in path)
+
+
+def _sides(path, quilt):
+    """The runs of the patch before a path and after it, each in a list of its own, empty where no corner leads to one."""
+    return [[quilt.beside[key]] if key in quilt.beside else [] for key in ((path[0], 0), (path[-1], 1))]
+
+
+def _by_shape(paths, quilt, places, firm, upright):
+    """The axis along which each laid path slid, empty for one by length, and the shares of the stations of the runs over
+    them, on either side of a sewn seam; the nodes go into places. Where one path beside a patch is by length, all are:
+    the columns of a patch stand, or it is laid by length alone."""
+    runs, ends, slides, laid = quilt.runs, quilt.ends, {}, {}
+    for path in paths:
+        slides[path] = _slide(path, quilt, places, upright)
+        laid[path] = _in_shape(path, quilt, places, firm, slides[path] == "AXIS_A")
+    beside = {path: _beside([path], ends, runs) for path in paths}
+    while mixed := [path for path in paths if laid[path] and any(not laid[one] and beside[one] & beside[path] for one in paths)]:
+        laid.update(dict.fromkeys(mixed, ()))
+    walked, shares = {run: e.source_edge_ids[::e.orientation_sign] for run, e in runs.items()}, {}
+    for path in (path for path in paths if laid[path]):
+        # A vertex by its two edges: on the other side of a sewn seam the runs may end elsewhere.
+        spots = dict(zip(map(frozenset, pairwise(edge for run in path for edge in walked[run])), laid[path][1:-1], strict=True))
+        places.update((ends[a][1], spots[frozenset((walked[a][-1], walked[b][0]))]) for a, b in pairwise(path))
+        for run, edges in walked.items():
+            inner = [*map(frozenset, pairwise(edges))]
+            if inner and spots.keys() >= {*inner} and {*_nodes(path, ends)}.issuperset(ends[run]):
+                line = [places[node] for node in ends[run]]
+                shares[run] = tuple(_share(line, (line[0], spots[pair])) for pair in inner)
+    return {path: slides[path] if laid[path] else "" for path in paths}, shares
+
+
+def _slide(path, quilt, places, upright):
+    """The axis on which the upright sides of the patch at the ends of a path stand. If they name none, or are parallel to
+    the line themselves: the one across the axis nearer to the line, of two equally near across that of the seed."""
+    first, *_, last = _nodes(path, quilt.ends)
+    along = [b - a for a, b in zip(places[first], places[last])]
+    stand = {quilt.skeleton.axis_role_by_run[run] for side in _sides(path, quilt) for run in side if run in upright and run in quilt.standing}
+    axes = [axis for axis, way in (("AXIS_A", (1., 0., 0.)), ("AXIS_B", (0., 1., 0.))) if axis in stand and not is_parallel(way, (*along, 0.))]
+    level, rise = map(abs, along)
+    return axes[0] if len(axes) == 1 else "AXIS_B" if relative_match(rise - level, level) else "AXIS_A"
+
+
+def _in_shape(path, quilt, places, firm, keep):
+    """The place of every vertex of a path. Between two firm nodes the side of the wall lies in its shape on their chord as
+    solved, and the coordinate keep of a vertex there says where on the line it is. Empty: the path goes on into another
+    patch over a node that is not firm; the unrolled side turns its neighbours otherwise than the solve stands them; or
+    the vertices would go back or stand still."""
+    runs, ends, at, on = quilt.runs, quilt.ends, quilt.at, _nodes(path, quilt.ends)
+    chord, way = lambda a, b: complex(*at[b]) - complex(*at[a]), lambda z: (z.real, z.imag, 0.)
+    spots = [places[on[0]]]
+    for i, j in pairwise(k for k, node in enumerate(on) if node in firm):
+        piece, (ax, ay), (bx, by) = path[i:j], places[on[i]], places[on[j]]
+        if sum(len(runs[run].source_edge_ids) for run in piece) > 1:
+            patch, *others = {runs[run].patch_id for run in piece}
+            if others or not at.keys() >= {on[i], on[j]}:
+                return ()
+            flat = patch in quilt.flat
+            first, last = ([run for run in side if not flat and at.keys() >= {*ends[run]}] for side in _sides(piece, quilt))
+            ways = side_ways([runs[run] for run in (*first, *piece, *last)], quilt.geometry, flat)
+            a, b = accumulate(sum(len(runs[run].source_edge_ids) for run in some) for some in (first, piece))
+            before, after = (sum(chord(*ends[run]) for run in side) for side in (first, last))
+            if not is_same_direction(way((ways[-1] - ways[b]) * ways[a].conjugate()), way(after * before.conjugate())):
+                return ()
+            turned = [(one - ways[a]) * (ways[b] - ways[a]).conjugate() * chord(on[i], on[j]) for one in ways[a + 1:b + 1]]
+            *reach, whole = [one.imag if keep else one.real for one in turned]
+            spots += ((ax + one / (whole or nan) * (bx - ax), ay + one / (whole or nan) * (by - ay)) for one in reach)
+        spots.append((bx, by))
+    shares = [_share((spots[0], spots[-1]), (spots[0], spot)) for spot in spots]
+    return spots if all(p < q for p, q in pairwise(shares)) and not any(same_place(*pair) for pair in pairwise(spots)) else ()
+
+
+def side_ways(runs, geometry, flat):
+    """Where the first of these runs of a patch begins and every edge of them ends: in the plane of a flat patch, else unrolled
+    by the lengths of the edges and the interior angles, and no number after a vertex where the patch has not one fan."""
+    patch, angles, course, ways = runs[0].patch_id, {}, 0., [0j]
+    plane = _plane_basis(geometry.patch_facts[patch].normal)
+    for fan in () if flat else geometry.local_face_fan_facts.values():
+        if fan.patch_id == patch:
+            angles[fan.source_vertex_id] = nan if fan.source_vertex_id in angles else fan.interior_angle_sum
+    for e in runs:
+        for size, k, vertex in _run_path(e, geometry):
+            vector = geometry.chain_facts[e.parent_chain_id].segments[k].vector
+            ways.append(ways[-1] + (e.orientation_sign * complex(*(dot(vector, axis) for axis in plane)) if flat else rect(size, course)))
+            course += pi - angles.get(vertex, nan)
+    return ways
 
 
 def _crossing(side, line):

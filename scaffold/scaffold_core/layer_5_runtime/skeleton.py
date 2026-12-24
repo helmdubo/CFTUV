@@ -109,6 +109,7 @@ class IslandSkeleton:
     refused_forms: tuple[tuple[str, str], ...] = ()
     frame_coordinates: Mapping[str, Mapping[str, float]] = field(default_factory=dict)  # axis -> node, if it has a frame
     released_kind_by_run: Mapping[str, str] = field(default_factory=dict)  # moved by a line of the user (lines.py)
+    station_shares_by_run: Mapping[str, tuple[float, ...]] = field(default_factory=dict)  # START to END, on a line by its shape
 
 
 @dataclass(frozen=True)

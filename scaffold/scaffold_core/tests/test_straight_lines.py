@@ -10,9 +10,10 @@ Rules:
 - No name of an element, no order, no turn and no shift decides.
 """
 
+import cmath
 from dataclasses import replace
 from itertools import accumulate, pairwise, product
-from math import atan2, cos, degrees, dist, pi, radians, sin, tan
+from math import atan2, cos, degrees, dist, hypot, isfinite, pi, radians, sin, tan
 
 import pytest
 
@@ -21,7 +22,7 @@ from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind
 from scaffold_core.layer_4_features.model import FeatureOptions
 from scaffold_core.layer_5_runtime import pins
 from scaffold_core.layer_5_runtime.constraints import RESIDUAL_TOLERANCE, run_transfer_status
-from scaffold_core.layer_5_runtime.lines import LineOutcome, lay_lines
+from scaffold_core.layer_5_runtime.lines import LineOutcome, lay_lines, side_ways
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.quilt_plan import solve_quilts
 from scaffold_core.tests.fixtures.bevel_patches import _mesh
@@ -128,11 +129,21 @@ def _reasons(result):
     return sorted(outcome.reason for outcome in result.line_outcomes)
 
 
-def _shares(source, path):
+def _lengths(source, path):
     """The measured length walked at every vertex of the path, as shares of the whole."""
     at = [source.vertices[vertex].position for vertex in path]
     walked = [0., *accumulate(dist(a, b) for a, b in pairwise(at))]
     return [x / walked[-1] for x in walked]
+
+
+def _shares(source, path):
+    """Where the column of every vertex of the path in an upright wall meets the line, or its level row if the path climbs
+    more than it goes along: shares of the way from its start to its end, by the coordinates in space alone."""
+    (a, b, c), *_, (x, y, z) = at = [source.vertices[vertex].position for vertex in path]
+    level = hypot(x - a, y - b)
+    if abs(z - c) > level:
+        return [(up - c) / (z - c) for _, _, up in at]
+    return [((u - a) * (x - a) + (v - b) * (y - b)) / level ** 2 for u, v, _ in at]
 
 
 def _ends(skeleton, evidence):
@@ -143,7 +154,7 @@ def _ends(skeleton, evidence):
 
 
 def _check_line(source, result, path, start, end, patches=()):
-    """The vertices of the path divide the straight line between two places by measured length."""
+    """The vertices of the path went to the straight line between two places in their columns."""
     assert len(path) > 2
     for vertex, share in zip(path, _shares(source, path)):
         assert _at(result, vertex, patches) == pytest.approx(
@@ -179,6 +190,176 @@ def _check_any_order(source, paths):
                             tuple(there[v] for v in o.corner_vertex_ids), round(o.joint_change_percent, 6)) for o in _solved(mesh).line_outcomes))
     assert len(seen) == 5 + 3 and all(outcomes == seen[0] for outcomes in seen), seen
     return seen[0]
+
+
+# ------------------------------------------------------------------------------------------ the columns of a wall
+
+
+POSES = (0., 0.), (37., 0.), (90., 40.), (203., 40.)  # turned about the up axis, then shifted
+
+
+def _columns(heights, place=None, cut=None, width=6., rows=4):
+    """A wall of upright columns of these heights, one vertex where a column has none. place: where the vertex so far along
+    and so high of the flat wall stands in space; cut: which diagonal makes two triangles of every quad. Returns the mesh
+    and the vertices of its top."""
+    name, last = lambda c, r: f"v{c}_{r if heights[c] else 0}", len(heights) - 1
+    place = place or (lambda c, r, along, up: (along, 0., up))
+    points = {name(c, r): place(c, r, width * c / last, up * r / rows) for c, up in enumerate(heights) for r in range(rows + 1)}
+    rings = [[name(c, r), name(c + 1, r), name(c + 1, r + 1), name(c, r + 1)] for c in range(last) for r in range(rows)]
+    if cut is not None:
+        rings = [half for ring in rings for one in [ring[cut:] + ring[:cut]] for half in (one[:3], [*one[2:], one[0]])]
+    rings = [ring for ring in (tuple(dict.fromkeys(ring)) for ring in rings) if len(ring) > 2]
+    return _mesh("columns", points, rings, ()), [name(c, rows) for c in range(last + 1)]
+
+
+def _rippled(rise, count=24, height=.12, last=None):
+    """The heights of columns under a rise of the share of the way along, with a wave between its two ends."""
+    last = last or count
+    return [rise(c / count) + (height * sin(4.4 * pi * c / last) if 0 < c < last else 0.) for c in range(count + 1)]
+
+
+def _off_columns(result, path):
+    """How far any vertex of the path is from the column over its foot, across it, as a share of the way between two columns."""
+    foot = [_at(result, vertex.rsplit("_")[0] + "_0") for vertex in path]
+    (x, y), (u, v) = foot[0], foot[-1]
+    far = dist((x, y), (u, v))
+    return max(abs((a - c) * (u - x) + (b - d) * (v - y)) / far for (a, b), (c, d) in zip((_at(result, w) for w in path), foot)) / far * (len(path) - 1)
+
+
+STOREY = 2.5
+LEVEL = {"level": (_rippled(lambda s: STOREY), 25)}
+STEEP = {f"{angle} degrees between two upright sides": (_rippled(lambda s, angle=angle: 2. + 6. * s * tan(radians(angle))), 25)
+         for angle in (30, 40, 44, 45, 46, 50, 60)}
+GABLE = {f"gable of {angle} degrees from the foot": (_rippled(lambda s, angle=angle: 6. * min(s, 1. - s) * tan(radians(angle)), last=12, height=.06), 13)
+         for angle in (15, 30, 44)}
+STAIR = {f"stair of {angle} degrees from the foot": (_rippled(lambda s, angle=angle: min(6. * s, 4.) * tan(radians(angle)), last=16, height=.06), 17)
+         for angle in (15, 30, 44)}
+
+
+@pytest.mark.parametrize("heights, count", (tops := LEVEL | STEEP | GABLE | STAIR).values(), ids=tops)
+def test_the_vertices_of_a_line_stay_over_the_feet_of_their_columns(heights, count):
+    source, top = _columns(heights)
+    path, seen = top[:count], []
+    for (angle, shift), mode in product(POSES, "US"):
+        mesh, up = moved(source, angle, shift), turned(UP, angle)
+        base, result = _solved(mesh, mode, mode == "S", up), _solved(_marked(mesh, path), mode, mode == "S", up)
+        assert _reasons(result) == [""]
+        _check_untouched(base, result)
+        assert _off_columns(result, path) < 1.e-4  # .1 % of the way is what the owner may see
+        seen.append(max(abs(a - b) for a, b in zip(_shares(source, path), _lengths(source, path))) * (count - 1))
+    assert len(seen) == 8 and min(seen) > .04  # by length a vertex would stand so far beside its column
+
+
+@pytest.mark.parametrize("make, near", ((lambda c, r, along, up: (4. * sin(along / 4.), 4. * cos(along / 4.), up), .003),
+                                        (lambda c, r, along, up: (along, 0., up), 1.e-4)), ids=("round", "flat"))
+@pytest.mark.parametrize("bow", (0., .012))
+def test_a_wall_that_is_not_flat_unrolls_between_its_sides_as_the_solve_stands_them(make, near, bow):
+    """Round: a quarter of a cylinder, whose top has no plane. The sides may bow apart: their chords are what stands."""
+    lean = lambda c, r: bow * (c - 12) / 12 * r * (4 - r)
+    source, top = _columns(_rippled(lambda s: STOREY), lambda c, r, along, up: make(c, r, along + lean(c, r), up), width=2. * pi)
+    result = _solved(_marked(source, top))
+    outcome, = result.line_outcomes
+    assert not outcome.reason and outcome.slide == "AXIS_B" and _off_columns(result, top) < near
+
+
+def test_the_inside_of_a_wall_whose_border_is_flat_has_no_say():
+    """The angles of the triangles along the top add up to another development for either diagonal; the border is the same."""
+    relief = lambda c, r, along, up: (along, .1 * sin(7. * c + 3. * r) if 0 < c < 24 and 0 < r < 4 else 0., up)
+    lines = [_solved(_marked(*_columns(_rippled(lambda s: STOREY), relief, cut))) for cut in (0, 1, None)]
+    seen = [[_at(result, f"v{c}_4") for c in range(25)] for result in lines]
+    assert seen[0] == pytest.approx(seen[1], abs=1.e-6) and seen[0] == pytest.approx(seen[2], abs=1.e-6)
+    assert all(_off_columns(result, [f"v{c}_4" for c in range(25)]) < 1.e-4 for result in lines)
+
+
+def test_without_an_upright_side_at_its_ends_a_line_slides_across_the_axis_nearer_to_it():
+    """A gable of 50 degrees: its foot stands and has no vote, so the vertices keep their rows. That is a limit of the rule."""
+    source, top = _columns(_rippled(lambda s: 6. * min(s, 1. - s) * tan(radians(50.)), last=12, height=.06))
+    result = _solved(_marked(source, top[:13]))
+    assert [outcome.slide for outcome in result.line_outcomes] == ["AXIS_A"] and _off_columns(result, top[:13]) > .1
+    _check_line(source, result, top[:13], _at(result, top[0]), _at(result, top[12]))
+
+
+def test_without_an_up_axis_a_line_halfway_between_the_axes_slides_across_that_of_the_seed_wherever_the_mesh_lies():
+    slides = {}
+    for angle, (turn, shift) in product((44., 45., 46.), POSES):
+        source, top = _columns(_rippled(lambda s: 2. + 6. * s * tan(radians(angle))))
+        outcome, = _solved(_marked(moved(source, turn, shift), top), up=None).line_outcomes
+        slides.setdefault(angle, set()).add(outcome.slide)
+    assert slides == {44.: {"AXIS_A"}, 45.: {"AXIS_B"}, 46.: {"AXIS_B"}}  # the seed is the side of eight metres
+
+
+def _check_by_length(source, result, path, count):
+    """So many lines, the first of them over this path: as laid without a shape, every vertex by its measured length."""
+    assert [(outcome.reason, outcome.slide) for outcome in result.line_outcomes] == [("", "")] * count
+    assert not any(skeleton.station_shares_by_run for skeleton in result.skeletons)
+    start, end = _at(result, path[0]), _at(result, path[-1])
+    for vertex, share in zip(path, _lengths(source, path), strict=True):
+        assert _at(result, vertex) == pytest.approx([a + share * (b - a) for a, b in zip(start, end)], abs=RESIDUAL_TOLERANCE), vertex
+
+
+def test_a_side_keeps_its_rows_though_the_upright_one_that_goes_on_from_it_stands():
+    side = _row("s", [(4., 0.), (4.1, .5), (4., 1.), (4.1, 1.6), (4., 2.)])
+    source = _panels({**side, "a": (0., 0.), "c": (4., 5.), "d": (0., 5.), "e": (8., 2.), "f": (8., 5.)},
+                     ["a", *side, "c", "d"], ["s4", "e", "f", "c"], seams=[("s4", "c")])
+    result = _solved(_marked(source, [*side]))
+    assert [bool(outcome.slide) for outcome in result.line_outcomes] == [True]
+    _check_line(source, result, [*side], _at(result, "s0"), _at(result, "s4"))
+
+
+def test_a_piece_of_a_line_that_stands_on_end_between_two_joints_has_no_columns():
+    top = {"p0": (0., 2.), "q": (1.1, 3.1), "p1": (2., 4.4), "p2": (2.1, 4.9), "p3": (2., 5.4), "r": (4.1, 8.), "p4": (6., 10.2)}
+    source = _panels({**top, "a": (0., 0.), "b": (2., 0.), "c": (6., 0.), "d": (6., 5.4)}, ["a", "b", "p1", "q", "p0"],
+                     ["b", "c", "d", "p3", "p2", "p1"], ["p3", "d", "p4", "r"], seams=[("b", "p1"), ("p3", "d")])
+    plan, (solved,) = _planned(_marked(source, [*top])), _solved(source).skeletons
+    exact = replace(solved, **{name: replace(axis, coordinate_by_node={node: round(at, 9) for node, at in axis.coordinate_by_node.items()})
+                               for name, axis in (("axis_a", solved.axis_a), ("axis_b", solved.axis_b))})
+    evidence = {e.id: e for e in plan.relations.patch_chain_directional_evidence}
+    for skeleton in (solved, exact):  # the two joints one over another but for the last digit, and with it
+        _, outcomes = lay_lines([skeleton], plan.context.filter_snapshot.lines, plan.relations, evidence,
+                                plan.topology.stitched_chain_ids, plan.context.geometry_facts)
+        assert [(outcome.reason, outcome.slide) for outcome in outcomes] == [("", "")]
+
+
+def test_a_side_that_the_patch_meets_twice_has_no_development():
+    """A tube cut along one seam: at every vertex of it but the ends the patch has two fans, and neither is the one of a side."""
+    points = {f"v{c}_{r}": (cos(pi * c / 4), sin(pi * c / 4), float(r)) for c in range(8) for r in range(4)}
+    faces = [(f"v{c}_{r}", f"v{(c + 1) % 8}_{r}", f"v{(c + 1) % 8}_{r + 1}", f"v{c}_{r + 1}") for c in range(8) for r in range(3)]
+    context = _planned(_mesh("tube", points, faces, tuple(pairwise(f"v0_{r}" for r in range(4))))).context
+    sides = [e for e in context.relation_snapshot.patch_chain_directional_evidence if len(e.source_edge_ids) == 3]
+    assert len(sides) == 2 and [[isfinite(way.real) for way in side_ways([e], context.geometry_facts, False)] for e in sides] == [
+        [True, True, False, False]] * 2
+
+
+def _cone(lean):
+    """A sixth of a wall whose radius of 4 m loses so many metres for each one up."""
+    return _columns(_rippled(lambda s: STOREY), lambda c, r, along, up: (
+        (4. - lean * up) * sin(along / 4.), (4. - lean * up) * cos(along / 4.), up), width=4. / 3. * pi)
+
+
+@pytest.mark.parametrize("lean, slide", ((.095, "AXIS_B"), (.1, "")))
+def test_a_wall_that_unrolls_its_sides_otherwise_than_the_solve_stands_them_is_by_length(lean, slide):
+    """The sides of the cone unroll 5.67 or 5.97 degrees apart, and the solve stands both of them upright."""
+    source, top = _cone(lean)
+    result = _solved(_marked(source, top))
+    assert [outcome.slide for outcome in result.line_outcomes] == [slide]
+    if not slide:
+        _check_by_length(source, result, top, 1)
+
+
+@pytest.mark.parametrize("angle, shift", POSES)
+@pytest.mark.parametrize("steepest, by_shape", ((80., True), (90., False), (96., False)))
+def test_a_line_whose_vertices_would_meet_or_go_back_is_by_length_and_so_is_its_patch(steepest, by_shape, angle, shift):
+    """A top that climbs from one level to another, two of its vertices over one another or past it; and the wavy foot of the
+    same wall, whose own vertices keep their columns, is by length with it."""
+    ways = [cmath.rect(.5, radians(way)) for way in (0., 30., 60., steepest, 60., 30., 0., 0.)]
+    top = _row("t", [(way.real, 2. + way.imag) for way in accumulate(ways, initial=0j)])
+    foot = _row("b", [(0., 0.), (1., .15), (2., -.1), (top["t8"][0], 0.)])
+    source = moved(_panels(top | foot, [*foot, *[*top][::-1]]), angle, shift)
+    result = _solved(_marked(source, [*top], [*foot]), up=turned(UP, angle))
+    assert _reasons(result) == [""] * 2 and [bool(outcome.slide) for outcome in result.line_outcomes] == [by_shape] * 2
+    if not by_shape:
+        for path in (top, foot):
+            _check_by_length(source, result, [*path], 2)
 
 
 # ------------------------------------------------------------------------------------------ one wall
@@ -417,7 +598,7 @@ def test_no_order_name_turn_or_shift_changes_the_line():
     assert count == 5 + len(NAMES) + 3
     for angle, shift in ((0., 40.), (37., 40.), (-71., -40.)):  # stored as float32: 4 micrometres at 40 m
         mesh = moved(marked, angle, shift)
-        _check_three(mesh, _solved(mesh, up=turned(UP, angle)), tops, sides, 1.e-4)
+        _check_three(source, _solved(mesh, up=turned(UP, angle)), tops, sides, 1.e-4)
 
 
 def test_no_order_name_turn_or_shift_moves_the_corner_of_a_lone_wall():
@@ -432,7 +613,7 @@ def test_no_order_name_turn_or_shift_moves_the_corner_of_a_lone_wall():
     assert count == 5 + len(NAMES) + 3
     for angle, shift in ((0., 40.), (37., 40.), (-71., -40.)):
         mesh = moved(marked, angle, shift)
-        _check_steep(mesh, _solved(mesh, up=turned(UP, angle)), walls, tolerance=1.e-4)
+        _check_steep(source, _solved(mesh, up=turned(UP, angle)), walls, tolerance=1.e-4)
 
 
 @pytest.mark.parametrize("mode, rows", BUTTONS)
@@ -702,8 +883,10 @@ def test_a_path_never_turns_onto_the_other_side_of_its_chain(mode, rows):
     _check_untouched(base, result, but=tops[1:-1])
     sites, lines = _sites(result), []
     for outcome in result.line_outcomes:
-        lines.append([sites[(vertex, *_patches_of(result, outcome))] for vertex in tops])
-        for uv, share in zip(lines[-1], _shares(source, tops)):
+        patch, = _patches_of(result, outcome)
+        lines.append([sites[vertex, patch] for vertex in tops])
+        # The wall has columns. The ceiling, which is not flat along the wave, unrolls: all its lengths lie on the line.
+        for uv, share in zip(lines[-1], (_shares if patch == "patch:seed:f0" else _lengths)(source, tops), strict=True):
             assert uv == pytest.approx([a + share * (b - a) for a, b in zip(lines[-1][0], lines[-1][-1])], abs=RESIDUAL_TOLERANCE)
         assert dist(lines[-1][0], lines[-1][-1]) == pytest.approx(4.)
     assert lines[0][-1] == lines[1][-1] and dist(lines[0][0], lines[1][0]) > 1.

@@ -32,7 +32,7 @@ from scaffold_core.tests.test_lattice_invariance import moved, turned
 from scaffold_core.tests.test_layer_4_bevels import _permuted
 from scaffold_core.tests.test_names_decide_nothing import named
 from scaffold_core.tests.test_straight_lines import (
-    ROWS, _crossed, _height, _leaning_wall, _marked, _panels, _planned, _quarter, _room_corner, _row, _shares, _solved, _three,
+    ROWS, _cone, _crossed, _height, _leaning_wall, _marked, _panels, _planned, _quarter, _room_corner, _row, _shares, _solved, _three,
     _walls, _wave, _wavy_joint,
 )
 
@@ -405,6 +405,13 @@ def test_a_wall_of_one_polygon_gets_a_map_with_its_straight_top(make, others):
     outline = [{(i, j) for i, j in edges if (j, i) not in edges} for edges in (
         {edge for cell in cells for edge in zip(cell, cell[1:] + cell[:1])} for cells in (flat, turned_cells))]
     assert outline[0] == outline[1] and len(outline[0]) == len(owner)
+
+
+@pytest.mark.parametrize("lean, name", ((.095, ""), (.1, "LINE_BY_LENGTH")))
+def test_a_line_divided_by_length_says_so(lean, name):
+    source, top = _cone(lean)
+    _, line, (path,) = _pair(source, top)
+    assert _names(line) == [(name, ())] and _off(line, path) <= 2.
 
 
 def test_triangles_with_nothing_off_the_line_beside_them_stay_flat_for_the_check():

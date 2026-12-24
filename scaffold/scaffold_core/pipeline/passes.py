@@ -135,7 +135,8 @@ def run_pass_3_filters(context: PipelineContext, options: FilterOptions = Filter
         context.feature_snapshot,
         options,
     )
-    filter_snapshot = with_line_directives(filter_snapshot, context.source_snapshot, context.topology_snapshot)
+    filter_snapshot = with_line_directives(
+        filter_snapshot, context.source_snapshot, context.topology_snapshot, context.relation_snapshot)
     filter_snapshot = with_apart_directives(
         filter_snapshot, context.source_snapshot, context.topology_snapshot, context.geometry_facts,
         context.relation_snapshot, context.bound_bevel_roles,

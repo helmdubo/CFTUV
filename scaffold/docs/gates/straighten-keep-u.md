@@ -56,11 +56,12 @@ A later repair moves its vertices along the axis the line slid on alone, so they
 
 ## Срезы
 
-- [ ] **S1 Место из формы.** `layer_5_runtime/lines.py`, `pins.py`, `skeleton.py`, `user_filters/model.py`, `build.py`; `test_straight_lines.py`, бюджет.
+- [x] **S1 Место из формы.** `layer_5_runtime/lines.py`, `pins.py`, `skeleton.py`, `user_filters/model.py`, `build.py`; `test_straight_lines.py`, бюджет.
       Плоскость края уже есть (`_Quilt.flat`, `_shape`): второй способ той же формы не заводить. Закреплённые узлы снять до укладки первого пути. Порядок — готовые `after <= before` и `same_place`.
       Приёмка: стена в четырёх позах, верх 30, 40, 44, 45, 46, 50, 60° между отвесными боками, фронтон и лестница от пола 15, 30, 44° — сдвиг не больше двух шагов хранения; цилиндр 90° ≤ 0,3 %;
       рельеф 5 см, две диагонали — одно место; конус и зубцы, идущие назад, — карта побитово main и имя; шесть прямых f369 и `Decor_Roof` f55, f56 — побитово main и имя.
       Поломки: голосует пол; ближняя ось всегда; внутренние углы на плоском крае; касательные вместо хорд. Тесты деления по длине переворачиваются, а не удаляются.
+      Итог: сцены — уложено 83 и 83 из 116, 75 по форме (верх ≤ 0,02 % шага, кроме `Decor_Roof` f62: 12,3 → 6,3), 8 по длине побитово main и названы, 58 карт без слова побитово main; ряды внутри ждут S2. Код +107, имя `LINE_BY_LENGTH` (из S2) ещё +7.
 - [ ] **S2 Заливка патча с прямой.** `layer_5_runtime/quilt_fill.py`, `lines.py`, `uv_transfer.py` (`read_lines`), `cftuv/scaffold_uv_operator.py` (`_lines`, `_LINE_NAMES`); `test_straight_fill.py`, Blender-тест кнопки.
       `solve_conformal` с `shape_weight=0`, `proximity=0`, `density=1` в `_apply_layout` до сохранения `_wall_fill`; опоры — бока, пины, углы, общие с другими патчами. Починка в таком патче держит координату поперёк колонок (`anchors` вида `(u, None)`).
       Приёмка: ряды стены и трёх стен `rounded_wall_noise_top` ≤ 0,1 % шага; пик не выше main больше чем на 0,3, кроме `wall_noise_top` f2:0:1; стена, где заливка отказала, — карта main и имя; `facade_ground_floor` f72:0:1 (прямая не стоит) — побитово main;
