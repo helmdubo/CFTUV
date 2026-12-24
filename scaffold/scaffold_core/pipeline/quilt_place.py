@@ -78,8 +78,19 @@ def _angle(turns, near):
     return near / abs(near) * rect(1, _middle([(complex(phase(z / near)), w) for z, w in turns]).real)
 
 
-def _quarter(turn):
-    return max((1, 1j, -1, -1j), key=lambda q: (turn * q.conjugate()).real)
+def _quarter(turn, lead):
+    """The quarter nearest to a turn of size 1 or less. Of equal ones, where rounding would decide, the one nearest to the lead."""
+    near = {q: (turn * q.conjugate()).real for q in (1, 1j, -1, -1j)}
+    return max((q for q in near if _equal(max(near.values()) - near[q])), key=lambda q: (lead * q.conjugate()).real)
+
+
+def _lead(faces, start, goal):
+    """The quarter between the axes nearest to the longest side here and there, of two equal axes the one clockwise.
+    An axis turns with its quilt, so the way back undoes the quarter wherever the quilt lies. The turn alone cannot do that."""
+    sides = {(f, i): (p - start[f][i-1], q - goal[f][i-1]) for f in faces for i, (p, q) in enumerate(zip(start[f], goal[f]))}
+    longest = next(_larger_first({side: abs(p * q) for side, (p, q) in sides.items()}))
+    here, there = (_quarter(p / (abs(p) or 1), -1j * p) for p in sides[longest])
+    return there * here.conjugate()
 
 
 def _hand(faces, home, uv, weight):
@@ -94,7 +105,7 @@ def _hand(faces, home, uv, weight):
             return turn, _middle([(q - turn * p, w) for p, q, w in corners])
 
         fit = _least_squares(corners)
-        for turn, shift in (shifted(_quarter(fit[0])), fit):  # A plain shift and a quarter turn leave no noise.
+        for turn, shift in (shifted(_quarter(fit[0], fit[0])), fit):  # A plain shift and a quarter turn leave no noise.
             if _same([turn * p + shift for p, _, _ in corners], [q for _, q, _ in corners]):
                 return (1, 0, False) if still and not mirrored else (turn, shift, mirrored)
         # Edited corners: the half of the quilt that agrees best. Two exact halves of the sides are tried in turn.
@@ -260,8 +271,9 @@ def place_quilts(source, result, aligned, fresh, uv, home, areas, scale, retaine
                 there = [p + drift for p in flat]
                 return (base, 0, flat) if _same(flat, there) else (base, drift, there)
 
-            # A sum of the turns, not a median: the way back gives its conjugate, so U and S in turns undo each other's quarter.
-            base, drift, there = posed(1 if upright else _quarter(sum(w * z / abs(z) for z, w in turns if z)), aligned[key] and not moved)
+            # A mean of the turns, not a median: the way back gives its conjugate, so U and S in turns undo each other's quarter.
+            units = [(z / abs(z), w) for z, w in turns if z] or [(1, 1)]
+            base, drift, there = posed(1 if upright else _quarter(_mean(units), _lead(piece, pose, start)), aligned[key] and not moved)
             as_it_lay = posed(_angle(turns, frame), False) if worded and frame else (base, drift, there)
             # Nearer than Blender tells apart it is the pose of the answer, and the word leaves no mark.
             if not all(_equal(abs(p - q)) for p, q in zip(there, as_it_lay[2])):
