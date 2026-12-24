@@ -1,5 +1,6 @@
 """Run in an empty background Blender. Select Corners: which edges it selects, and that nothing else changes (G0 DD-59)."""
 
+from math import radians, tan
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -21,6 +22,11 @@ UPRIGHT = {(0, 4), (1, 5), (2, 6), (3, 7)}
 LEVEL = {(0, 1), (1, 2), (2, 3), (0, 3), (4, 5), (5, 6), (6, 7), (4, 7)}
 STANDS = Matrix.Identity(4)
 LIES = Matrix.Translation((40., -30., 5.)) @ Matrix.Rotation(1., 4, (1., 2., 3.))
+# Two cubes welded along (2, 9), where four walls meet, and three walls along (1, 5).
+CUBES = [(x, y, z) for z in (0., 1.) for x, y in ((0, 0), (1, 0), (1, 1), (0, 1), (2, 1), (2, 2), (1, 2))]
+CUBE_FACES = [(0, 3, 2, 1), (7, 8, 9, 10), (0, 1, 8, 7), (1, 2, 9, 8), (2, 3, 10, 9), (3, 0, 7, 10),
+              (2, 6, 5, 4), (9, 11, 12, 13), (2, 4, 11, 9), (4, 5, 12, 11), (5, 6, 13, 12), (6, 2, 9, 13)]
+TEE = [(x, y, z) for z in (0., 1.) for x, y in ((0, 0), (1, 0), (1, 1), (2, 0))]
 
 
 def shape(faces=FACES, seams=lambda a, b: True, points=BOX, matrix=STANDS):
@@ -100,18 +106,32 @@ def the_kinds():
             leave()
 
 
+def leaning(degrees):
+    """The box with its upright edges inclined by so many degrees."""
+    return [(x + z * tan(radians(degrees)), y, z) for x, y, z in BOX]
+
+
 def what_is_left_out():
-    """What the command does not select is counted, and a part of the mesh without seams stops nothing."""
-    leaning = [(x + .5 * z, y, z) for x, y, z in BOX]
+    """What the command does not select is counted, each edge of a seam once, and a part of the mesh without seams stops
+    nothing."""
     turned = [face[::-1] if i == 2 else face for i, face in enumerate(FACES)]
     apart = BOX + [(x + 5., y, z) for x, y, z in BOX]
     two = FACES + [tuple(v + 8 for v in face) for face in FACES]
+    floor = [(5, 1, 2, 6), (4, 7, 3, 0), (6, 7, 4, 5), (1, 2, 3, 0), (4, 0, 1, 5), (6, 2, 3, 7)]  # turned over, not the first
+    nothing, left = "0 outer vertical corners, 0 edges", " | Edges not selected: "
     for obj, said, edges in (
-        (shape(points=leaning), "0 outer vertical corners, 0 edges | Edges not selected: 4 inclined", set()),
-        (shape(turned), "2 outer vertical corners, 2 edges | Edges not selected: 4 not measured", {(2, 6), (3, 7)}),
-        (shape(FACES[2:], lambda a, b: (a, b) == (0, 4)),
-         "0 outer vertical corners, 0 edges | Edges not selected: 1 inside one patch", set()),
+        (shape(FACES[2:4]), "1 outer vertical corner, 1 edge", {(1, 5)}),
+        (shape(points=leaning(30.)), nothing + left + "4 inclined outer", set()),
+        (shape(turned), "2 outer vertical corners, 2 edges" + left + "4 not measured", {(2, 6), (3, 7)}),
+        (shape(FACES[2:], lambda a, b: (a, b) == (0, 4)), nothing + left + "1 inside one patch", set()),
+        (shape(floor, lambda a, b: (a, b) in ((3, 7), (2, 3))), nothing + left + "2 inside one patch", set()),
         (shape(two, lambda a, b: a < 8, apart), "4 outer vertical corners, 4 edges", UPRIGHT),
+        (shape([(0, 1, 5, 4), (1, 3, 7, 5), (1, 2, 6, 5)], points=TEE), nothing + left + "1 not measured", set()),
+        (shape(CUBE_FACES, points=CUBES), "6 outer vertical corners, 6 edges" + left + "1 not measured",
+         {(0, 7), (1, 8), (3, 10), (4, 11), (5, 12), (6, 13)}),
+        (shape(CUBE_FACES, lambda a, b: (a, b) == (2, 9), CUBES), nothing + left + "1 not measured", set()),
+        # The welded edge parts two patches here without a seam of its own.
+        (shape(CUBE_FACES, lambda a, b: (a, b) in ((1, 2), (1, 8), (8, 9)), CUBES), "1 outer vertical corner, 1 edge", {(1, 8)}),
     ):
         edit(obj, [])
         assert button() == said and picked(obj) == edges
@@ -119,14 +139,22 @@ def what_is_left_out():
 
 
 def mirrored_and_stretched():
-    """The same mesh under a scale: a mirror does not turn an outer corner into an inner one, a stretch leans no edge."""
-    for scale in ((-1., 1., 1.), (1., 2., .1), (-3., -.5, -7.)):
-        obj = shape()
-        obj.matrix_world = Matrix.Translation((40., 0., 0.)) @ Matrix.Rotation(.7, 4, "Z") @ Matrix.Diagonal((*scale, 1.))
-        edit(obj, [])
-        assert button() == "4 outer vertical corners, 4 edges" and picked(obj) == UPRIGHT
-        assert button(direction="HORIZONTAL") == "8 outer horizontal corners, 8 edges" and picked(obj) == LEVEL
-        leave()
+    """A mirror does not turn an outer corner into an inner one. A stretched object answers as it stands in the scene."""
+    for scale in ((-1., 1., 1.), (1., 2., .1), (-3., -.5, -7.), (1., 1., 3.)):
+        matrix = Matrix.Translation((40., 0., 0.)) @ Matrix.Rotation(.7, 4, "Z") @ Matrix.Diagonal((*scale, 1.))
+        for degrees, upright in ((0., True), (3., True), (30., False)):  # as seen in the scene
+            obj = shape([face[::-1] for face in FACES] if matrix.is_negative else FACES, points=leaning(degrees), matrix=matrix)
+            edit(obj, [])
+            assert button().startswith("4 outer vertical corners, 4 edges" if upright else "0 outer vertical corners, 0 edges")
+            assert picked(obj) == (UPRIGHT if upright else set())
+            assert button(direction="HORIZONTAL").startswith("8 outer horizontal corners, 8 edges") and picked(obj) == LEVEL
+            leave()
+    obj = shape()
+    obj.matrix_world = Matrix.Rotation(radians(45.), 4, "X") @ Matrix.Diagonal((1., 1., 10., 1.))
+    edit(obj, [])
+    assert button() == "0 outer vertical corners, 0 edges | Edges not selected: 8 inclined outer" and picked(obj) == set()
+    assert button(direction="HORIZONTAL").startswith("4 outer") and picked(obj) == {(0, 1), (2, 3), (4, 5), (6, 7)}
+    leave()
 
 
 def hidden():
@@ -140,7 +168,7 @@ def hidden():
 
 
 def several():
-    """Every mesh of the Edit Mode answers. One without seams or without a vertical is named, and the last keeps its selection."""
+    """Every mesh of the Edit Mode answers. One without seams or without a vertical is named, and the last keeps its selected edges."""
     first, second, bare, flat = shape(), shape([face[::-1] for face in FACES]), shape(seams=lambda a, b: False), shape()
     flat.matrix_world = Matrix.Diagonal((1., 1., 0., 1.))
     names = {obj: obj.name for obj in (first, second, bare, flat)}
@@ -149,7 +177,7 @@ def several():
     bpy.ops.mesh.select_mode(type="FACE")
     bpy.ops.mesh.select_all(action="SELECT")
     everything = UPRIGHT | LEVEL
-    assert button().split(" | ") == ["4 outer vertical corners, 4 edges", f"{names[flat]} is left as it was: "
+    assert button().split(" | ") == ["4 outer vertical corners, 4 edges", f"{names[flat]} keeps its selected edges: "
         "SCAFFOLD_UV_INVALID_TRANSFORM zero scale: the object has no vertical", f"{names[bare]} has no seams"]
     assert [picked(obj) for obj in (first, second, bare, flat)] == [UPRIGHT, set(), set(), everything]
     assert button(side="INNER", extend=True).startswith("4 inner vertical corners, 4 edges | ")
@@ -161,7 +189,7 @@ def several():
         bpy.ops.hotspotuv.select_corners("EXEC_DEFAULT", True)
         raise AssertionError("a mesh without a vertical answered")
     except RuntimeError as exc:
-        assert f"{names[flat]} is left as it was: SCAFFOLD_UV_INVALID_TRANSFORM" in str(exc)
+        assert f"{names[flat]} keeps its selected edges: SCAFFOLD_UV_INVALID_TRANSFORM" in str(exc)
     same(state(), before)
     leave()
 
@@ -177,7 +205,8 @@ def nothing_else():
     bpy.ops.ed.undo_push(message="Selected")
     kept, before = stored(obj), state()
     assert {"Scaffold", "scaffold_apart", "scaffold_straight", "uv_seam", "position"} <= {name for name, *_ in kept}
-    button()
+    with patch("scaffold_core.layer_3_relations.build.mesh_lattice", side_effect=AssertionError("a lattice nobody reads")):
+        button()
     after = state()
     assert stored(obj) == kept and picked(obj) == UPRIGHT
     same(after, before, ("picked", "history", "select_mode"))
@@ -220,7 +249,7 @@ def what_a_press_remembers():
 
 
 def the_panel():
-    """The button stands under Detach and Attach, in Edit Mode only."""
+    """The row Select stands under Detach and Attach, in Edit Mode only."""
     from cftuv import operators
 
     bpy.context.scene.hotspotuv_decal_mesh.uv_mapping_mode = "SCAFFOLD"
@@ -229,12 +258,14 @@ def the_panel():
         edit(obj, [])
         bpy.ops.object.mode_set(mode=mode)
         names, ui = [], MagicMock()
-        ui.operator.side_effect = lambda name, **_: names.append(name) or SimpleNamespace()
+        ui.operator.side_effect = lambda name, text="", **_: names.append((name, text)) or SimpleNamespace()
+        ui.label.side_effect = lambda text="", **_: names.append(text)
         ui.column.return_value = ui.row.return_value = ui.split.return_value = ui.box.return_value = ui
         operators.HOTSPOTUV_PT_Panel.draw(SimpleNamespace(layout=ui), bpy.context)
-        assert ("hotspotuv.select_corners" in names) == bpy.ops.hotspotuv.select_corners.poll() == (mode == "EDIT")
-        at = names.index("hotspotuv.select_corners") if mode == "EDIT" else 0
-        assert not at or names[at - 2:at] == ["hotspotuv.apart_patch"] * 2
+        row = [("hotspotuv.apart_patch", "Detach Patch"), ("hotspotuv.apart_patch", "Attach Patch"),
+               "Select", ("hotspotuv.select_corners", "Corners")]
+        assert any(names[i:i + 4] == row for i in range(len(names))) == (mode == "EDIT")
+        assert ("Select" in names) == bpy.ops.hotspotuv.select_corners.poll() == (mode == "EDIT")
     leave()
 
 

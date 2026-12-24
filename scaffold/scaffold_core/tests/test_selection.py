@@ -11,7 +11,7 @@ Rules:
 
 from collections import Counter
 from dataclasses import replace
-from math import radians, tan
+from math import atan, degrees, radians, tan
 
 import pytest
 
@@ -26,7 +26,7 @@ from scaffold_core.tests.fixtures.bevel_patches import _mesh
 from scaffold_core.tests.fixtures.non_manifold import make_three_quad_non_manifold_source
 from scaffold_core.tests.fixtures.quad_ladders import make_quad_grid_source
 from scaffold_core.tests.test_bevel_joins import _orders
-from scaffold_core.tests.test_filter_switches import UP, _corners, _thick_room
+from scaffold_core.tests.test_filter_switches import _corners, _thick_room
 from scaffold_core.tests.test_lattice_invariance import moved, turned
 from scaffold_core.tests.test_layer_5_runtime import DATA
 from scaffold_core.tests.test_names_decide_nothing import NAMES, named
@@ -39,6 +39,7 @@ BOX = {"000": (0., 0., 0.), "100": (1., 0., 0.), "110": (1., 1., 0.), "010": (0.
 FACES = [("000", "010", "110", "100"), ("001", "101", "111", "011"), ("000", "100", "101", "001"),
          ("100", "110", "111", "101"), ("110", "010", "011", "111"), ("010", "000", "001", "011")]
 INSIDE_OUT = [face[::-1] for face in FACES]
+SCENE = ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.))  # a mesh that stands in the scene as it is
 
 
 def _seams(faces):
@@ -72,21 +73,21 @@ def _read(source):
     return run_pass_1_relations(run_pass_0(source))
 
 
-def _answers(source, up=UP):
+def _answers(source, to_scene=SCENE):
     """The rows of the rule as (fold, lean, source edges)."""
     context = _read(source)
     edges = {seam.chain_id: [s.source_edge_id for s in context.geometry_facts.chain_facts[seam.chain_id].segments]
              for seam in context.relation_snapshot.patch_adjacencies.values()}
     rows = [(fold, lean, tuple(edges[seam.chain_id][i] for i in row))
-            for fold, lean, seam, row in seam_corners(context, up)]
+            for fold, lean, seam, row in seam_corners(context, to_scene)]
     assert Counter(e for *_, row in rows for e in row) == Counter(e for chain in edges.values() for e in chain)
-    assert all((b - a) % len(edges[seam.chain_id]) == 1 for *_, seam, row in seam_corners(context, up)
+    assert all((b - a) % len(edges[seam.chain_id]) == 1 for *_, seam, row in seam_corners(context, to_scene)
                for a, b in zip(row, row[1:]))
     return rows
 
 
-def _count(source, up=UP):
-    return Counter((fold, lean) for fold, lean, _ in _answers(source, up))
+def _count(source, to_scene=SCENE):
+    return Counter((fold, lean) for fold, lean, _ in _answers(source, to_scene))
 
 
 def _artist():
@@ -150,6 +151,14 @@ def test_an_edge_is_upright_or_level_within_the_angle_of_the_core(degrees, uprig
     assert _count(_sheared(z=degrees)) == Counter([(OUTER, UPRIGHT), (OUTER, LEVEL), (OUTER, level)] * 4)
 
 
+@pytest.mark.parametrize("stretch", (.1, 3., -3.))
+@pytest.mark.parametrize("angle,upright", ((5.6, UPRIGHT), (5.8, INCLINED)))
+def test_a_stretched_object_answers_as_it_stands_in_the_scene(stretch, angle, upright):
+    # Its walls lean by this angle there, in the space of the mesh by more or by less. Its folds are those of the mesh.
+    walls = _sheared(x=degrees(atan(abs(stretch) * tan(radians(angle)))))
+    assert _count(walls, (*SCENE[:2], (0., 0., stretch))) == {(OUTER, upright): 4, (OUTER, LEVEL): 8}
+
+
 # --------------------------------------------------------------------------- what is not measured, what is no corner
 
 
@@ -203,13 +212,13 @@ def test_the_other_seams_beside_them_still_answer():
 @pytest.mark.parametrize("source", (_cube(), _cube(faces=INSIDE_OUT), _rim(1), _thick_room(), _artist()),
                          ids=("cube", "inside out", "rim", "room", "house"))
 def test_names_order_and_place_decide_nothing(source):
-    def corners(mesh, up=UP):
-        return {(fold, lean, frozenset(row)) for fold, lean, row in _answers(mesh, up)}
+    def corners(mesh, to_scene=SCENE):
+        return {(fold, lean, frozenset(row)) for fold, lean, row in _answers(mesh, to_scene)}
 
     known = corners(source)
     assert len(known) >= 4
     assert all(corners(mesh) == known for mesh in _orders(source))
-    assert corners(moved(source, 37., 40.), turned(UP, 37.)) == known
+    assert corners(moved(source, 37., 40.), [turned(axis, 37.) for axis in SCENE]) == known
     places = {k: v.position for k, v in source.vertices.items()}
     spun = {k: (x * .8 - y * .6 + 40., x * .6 + y * .8 - 30., z) for k, (x, y, z) in places.items()}
     spun = {k: replace(v, position=spun[k]) for k, v in source.vertices.items()}
