@@ -34,12 +34,9 @@ def test_rows_are_explicit_and_retain_the_reason_for_a_skipped_constraint(capsys
     result = SimpleNamespace(row_diagnostics=("ROW_ALIGNED f7", "ROW_SKIPPED_CONFLICT f8", "ROW_ALREADY_ALIGNED f9"))
     api = SimpleNamespace(solve_quilts=Mock(return_value=(result, ("PLAN",))))
     pipeline = object()
-    assert solve_rows(api, pipeline, enabled=False) == (result, None, ("PLAN",))
-    api.solve_quilts.assert_called_once_with(pipeline, structural_rows=False)
-    assert rows_status(None) == ""
     assert "No rows to adjust" in rows_status(())
-    solved, notes, checks = solve_rows(api, pipeline, enabled=True)
-    api.solve_quilts.assert_called_with(pipeline, structural_rows=True)
+    solved, notes, checks = solve_rows(api, pipeline)
+    api.solve_quilts.assert_called_once_with(pipeline, structural_rows=True)
     assert checks == ("PLAN",)
     assert solved is result and "1 adjusted, 1 already straight, 1 skipped" in rows_status(notes)
     assert "ROW_SKIPPED_CONFLICT f8" in capsys.readouterr().out

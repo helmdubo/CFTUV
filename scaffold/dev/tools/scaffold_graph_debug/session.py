@@ -50,6 +50,7 @@ def build_payload(
     _add_repo_root_to_path()
     from scaffold_core.layer_0_source.blender_io import read_source_mesh_from_blender
     from scaffold_core.layer_4_features.model import FeatureOptions
+    from scaffold_core.layer_5_runtime.islands import seam_rigidity
     from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
     from scaffold_core.pipeline.passes import (
         run_pass_0,
@@ -77,7 +78,7 @@ def build_payload(
         ),
     )
     context = run_pass_3_filters(context, FilterOptions(world_up, horizontal_angle_degrees))
-    solve = run_skeleton_solve(context)
+    solve = run_skeleton_solve(context, seam_rigidity(context))
     return build_debug_payload(context, solve, object_name=object_name)
 
 

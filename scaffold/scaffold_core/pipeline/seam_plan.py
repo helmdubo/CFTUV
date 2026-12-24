@@ -19,7 +19,7 @@ from scaffold_core.layer_3_relations.line_lattice import chain_order, source_ord
 from scaffold_core.layer_3_relations.model import RunCornerKind
 from scaffold_core.layer_3_relations.roundoff import development_residual, structural_match
 from scaffold_core.layer_3_relations.run_corners import turns
-from scaffold_core.layer_5_runtime.islands import find_root, is_rigid_seam, seam_rigidity
+from scaffold_core.layer_5_runtime.islands import find_root, is_rigid_seam
 from scaffold_core.user_filters.build import rib_preference
 from scaffold_core.user_filters.model import (
     RULE_BEVEL_WITH_ITS_SURFACES, RULE_VERTICAL_APART_FROM_HORIZONTAL,
@@ -147,8 +147,9 @@ class CycleOpening:
     default_by_source: bool
 
 
-def framed_patch_ids(rigidity, structure):
+def framed_patch_ids(structure):
     """The one mark `framed` (DD-55): a rigid panel, or a patch a Transition develops, carries a frame."""
+    rigidity = structure.rigidity
     return (rigidity.planar_patch_ids - rigidity.warped_patch_ids) | {t.patch_id for t in structure.transitions}
 
 
@@ -240,7 +241,7 @@ def _keeper_order(context, panels, seams):
     return order, *first, tuple(dict.fromkeys(notes))
 
 
-def _panel_rings(context, structure, rigidity=None):
+def _panel_rings(context, structure):
     """Each ring of panels (DD-55) in source order, with its patches.
 
     Links: the seams without a directive between a patch without a frame and a frameless or rigid patch. A group, the
@@ -249,8 +250,8 @@ def _panel_rings(context, structure, rigidity=None):
     panels of the group joined by a path of rigid seams no filter splits, through any rigid patches, make it no ring.
     """
     top = context.topology_snapshot
-    rigidity = seam_rigidity(context) if rigidity is None else rigidity
-    rigid, framed = rigidity.planar_patch_ids - rigidity.warped_patch_ids, framed_patch_ids(rigidity, structure)
+    rigidity = structure.rigidity
+    rigid, framed = rigidity.planar_patch_ids - rigidity.warped_patch_ids, framed_patch_ids(structure)
     allowed = rigid | (top.patches.keys() - framed)
     directives = context.filter_snapshot.directives if context.filter_snapshot else ()
     split = {d.seam for d in directives if d.kind is SeamDirectiveKind.SPLIT}
@@ -402,7 +403,7 @@ def _wall_rings(context, structure):
     return rings
 
 
-def cycle_proposals(context, structure, rigidity=None):
+def cycle_proposals(context, structure):
     """Open each ring of panels, then choose where each other wall ring opens, once, even when both its rims
     return. It asks for no directive."""
     top = context.topology_snapshot
@@ -412,7 +413,7 @@ def cycle_proposals(context, structure, rigidity=None):
                for t in structure.transitions if t.origin == "BEVEL"}
     bridges.update({t.strip.patch.id: {r.use.chain_id for r in t.rail_a + t.rail_b}
                     for t in structure.bevel_transitions if t.supported})
-    rings = tuple(_panel_rings(context, structure, rigidity))
+    rings = tuple(_panel_rings(context, structure))
     for ring, patches in rings:
         yield SeamProposal(proposal_scope(top, "PANEL_RING", patches, ring.openings), (), ring)
     for keys, rails in _wall_rings(context, structure).items():

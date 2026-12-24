@@ -176,7 +176,7 @@ def test_a_spine_never_branches_and_closes_only_where_the_lattice_holds_its_uses
 
 
 def test_the_graph_shows_a_spine_that_goes_on_where_the_line_turns_with_the_wall_behind():
-    from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
+    from scaffold_core.tests.fixtures.planning import run_skeleton_solve
     from scaffold_core.pipeline.display.uv_graph import build_uv_graph
 
     ctx = run_pass_2_features(run_pass_1_relations(run_pass_0(make_window_reveal_source())))

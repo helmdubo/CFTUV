@@ -16,6 +16,7 @@ import bpy
 sys.path[:0] = [str(Path(__file__).resolve().parents[i]) for i in (0, 3)]
 from uv_operators import _cube, _remove_cube, _state  # noqa: E402
 from scaffold_core.layer_0_source.blender_io import read_source_mesh_from_blender  # noqa: E402
+from scaffold_core.layer_5_runtime.islands import seam_rigidity  # noqa: E402
 from scaffold_core.layer_5_runtime.pins import run_skeleton_solve  # noqa: E402
 from scaffold_core.layer_5_runtime.uv_transfer import staged_quilt_uvs, write_quilt_uvs  # noqa: E402
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations  # noqa: E402
@@ -26,7 +27,8 @@ def _exercise(mode, with_uv):
     source = read_source_mesh_from_blender(bpy.context)
     # Leave the first face and its four loops outside the solve.
     selected = tuple(k for k in source.faces if k != "f0")
-    result = run_skeleton_solve(run_pass_1_relations(run_pass_0(replace(source, selected_face_ids=selected))))
+    context = run_pass_1_relations(run_pass_0(replace(source, selected_face_ids=selected)))
+    result = run_skeleton_solve(context, seam_rigidity(context))
     before = _state(obj)
     other = _state(bpy.data.objects["Cube"])
 

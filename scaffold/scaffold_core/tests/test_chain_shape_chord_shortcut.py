@@ -23,12 +23,12 @@ from scaffold_core.layer_3_relations.chain_refinement import (
 )
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind
 from scaffold_core.layer_3_relations.patch_chain_shape import build_patch_chain_shape_relations
-from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.chain_shape_surfaces import (
     make_folded_strip_with_cap_source,
     make_stepped_seam_source,
 )
+from scaffold_core.tests.fixtures.planning import run_skeleton_solve
 from scaffold_core.tests.test_layer_5_runtime import DATA, _load_capture
 from scaffold_core.tests.test_patch_chain_shape import (
     ARCH_FOOT_CAPS,

@@ -12,9 +12,10 @@ import math
 
 import pytest
 
-from scaffold_core.layer_5_runtime import pins, strip_development
+from scaffold_core.layer_5_runtime import strip_development
 from scaffold_core.layer_5_runtime.islands import STITCH_FRAME_BARRIER, build_islands
 from scaffold_core.pipeline import wall_cut
+from scaffold_core.tests.fixtures.planning import measured, run_skeleton_solve
 from scaffold_core.tests.fixtures.strip_patches import _mesh
 
 
@@ -34,7 +35,7 @@ def _tube(warp=0.):
 def _local(source):
     base = wall_cut.run_pass_3_filters(wall_cut._structure(source), wall_cut.FilterOptions(world_up=(0, 0, 1)))
     loop = wall_cut._wall_cycle(base, "chain:e_b0_t0")
-    context, _ = wall_cut._local_context(base, *loop)
+    context, *_ = wall_cut._local_context(base, *loop)
     return context
 
 
@@ -42,7 +43,7 @@ def _local(source):
 def test_joins_the_two_planar_walls_across_curved_strips_only_for_the_requested_cut(i):
     source = _tube()
     local = _local(source)
-    before = pins.run_skeleton_solve(local)
+    before = run_skeleton_solve(local)
     assert len(before.assembly.islands) == 2
     assert any(d.reason == STITCH_FRAME_BARRIER for d in before.assembly.decisions)
     edge = f"e_b{i}_t{i}"
@@ -61,7 +62,7 @@ def test_joins_the_two_planar_walls_across_curved_strips_only_for_the_requested_
         for a, b in combinations(face.vertex_ids, 2):
             distance = math.dist(source.vertices[a].position, source.vertices[b].position)
             assert math.dist(points[patch, a], points[patch, b]) == pytest.approx(distance, abs=1e-12)
-    assert pins.run_skeleton_solve(local) == before
+    assert run_skeleton_solve(local) == before
     assert source == _tube()
 
 
@@ -90,14 +91,14 @@ def test_preserves_the_corner_inside_a_nearly_straight_directional_run():
 def test_a_twisted_quad_keeps_the_original_refusal_even_if_one_diagonal_unfolds():
     source = _tube(warp=.03)
     context = _local(source)
-    assert pins.run_skeleton_solve(context, developable_cut="chain:e_b0_t0") == pins.run_skeleton_solve(context)
+    assert run_skeleton_solve(context, developable_cut="chain:e_b0_t0") == run_skeleton_solve(context)
     with pytest.raises(ValueError, match="WALL_CUT_STITCH_REFUSED"):
         wall_cut.plan_wall_cut(source, ["e_b0_t0"])
 
 
 def test_the_frame_proof_cannot_override_other_g5_decisions():
     context = _local(_tube())
-    assembly = build_islands(context)
+    assembly = build_islands(context, *measured(context))
     assert strip_development.develop_strip(context, assembly, "chain:e_b1_t1") is None
     for reason in ("rigid overlap", "split by a user filter: roof", "non-tree seam stays cut"):
         decisions = tuple(replace(d, accepted=False, reason=reason) if d.accepted else d for d in assembly.decisions)
@@ -139,8 +140,8 @@ def test_a_fluted_cone_winds_more_than_once_and_overlaps_nonadjacent_faces(monke
 def test_final_certification_detects_a_lost_station_or_moved_pin():
     context = _local(_subdivided())
     cut = "chain:e_b0_t0"
-    result = pins.run_skeleton_solve(context, developable_cut=cut)
-    _, chart = strip_development.develop_strip(context, build_islands(context), cut)
+    result = run_skeleton_solve(context, developable_cut=cut)
+    _, chart = strip_development.develop_strip(context, build_islands(context, *measured(context)), cut)
     assert strip_development.certified_pins(context, result, chart, cut)
     missing = tuple(p for p in result.vertices if p.source_vertex_id != "u")
     assert not strip_development.certified_pins(context, replace(result, vertices=missing), chart, cut)

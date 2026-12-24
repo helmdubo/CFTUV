@@ -3,7 +3,8 @@ Layer: pipeline
 
 Rules:
 - Describe the pre-cut structure the plan reads once. The links are measured when somebody asks: of the plan only
-  an inclined belt does. The display derives its spines and openings from them.
+  an inclined belt does. The display derives its spines and openings from them. The rigidity of the seams waits to be
+  asked too: it reads topology, facts and relations, which resolve_seams leaves as they are.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from functools import cached_property
 
 from scaffold_core.layer_3_relations.belts import Belt, Panels
 from scaffold_core.layer_4_features.model import Transition
+from scaffold_core.layer_5_runtime.islands import SeamRigidity, seam_rigidity
 from scaffold_core.pipeline.bevel_binding import BevelBinding, BevelTransition, bevel_transitions
 from scaffold_core.pipeline.context import PipelineContext
 from scaffold_core.layer_3_relations.loop_sides import LoopSides, loop_sides
@@ -31,6 +33,10 @@ class ChainStructure:
     @cached_property
     def links(self) -> tuple[SurfaceLink, ...]:
         return surface_links(self.context, self.loops)
+
+    @cached_property
+    def rigidity(self) -> SeamRigidity:
+        return seam_rigidity(self.context)
 
     def require_topology(self, context: PipelineContext) -> None:
         if self.context.topology_snapshot is not context.topology_snapshot:

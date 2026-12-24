@@ -10,8 +10,8 @@ import ast
 from itertools import permutations
 from pathlib import Path
 
-from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.pipeline import passes, quilt_plan
+from scaffold_core.tests.fixtures.planning import run_skeleton_solve
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.test_noisy_hinges import _ring
 from scaffold_core.user_filters.model import FilterOptions

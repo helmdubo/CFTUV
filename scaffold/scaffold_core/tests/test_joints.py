@@ -18,7 +18,7 @@ from scaffold_core.pipeline.display.inspection import inspect_joints
 from scaffold_core.pipeline.passes import run_pass_3_filters
 from scaffold_core.tests.fixtures.capped_cylinder import make_capped_cylinder_source
 from scaffold_core.tests.fixtures.lattice_meshes import make_box_corner_source
-from scaffold_core.tests.fixtures.planning import plan_quilts
+from scaffold_core.tests.fixtures.planning import measured, plan_quilts
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.test_bevel_joins import _curved_input
 from scaffold_core.tests.test_declared_form import _features
@@ -114,7 +114,7 @@ def test_a_join_the_angles_refuse_is_no_seam():
 @pytest.mark.parametrize("outcome", (StitchOutcome.GATE, StitchOutcome.SPLIT))
 def test_a_missing_angle_is_no_must(outcome):
     context = _directed(_features(_coin()), SeamDirectiveKind.SPLIT)
-    assembly = build_islands(context)
+    assembly = build_islands(context, *measured(context))
     decision, = assembly.decisions
     missing = replace(decision, outcome=outcome, gate_accepted=False, gate_reason="missing angle data at a0",
                       measured_defects=decision.measured_defects[1:])
@@ -126,7 +126,7 @@ def test_a_borderline_line_under_a_split_reads_must():
     # The limit inspect_joints names: at 4096 m the paired line proof accepts the angles, a SPLIT skips it.
     context = _corner(4096., .0006)
     styles = [style for c in (context, _directed(context, SeamDirectiveKind.SPLIT))
-              for _, style, _ in inspect_joints(c, build_islands(c))]
+              for _, style, _ in inspect_joints(c, build_islands(c, *measured(c)))]
     assert styles == ["Cut by layout", "Must cut"]
 
 

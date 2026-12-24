@@ -15,13 +15,15 @@
 
 ## Срезы
 
-- [ ] **S1 Одно значение.** Файлы: `cftuv/envelope_wall_cut.py`, `cftuv/scaffold_uv_operator.py`, `layer_4_features/bevels.py`, `layer_5_runtime/uv_transfer.py`, `uv_quality.py`, тесты.
+- [x] **S1 Одно значение.** Файлы: `cftuv/envelope_wall_cut.py`, `cftuv/scaffold_uv_operator.py`, `layer_4_features/bevels.py`, `layer_5_runtime/uv_transfer.py`, `uv_quality.py`, тесты.
       Сделать: `solve_rows(enabled=)` всегда True и `rows_status(None)` — убрать; `bevels` и `join_bevels` — один признак (`cftuv/scaffold_apart.py` зовёт без второго: проверить, что лишний импорт ему не вредит);
       `SCAFFOLD_BEVEL_UNAVAILABLE` уходит вместе с ним; `ACROSS_SELF` и `ACROSS_SEVERAL` — одно имя «ни край, ни один чужой патч»; `index, loops` в `uv_transfer.py` — если читателя нет.
       Приёмка: у каждого удалённого имени ноль упоминаний; побитово.
-- [ ] **S2 Один расчёт жёсткости.** Файлы: `layer_5_runtime/islands.py`, `pins.py`, `pipeline/seam_plan.py`, `wall_belts.py`, `bevel_joins.py`, `wall_cut.py`, `cftuv/scaffold_bevel.py`, `cftuv/scaffold_overlay.py`, тесты.
+      Итог: все названные имена убраны, `index, loops` тоже: их длина строки тайно включала отчёт о растяжении, теперь это `stretch_report=`. 25 мешей и построенные случаи побитово как main.
+- [x] **S2 Один расчёт жёсткости.** Файлы: `layer_5_runtime/islands.py`, `pins.py`, `pipeline/seam_plan.py`, `wall_belts.py`, `bevel_joins.py`, `wall_cut.py`, `cftuv/scaffold_bevel.py`, `cftuv/scaffold_overlay.py`, тесты.
       Сделать: `None` у `relations` и `rigidity` убрать там, где продукт всегда даёт значение; тесты передают его сами через одну функцию в `tests/fixtures`. Двойной расчёт в `wall_cut.py`, повтор на каждую часть после отказа фаски и лишний в оверлее — убрать, если значение то же.
       Приёмка: счётчик вызовов в тесте (образец `_ONCE` в `test_apart_rest.py`), красный при возвращённом повторе; побитово.
+      Итог: владелец один, `ChainStructure.rigidity`, считается по спросу. U и S — 1 раз, оверлей без фасок — 0 (был 1), отказ фаски с n частями — 1 (было n), Move Wall UV Cut с боковыми швами — 1 (было 2). Побитово как main. Файлов продукта 10, а не 6: см. PR.
 - [ ] **S3 Свидетель нечётного цикла.** Файлы: `layer_3_relations/line_lattice.py`, `test_field_reads.py`, `test_mesh_lattice.py`, `test_support_colouring.py`.
       `odd_cycle`, `LatticeOddCycle`, `_odd_cycle` читают только тесты. Убрать вместе с тестами свидетеля; тест, что три взаимно перпендикулярные линии дают одну опору, остаётся. `PatchLattice.supports` НЕ трогать: число опор читает оверлей.
       Правку DD-56 вносит координатор: Gate Lead присылает строки, которые перестали быть правдой.

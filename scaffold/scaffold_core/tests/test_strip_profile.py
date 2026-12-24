@@ -10,9 +10,9 @@ from math import cos, dist, pi, sin, sqrt
 
 import pytest
 
-from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.layer_5_runtime.uv_quality import measure_uv_quality
 from scaffold_core.pipeline.passes import run_pass_2_features
+from scaffold_core.tests.fixtures.planning import run_skeleton_solve
 from scaffold_core.tests.fixtures.strip_patches import _mesh
 from scaffold_core.tests.test_layer_4_features import ON, _pass_1, _skeleton
 

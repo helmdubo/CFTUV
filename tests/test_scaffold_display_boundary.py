@@ -15,7 +15,7 @@ spec.loader.exec_module(importlib.util.module_from_spec(spec))
 from cftuv import envelope_wall_cut as bridge
 shown = lambda: sorted(name for name in sys.modules if name.startswith({DISPLAY!r}))
 bridge._scaffold(bands=True)
-bridge._scaffold(bevels=True, join_bevels=True, bands=True)
+bridge._scaffold(bevels=True, bands=True)
 print("buttons", shown())
 bridge._scaffold(graph=True)
 print("graph", len(shown()) > 0)

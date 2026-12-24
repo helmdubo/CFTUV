@@ -10,11 +10,13 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
 from dev.tools.scaffold_graph_debug.snapshot_io import load_source_snapshot
 from scaffold_core.layer_0_source.marks import SourceMark, SourceMarkKind
+from scaffold_core.layer_5_runtime import islands
 from scaffold_core.pipeline import wall_cut
 from scaffold_core.pipeline.wall_cut import plan_wall_cut
 from scaffold_core.tests.fixtures.capped_prism import (
@@ -68,6 +70,13 @@ def test_window_keeps_all_jambs_joined_and_the_caps_outside_the_wall(depths):
         assert plan.result.patch_by_source_face.keys() == scope
         assert plan.result.uv_cut_source_edge_ids == rims | {edge}
         assert source == _window(depths)
+
+
+@pytest.mark.parametrize("depths", [(), (.25, .5)])
+def test_a_cut_reads_the_rigidity_of_the_seams_once_with_side_seams_and_without(depths):
+    with patch.object(islands, "_planar_patch_ids", wraps=islands._planar_patch_ids) as planar:
+        plan = plan_wall_cut(_window(depths), {"e_b1_t1"})
+    assert len(plan.wall_patch_ids) == 4 + len(depths) and planar.call_count == 1
 
 
 def test_a_branch_is_not_itself_a_possible_wall_opening():

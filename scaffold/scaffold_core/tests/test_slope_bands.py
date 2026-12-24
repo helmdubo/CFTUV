@@ -14,7 +14,7 @@ from scaffold_core.layer_5_runtime.islands import build_islands, compile_quilt_t
 from scaffold_core.layer_5_runtime.pins import solve_quilt_topology
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.slope_bands import check_slope_frames, slope_axes
-from scaffold_core.tests.fixtures.planning import plan_slope_bands
+from scaffold_core.tests.fixtures.planning import measured, plan_slope_bands
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.user_filters.model import FilterOptions, SeamDirectiveKind
 
@@ -149,7 +149,7 @@ def test_a_shared_centre_rejects_both_proposals_with_evidence():
 
 
 def _topology(context):
-    return compile_quilt_topology(context.topology_snapshot, build_islands(context))
+    return compile_quilt_topology(context.topology_snapshot, build_islands(context, *measured(context)))
 
 
 def test_axis_requires_the_actual_longitudinal_tree_and_cuts():
@@ -171,7 +171,7 @@ def test_axis_requires_the_actual_longitudinal_tree_and_cuts():
     with pytest.raises(ValueError, match="SLOPE_BAND_STITCH_MISMATCH"):
         slope_axes(bands, replace(topology, stitched_chain_ids=frozenset()))
 
-    result = solve_quilt_topology(trial, topology)
+    result = solve_quilt_topology(trial, topology, *measured(trial))
     assert result.assembly is topology.assembly
     assert check_slope_frames(bands, result) is None
     for field in ("seam_length_mismatches", "axis_parallel_violations"):
