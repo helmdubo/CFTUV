@@ -398,15 +398,17 @@ def _show(mesh, active, render, attribute):
         mesh.attributes.active_index = mesh.attributes.find(attribute)
 
 
-def _prepare(context, straighten_strips, *, trace=None, inspection_api=None):
-    """Resolve virtual seams and all local join refusals before inspection or quilt planning."""
-    obj = context.active_object
-    # Up is the scene's vertical in the space of the mesh. The shape of the mesh never decides it (LAT-8).
+def scene_vertical(obj):
+    """Up is the scene's vertical in the space of the mesh. The shape of the mesh never decides it (LAT-8)."""
     try:
-        up = obj.matrix_world.to_3x3().inverted() @ Vector((0., 0., 1.))
+        return tuple((obj.matrix_world.to_3x3().inverted() @ Vector((0., 0., 1.))).normalized())
     except ValueError as exc:
         raise ValueError("SCAFFOLD_UV_INVALID_TRANSFORM zero scale: the object has no vertical") from exc
 
+
+def _prepare(context, straighten_strips, *, trace=None, inspection_api=None):
+    """Resolve virtual seams and all local join refusals before inspection or quilt planning."""
+    obj, up = context.active_object, scene_vertical(context.active_object)
     original = None
 
     def read(roles, _inferred, warnings):
@@ -422,7 +424,7 @@ def _prepare(context, straighten_strips, *, trace=None, inspection_api=None):
         features = api.features(straighten_strips=straighten_strips)
         second = _checked(api.passes.run_pass_2_features(base, features))
         switches = context.scene.hotspotuv_decal_mesh
-        options = api.filters(world_up=tuple(up.normalized()), walls_apart=switches.walls_apart,
+        options = api.filters(world_up=up, walls_apart=switches.walls_apart,
                               cut_inner_corners=switches.cut_inner_corners)
         pipeline = _checked(api.passes.run_pass_3_filters(second, options))
         if review and binding.strips:
