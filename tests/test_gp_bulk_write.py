@@ -17,6 +17,7 @@ import pytest
 
 from cftuv.debug import (
     _GP_V3_RADIUS_PER_PIXEL,
+    GreasePencilDebugWriter,
     _GpStrokeBatch,
     _write_gp_strokes,
 )
@@ -137,6 +138,26 @@ def test_batch_add_on_a_frame_without_a_drawing_is_the_same_named_failure():
         _GpStrokeBatch().add(
             SimpleNamespace(drawing=None), [_point(0, 0, 0), _point(1, 0, 0)], 0
         )
+
+
+def _writer(frames):
+    writer = GreasePencilDebugWriter.__new__(GreasePencilDebugWriter)
+    writer._frames = frames
+    writer._batch = _GpStrokeBatch()
+    return writer
+
+
+def test_stroke_count_of_a_frame_without_a_drawing_is_the_same_named_failure():
+    with pytest.raises(RuntimeError, match="frame has no drawing"):
+        _writer({"a": SimpleNamespace(drawing=None)}).stroke_count()
+
+
+def test_stroke_count_adds_the_pending_strokes_to_the_written_ones():
+    written, fresh = SimpleNamespace(drawing=_V3Drawing(2)), SimpleNamespace(drawing=_V3Drawing())
+    writer = _writer({"a": written, "b": fresh})
+    writer._batch.add(fresh, [_point(0, 0, 0), _point(1, 0, 0)], 0)
+
+    assert writer.stroke_count() == 3
 
 
 def test_empty_batch_writes_nothing():
