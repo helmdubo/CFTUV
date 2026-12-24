@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 
 from scaffold_core.layer_3_relations.model import RelationSnapshot
 from scaffold_core.layer_4_features.form import form_relations
-from scaffold_core.layer_5_runtime.islands import QuiltTopology, SeamRigidity, build_islands, compile_quilt_topology, seam_rigidity
+from scaffold_core.layer_5_runtime.islands import QuiltTopology, build_islands, compile_quilt_topology
 from scaffold_core.layer_5_runtime.pins import solve_quilt_topology
 from scaffold_core.pipeline.bevel_binding import BevelBinding
 from scaffold_core.pipeline.bevel_joins import BeltCut, belt_proposal, bevel_proposals, check_bevel_joins
@@ -46,7 +46,6 @@ class QuiltPlan:
     accepted: tuple[SeamProposal, ...]
     structure: ChainStructure
     relations: RelationSnapshot
-    rigidity: SeamRigidity
     station_plans: tuple[StationPlan, ...] = ()
 
     @property
@@ -73,7 +72,6 @@ class QuiltInput:
     context: PipelineContext
     binding: BevelBinding | None
     structure: ChainStructure
-    rigidity: SeamRigidity  # reads topology, facts and relations, which resolve_seams leaves as they are
     notes: tuple[str, ...]
     proposals: tuple[SeamProposal, ...]
     unsaid: "QuiltInput | None" = None  # the same without the user's word on faces, where the word changes a seam
@@ -96,15 +94,14 @@ def prepare_quilts(context: PipelineContext, binding: BevelBinding | None = None
     structure = inspect_chain_structure(context, binding)
     if binding and not binding.strips:
         notes, binding = ("BEVEL_JOIN_NO_STRIPS",), None
-    rigidity = seam_rigidity(context)
 
     def resolved(context, unsaid=None):
-        proposals = bevel_proposals(context, binding, structure=structure, rigidity=rigidity) if binding else ()
-        bands = tuple(slope_proposals(context)) + tuple(wall_proposals(context, structure=structure, rigidity=rigidity))
+        proposals = bevel_proposals(context, binding, structure.rigidity, structure=structure) if binding else ()
+        bands = tuple(slope_proposals(context)) + tuple(wall_proposals(context, structure))
         if unsaid:  # of two bands that refused each other the word may leave one: it was not there before
             bands = tuple(p for p in bands if p.scope in {q.scope for q in unsaid.proposals})
         context, accepted = resolve_seams(context, proposals + bands)
-        return QuiltInput(context, binding, structure, rigidity, notes, accepted, unsaid)
+        return QuiltInput(context, binding, structure, notes, accepted, unsaid)
 
     unsaid = _unsaid(context)
     return resolved(context, resolved(unsaid) if unsaid else None)
@@ -115,7 +112,7 @@ def _assembled(prepared: QuiltInput, relations, held=()):
     context, binding, structure = prepared.context, prepared.binding, prepared.structure
     # Only now are the joined supports known. A second rim of the same
     # physical belt may require isolating an inclined end as a whole.
-    opened = tuple(cycle_proposals(context, structure, prepared.rigidity))
+    opened = tuple(cycle_proposals(context, structure))
     cycles = tuple(p for p in opened if p.scope.kind == "CYCLE_CUT")
     panels = {k for p in opened if p.scope.kind == "PANEL_RING" for k in p.evidence.openings}
     notes, refinements = list(prepared.notes), []
@@ -135,7 +132,7 @@ def _assembled(prepared: QuiltInput, relations, held=()):
     context, refined = resolve_seams(context, refinements)
     cuts = tuple(replace(p.evidence, plan=context) for p in refined)
     openings = {p.evidence.cut for p in cycles} - {cut.previous_cut for cut in cuts} | panels
-    assembly = build_islands(context, relations, prepared.rigidity, transitions=structure.transitions,
+    assembly = build_islands(context, relations, structure.rigidity, transitions=structure.transitions,
                              openings=openings, held=held)
     return context, assembly, opened, refined, cuts, panels, notes
 
@@ -176,7 +173,7 @@ def assemble_quilts(prepared: QuiltInput) -> QuiltPlan:
         SeamProposal(proposal_scope(top, "PROFILE_RAIL", (p.patch_id,)), (), p) for p in profiles.proposals
     )
     return QuiltPlan(context, topology, binding, cuts, parts, slopes, tuple(axes.items()),
-                     walls, profiles, checked, tuple(notes), accepted, structure, relations, prepared.rigidity, stations)
+                     walls, profiles, checked, tuple(notes), accepted, structure, relations, stations)
 
 
 def solve_quilts(plan: QuiltPlan, *, structural_rows: bool):
@@ -184,7 +181,7 @@ def solve_quilts(plan: QuiltPlan, *, structural_rows: bool):
     owners = {patch: island.id for island in topology.assembly.islands for patch in island.patch_ids}
     if owners != topology.assembly.island_by_patch_id:
         raise ValueError("QUILT_TOPOLOGY_CHANGED")
-    result = solve_quilt_topology(plan.context, plan.topology, plan.relations, plan.rigidity, structural_rows=structural_rows)
+    result = solve_quilt_topology(plan.context, topology, plan.relations, plan.structure.rigidity, structural_rows=structural_rows)
     check_slope_frames(plan.slopes, result)
     if plan.walls:
         if (result.has_invalid_skeleton(plan.walls)

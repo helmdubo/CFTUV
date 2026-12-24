@@ -16,6 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 from dev.tools.scaffold_graph_debug.snapshot_io import load_source_snapshot  # noqa: E402
+from scaffold_core.layer_5_runtime.islands import seam_rigidity  # noqa: E402
 from scaffold_core.layer_5_runtime.pins import run_skeleton_solve  # noqa: E402
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations  # noqa: E402
 
@@ -27,7 +28,8 @@ def main() -> None:
     where: dict[str, set[str]] = {}
     oblique: Counter = Counter()
     for capture in sorted(Path(sys.argv[1]).glob("*.json")):
-        solve = run_skeleton_solve(run_pass_1_relations(run_pass_0(load_source_snapshot(capture))))
+        context = run_pass_1_relations(run_pass_0(load_source_snapshot(capture)))
+        solve = run_skeleton_solve(context, seam_rigidity(context))
         for skeleton in solve.skeletons:
             for diagnostic in skeleton.diagnostics:
                 kind = ID.sub("#", diagnostic)[:90]

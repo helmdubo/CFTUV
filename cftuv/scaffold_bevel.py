@@ -225,7 +225,7 @@ class RoleReview:
     def _review(self, api, error, pipeline=None):
         if len(self.groups) < 2 or not str(error).startswith(_LOCAL_FAILURE):
             raise error
-        authored = _authored(self.roles)
+        authored, rigidity = _authored(self.roles), None
         self.accepted = []
         lookup = _scope_index(self.mesh, self.roles)
         if lookup is None:
@@ -237,7 +237,8 @@ class RoleReview:
             try:
                 binding = bind(api, self.base, part, self.index)
                 if pipeline is not None and binding.strips:
-                    api.check_bevel_scope(pipeline, binding)
+                    rigidity = rigidity or api.rigidity(pipeline)
+                    api.check_bevel_scope(pipeline, binding, rigidity)
             except ValueError as exc:
                 if (not authored.isdisjoint(part.split.strip | part.split.node)
                         or not str(exc).startswith(_LOCAL_FAILURE)):
@@ -277,12 +278,12 @@ class RoleReview:
                 self._review(api, exc, pipeline)
         else:
             authored = _authored(self.roles)
-            for item in tuple(self.accepted):
+            checked = [item for item in self.accepted if item[2].strips]
+            rigidity = api.rigidity(pipeline) if checked else None
+            for item in checked:
                 strips, nodes, part = item
-                if not part.strips:
-                    continue
                 try:
-                    api.check_bevel_scope(pipeline, part)
+                    api.check_bevel_scope(pipeline, part, rigidity)
                 except ValueError as exc:
                     t = self.roles.split.topology
                     if (not str(exc).startswith(_LOCAL_FAILURE)

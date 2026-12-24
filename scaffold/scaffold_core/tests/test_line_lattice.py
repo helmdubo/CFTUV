@@ -12,10 +12,10 @@ from math import dist, sqrt
 import pytest
 
 from scaffold_core.layer_5_runtime import axis_solve, skeleton
-from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.capped_prism import make_capped_square_prism_all_seams_source
 from scaffold_core.tests.fixtures.closed_shared_loop import make_closed_shared_boundary_loop_source
+from scaffold_core.tests.fixtures.planning import run_skeleton_solve
 from scaffold_core.tests.fixtures.strip_patches import _mesh
 from scaffold_core.tests.fixtures.t_vertex_wall import make_t_vertex_wall_source
 from scaffold_core.tests.test_layer_5_runtime import _window_wall_source

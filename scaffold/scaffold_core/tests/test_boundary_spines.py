@@ -95,7 +95,7 @@ def test_features_and_solver_do_not_classify_from_a_parent_chain_hint():
 
 
 def test_graph_keeps_local_contacts_separate_from_end_to_end_springs():
-    from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
+    from scaffold_core.tests.fixtures.planning import run_skeleton_solve
     from scaffold_core.pipeline.passes import run_pass_2_features
     from scaffold_core.pipeline.display.uv_graph import build_uv_graph
 

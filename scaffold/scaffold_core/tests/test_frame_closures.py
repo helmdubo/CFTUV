@@ -19,7 +19,7 @@ from scaffold_core.pipeline.bevel_binding import bind_bevels
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.quilt_plan import solve_quilts
 from scaffold_core.tests.fixtures.cylinder_tube import make_cylinder_tube_without_caps_with_one_seam_source
-from scaffold_core.tests.fixtures.planning import cycle_openings, plan_quilts
+from scaffold_core.tests.fixtures.planning import cycle_openings, measured, plan_quilts
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.test_bevel_joins import _curved_input
 from scaffold_core.tests.test_lattice_invariance import TEN_PLACES, _f32, turned
@@ -35,7 +35,7 @@ def test_a_long_slit_is_not_permission_to_weld_a_narrow_tube(width, height):
     mesh = _mesh("tube", points, faces, [(f"{i}0", f"{i}1") for i in range(4)])
     context = run_pass_3_filters(run_pass_2_features(run_pass_1_relations(run_pass_0(mesh))),
                                  FilterOptions((0., 0., 1.)))
-    unplanned, = (d for d in build_islands(context).decisions if not d.accepted)
+    unplanned, = (d for d in build_islands(context, *measured(context)).decisions if not d.accepted)
     assert unplanned.closure.reason == "STATION_GAP"
     plan = plan_quilts(context)
     decision, = (d for d in plan.topology.assembly.decisions if not d.accepted)
@@ -57,7 +57,8 @@ def test_remote_shell_cannot_change_a_local_overlap(extra, overrun):
         points.update(x=(extra, 0., 0.), y=(extra+1., 0., 0.), z=(extra, 0., 1.))
         faces.append(("x", "y", "z"))
     mesh = _mesh("reveal", points, faces, [("3", "4")])
-    decision, = build_islands(run_pass_1_relations(run_pass_0(mesh))).decisions
+    context = run_pass_1_relations(run_pass_0(mesh))
+    decision, = build_islands(context, *measured(context)).decisions
     assert decision.overlap_checked
     # The assembly budget is 1 mm per metre: 0.1 mm of a panel 1 x 2 m is within it, 4 mm is not.
     assert decision.outcome is (StitchOutcome.OVERLAP if overrun > .001 else StitchOutcome.TREE)
@@ -87,7 +88,8 @@ def _slot(strips, width, gap, height, both=True):
 def test_narrow_strips_never_hide_an_overlap_however_many_they_are(strips):
     # Strips 8 mm wide and 10 m long: a budget on their length would let each lie on another whole.
     def islands(gap, both=True):
-        return len(build_islands(run_pass_1_relations(run_pass_0(_slot(strips, .008, gap, 10., both)))).islands)
+        context = run_pass_1_relations(run_pass_0(_slot(strips, .008, gap, 10., both)))
+        return len(build_islands(context, *measured(context)).islands)
 
     assert islands(.016 * strips) == islands(.008 * strips, both=False) == 1
     # Half a row over the other, half a millimetre, and half a millimetre over the wide wall.
@@ -100,7 +102,8 @@ def test_panels_that_meet_in_a_slot_are_judged_alike_in_ten_places(gap, islands)
     for degrees, shift in TEN_PLACES:
         vertices = {k: replace(v, position=_f32(tuple(a + b for a, b in zip(turned(v.position, degrees), shift))))
                     for k, v in source.vertices.items()}
-        assembly = build_islands(run_pass_1_relations(run_pass_0(replace(source, vertices=vertices))))
+        context = run_pass_1_relations(run_pass_0(replace(source, vertices=vertices)))
+        assembly = build_islands(context, *measured(context))
         assert len(assembly.islands) == islands, (degrees, shift)
 
 
@@ -162,7 +165,7 @@ def test_panels_sew_every_compatible_station_before_solve(bevel, noise):
 
 def test_explicit_cut_stays_open_even_in_an_exactly_flat_loop():
     context, _ = _facade(0., False)
-    redundant = next(d for d in build_islands(context).decisions if d.closure)
+    redundant = next(d for d in build_islands(context, *measured(context)).decisions if d.closure)
     split = SeamDirective(redundant.chain_id, redundant.first_patch_id, redundant.second_patch_id,
                           SeamDirectiveKind.SPLIT, "artist")
     plan = plan_quilts(replace(context, filter_snapshot=FilterSnapshot(directives=(split,))))
@@ -181,7 +184,7 @@ def test_cube_corner_reports_the_angle_and_checks_the_tree_even_for_join(forced)
     adjacencies = context.relation_snapshot.patch_adjacencies
     joins = tuple(SeamDirective(a.chain_id, a.first_patch_id, a.second_patch_id, SeamDirectiveKind.JOIN, str(a.id))
                   for a in adjacencies.values()) if forced else ()
-    assembly = build_islands(replace(context, filter_snapshot=FilterSnapshot(directives=joins)))
+    assembly = build_islands(replace(context, filter_snapshot=FilterSnapshot(directives=joins)), *measured(context))
     a, b, c = assembly.decisions
     assert a.accepted and b.accepted and not c.accepted
     assert all(d.gate_accepted and not d.gate_bypassed and d.overlap_checked for d in (a, b))
@@ -202,7 +205,7 @@ def test_a_developable_ring_returns_with_equal_rotations_but_an_open_translation
     source = make_cylinder_tube_without_caps_with_one_seam_source()
     marks = tuple(SourceMark(SourceMarkKind.SEAM, k) for k in source.edges if k.startswith("e_v"))
     context = run_pass_1_relations(run_pass_0(replace(source, marks=marks)))
-    assembly = build_islands(context)
+    assembly = build_islands(context, *measured(context))
     cycle, = (d for d in assembly.decisions if not d.accepted)
     assert cycle.gate_accepted and cycle.closure.rotation_error < 1e-10
     assert cycle.closure.reason == "STATION_GAP"
@@ -214,7 +217,7 @@ def test_multi_edge_closure_checks_intermediate_stations_and_the_last_interior_e
     faces = [(f"v{i}{j}", f"v{i+1}{j}", f"v{i+1}{j+1}", f"v{i}{j+1}") for i in range(4) for j in range(4)]
     seams = [(f"v{i}2", f"v{i+1}2") for i in range(4)] + [(f"v2{i}", f"v2{i+1}") for i in range(4)]
     context = run_pass_1_relations(run_pass_0(_mesh("four subdivided panels", points, faces, seams)))
-    d, = (d for d in build_islands(context).decisions if d.closure)
+    d, = (d for d in build_islands(context, *measured(context)).decisions if d.closure)
     assert d.outcome is StitchOutcome.CLOSURE
     run = context.geometry_facts.chain_facts[d.chain_id].source_vertex_run
     assert len(run) == 3 and tuple(v for v, gap in d.closure.station_gaps if gap == 0.) == run

@@ -13,10 +13,10 @@ import pytest
 
 from scaffold_core.layer_5_runtime import axis_solve
 from scaffold_core.layer_5_runtime.islands import build_islands, seam_rigidity
-from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.layer_5_runtime.skeleton import build_island_skeletons
 from scaffold_core.layer_5_runtime.structural_rows import _polygon_issue, _sites, _validate_move
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
+from scaffold_core.tests.fixtures.planning import measured, run_skeleton_solve
 from scaffold_core.tests.fixtures.run_corner_sheets import _sheet, make_folded_sheet_source
 
 
@@ -75,7 +75,7 @@ def test_existing_run_aligns_both_stations_with_original_fractions_and_frame_gau
 
 def test_the_drift_of_a_row_is_measured_from_the_frame_where_there_is_one():
     context, seen = _notch(stitched=True), []
-    build_island_skeletons(context, build_islands(context), context.relation_snapshot,
+    build_island_skeletons(context, build_islands(context, *measured(context)), context.relation_snapshot,
                            seam_rigidity(context), row_solver=lambda s, *rest: seen.append((s, rest[2])) or s)
     (skeleton, reference), = seen
     assert skeleton.frame == "UNFOLDED"

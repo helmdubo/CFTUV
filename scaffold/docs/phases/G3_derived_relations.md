@@ -45,7 +45,7 @@ Current terminology for the final boundary graph model:
 | `LocalFaceFanGeometryFacts` | Local owner-normal geometry evidence. |
 | `LoopCorner` | Patch-local transition between adjacent PatchChains in one BoundaryLoop. |
 | `RunEndpointJunction` | Implemented (G0 DD-44): the ends of directional runs at one source vertex. It is the node of the lattice. |
-| `MeshLattice` | Implemented (G0 DD-56): the lines of every patch, the relations of every pair of run ends at a node, which run a line goes on into, the supports and their conflicts. |
+| `MeshLattice` | Implemented (G0 DD-56): the lines of every patch, the relations of every pair of run ends at a node, which run a line goes on into, the supports. |
 | `PatchChainShapeRelation` | Implemented v0 (G0 DD-48): per PatchChain use, each piece between surface corners is a surface line, a surface curve or unresolved. One reader: the per-use chord shortcut of directional runs (DD-30). |
 | `RunCornerRelation` | Implemented v0 (G0 DD-49): the corner between two run ends on one patch surface, STRAIGHT, RIGHT or OTHER. Read by the Layer 5 frame-free axis bipartition and line orientation (G0 DD-51). |
 | `RunBridgedCornerRelation` | Implemented v0 (G0 DD-52): a right corner turned over one bridge run (two consecutive OTHER corners whose turns add up to a right angle). Read by the Layer 5 frame-free axis bipartition, line orientation and bridge equations. |

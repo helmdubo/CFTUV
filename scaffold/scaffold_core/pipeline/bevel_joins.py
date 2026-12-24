@@ -17,7 +17,7 @@ from scaffold_core.layer_2_geometry.measures import dot, float32_radius
 from scaffold_core.layer_3_relations.line_lattice import chain_order
 from scaffold_core.layer_3_relations.build import is_normal_patch_adjacency
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
-from scaffold_core.layer_5_runtime.islands import QuiltTopology, is_rigid_seam, seam_rigidity
+from scaffold_core.layer_5_runtime.islands import QuiltTopology, is_rigid_seam
 from scaffold_core.pipeline.bevel_binding import (
     BevelBinding, BevelChainKind, bevel_transitions, exact_patches, patch_owners,
 )
@@ -176,7 +176,7 @@ def inferred_join_refusals(source, topology, components):
     return tuple(bind_errors + join_errors)
 
 
-def bevel_proposals(context: PipelineContext, binding: BevelBinding, *, structure=None, rigidity=None) -> tuple[SeamProposal, ...]:
+def bevel_proposals(context: PipelineContext, binding: BevelBinding, rigidity, *, structure=None) -> tuple[SeamProposal, ...]:
     """Require complete attachments before submitting the bound strips for planning."""
     filters, topology = context.filter_snapshot, context.topology_snapshot
     if filters is None or topology is None or context.relation_snapshot is None or not filters.patch_classes:
@@ -208,8 +208,6 @@ def bevel_proposals(context: PipelineContext, binding: BevelBinding, *, structur
     decisions, choices, reasons = {}, defaultdict(list), {}
     surfaces, changed = defaultdict(dict), set()
     supports = defaultdict(lambda: defaultdict(list))
-    if rigidity is None and junctions:
-        rigidity = seam_rigidity(context)
     logical_sides = {s.patch_chain_ids for c in context.feature_snapshot.candidates
                      for s in c.sides if len(s.sections) > 1} if context.feature_snapshot else set()
     for transition in transitions:

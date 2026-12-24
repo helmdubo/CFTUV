@@ -23,14 +23,13 @@ from scaffold_core.layer_4_features.form import declared_forms, form_relations
 from scaffold_core.layer_4_features.model import BevelEvidenceSource, FeatureKind, FeatureOptions
 from scaffold_core.layer_5_runtime import skeleton
 from scaffold_core.layer_5_runtime.conformal import solve_conformal
-from scaffold_core.layer_5_runtime.islands import build_islands, seam_rigidity
-from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
+from scaffold_core.layer_5_runtime.islands import build_islands
 from scaffold_core.layer_5_runtime.uv_quality import measure_uv_quality
 from scaffold_core.pipeline.bevel_binding import bind_bevels
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.quilt_plan import solve_quilts
 from scaffold_core.tests.fixtures.bevel_patches import make_marked_cut_ring_source
-from scaffold_core.tests.fixtures.planning import plan_quilts
+from scaffold_core.tests.fixtures.planning import measured, plan_quilts, run_skeleton_solve
 from scaffold_core.tests.fixtures.strip_patches import (
     _mesh, make_cut_annulus_source, make_flat_strip_with_flaps_source, make_ring_sector_between_quads_source,
     make_ring_sector_between_quads_with_band_source,
@@ -57,7 +56,7 @@ def test_rows_are_asked_only_of_a_sheet_without_a_declared_form(make):
     for straighten in (False, True):
         ctx, asked = _features(make(), straighten), set()
         islands = skeleton.build_island_skeletons(
-            ctx, build_islands(ctx), form_relations(ctx), seam_rigidity(ctx),
+            ctx, build_islands(ctx, *measured(ctx)), *measured(ctx),
             row_solver=lambda s, *_: asked.add(s.island_id) or s)
         assert any(s.laid_forms for s in islands) is straighten
         assert asked == {s.island_id for s in islands if not s.laid_forms}
@@ -398,9 +397,9 @@ def test_the_order_of_the_rows_of_the_mesh_decides_nothing(name):
 # =========================================================================== refusals by name
 
 
-def _between_bands():
-    """A ring sector with a cylinder wall on each rail; every wall measures its own rail."""
-    n, points, faces, seams = 8, {}, {}, []
+def _between_bands(n=8):
+    """A ring sector of n steps with a cylinder wall on each rail; every wall measures its own rail."""
+    points, faces, seams = {}, {}, []
     for r in (1, 2):
         points.update((f"p{r}_{i}", (r * cos(pi / 2 * i / n), r * sin(pi / 2 * i / n), 0.)) for i in range(n + 1))
         points.update((f"w{r}_{i}", (*points[f"p{r}_{i}"][:2], -1.)) for i in range(n + 1))
@@ -422,9 +421,10 @@ def _sewn(source):
     return ctx, run_skeleton_solve(ctx)
 
 
-def test_a_form_between_two_measured_lengths_is_refused_by_name():
+@pytest.mark.parametrize("steps", (4, 8))
+def test_a_form_between_two_measured_lengths_is_refused_by_name(steps, monkeypatch):
     assert _assert_laid(*_sewn(make_ring_sector_between_quads_with_band_source()))
-    ctx, result = _sewn(_between_bands())
+    ctx, result = _sewn(_between_bands(steps))
     form, = ctx.feature_snapshot.forms
     assert len(result.assembly.islands) == 1
     assert [(o.patch_id, o.status, o.reason) for o in result.form_outcomes] == [
@@ -432,6 +432,12 @@ def test_a_form_between_two_measured_lengths_is_refused_by_name():
     # The patch keeps its measured shape: the layout is the one without the form.
     plain = run_skeleton_solve(replace(ctx, feature_snapshot=replace(ctx.feature_snapshot, forms=())))
     assert result.vertices == plain.vertices and not result.axis_parallel_violations
+    # An end leaves the right angle with an arc by half a step. With 8 steps that is 5.6 degrees, square within the
+    # corner tolerance (5.7): the walls contradict without a form too and nothing is pinned. With 4 only the form does.
+    pinned = {v.patch_id for v in plain.vertices}
+    assert form.patch_id in pinned if steps == 4 else not pinned
+    monkeypatch.setattr(skeleton, "_unlaid_forms", lambda *_: ())
+    assert (run_skeleton_solve(ctx).vertices != plain.vertices) is (steps == 4)  # laid all the same, it would differ
 
 
 def test_a_rail_the_lattice_does_not_tie_is_refused_by_name():

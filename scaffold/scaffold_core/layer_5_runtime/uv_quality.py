@@ -23,7 +23,6 @@ _Id = int | str
 _XYZ = tuple[float, float, float]
 _UV = tuple[float, float]
 _Triangle = tuple[_Id, _Id, tuple[_XYZ, _XYZ, _XYZ], tuple[_UV, _UV, _UV]]
-_LoopTriangle = tuple[_Id, _Id, tuple[_XYZ, _XYZ, _XYZ], tuple[_UV, _UV, _UV], int, tuple[int, int, int]]
 _RELATIVE_EPS = 1e-12
 _GUIDE_P95 = 1.30
 _GUIDE_MAX = 2.0
@@ -378,38 +377,34 @@ class IslandQuality:
         return not self.invalid_faces
 
 
-def measure_uv_quality(triangles: Iterable[_Triangle | _LoopTriangle], *, track_pairs=False) -> dict[_Id, IslandQuality]:
+def measure_uv_quality(triangles: Iterable[_Triangle], *, track_pairs=False,
+                       stretch_report=False) -> dict[_Id, IslandQuality]:
     """Rows are (island id, face UID, three XYZ, three UV) in matching loop order.
 
-    Append the mesh triangle index and loop indices for a final area report.
+    stretch_report=True adds the area report of the final readback (StretchReport).
     Stretch is sigma_max / sigma_min for nondegenerate maps (1 for a similarity,
     0 when no samples). Overlaps count triangle pairs, including containment.
     """
     islands = defaultdict(list)
     for row in triangles:
-        island, face, xyz, uv = row[:4]
+        island, face, xyz, uv = row
         if len(xyz) != 3 or len(uv) != 3 or any(
             len(p) != size or not all(map(isfinite, p))
             for group, size in ((xyz, 3), (uv, 2)) for p in group
         ):
             raise ValueError(f"Invalid loop triangle coordinates on face {face} of island {island}")
         islands[island].append(row)
-    return {island: _measure(rows, track_pairs) for island, rows in islands.items()}
+    return {island: _measure(rows, track_pairs, stretch_report) for island, rows in islands.items()}
 
 
-def _measure(rows, track_pairs) -> IslandQuality:
+def _measure(rows, track_pairs, stretch_report) -> IslandQuality:
     source_degenerate = flipped = collapsed = 0
     kept = source = 0.
     thin, invalid = [], set()
     stretches, boxes = [], []
     peak, worst = 0., None
     samples, location = [], None
-    readback = len(rows[0]) == 6
-    for row in rows:
-        if readback:
-            _, face, xyz, uv, _, _ = row
-        else:
-            _, face, xyz, uv = row
+    for _, face, xyz, uv in rows:
         area, span2 = _source_metric(xyz)
         if not area:
             source_degenerate += 1
@@ -438,11 +433,11 @@ def _measure(rows, track_pairs) -> IslandQuality:
         c, d = (c - a * projection) / height, (d - b * projection) / height
         sigma = (hypot(a + d, b - c) + hypot(a - d, b + c)) / 2
         stretches.append(max(1.0, sigma * sigma * area / abs(signed)))
-        if readback:
+        if stretch_report:
             samples.append((stretches[-1], area / 2, area / span2 <= _SLIVER_HEIGHT_RATIO))
         if stretches[-1] > peak:
             peak, worst = stretches[-1], face
-            if readback:
+            if stretch_report:
                 location = area, span2
         boxes.append(((min(u), max(u)), (min(v), max(v)), face, uv, min(edges)))
 

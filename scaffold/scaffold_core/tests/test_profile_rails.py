@@ -19,6 +19,7 @@ from scaffold_core.layer_5_runtime.pins import solve_quilt_topology
 from scaffold_core.layer_5_runtime.quilt_fill import refine_quilts
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features
 from scaffold_core.pipeline.profile_rails import _matches, apply_profile_rails, plan_profile_rails
+from scaffold_core.tests.fixtures.planning import measured
 from scaffold_core.tests.fixtures.strip_patches import _mesh
 from scaffold_core.tests.test_quilt_fill import _case
 
@@ -44,14 +45,14 @@ def _ring(change=0, reverse=False):
 
 def _solve(source, straighten):
     plan = run_pass_2_features(run_pass_1_relations(run_pass_0(source)), FeatureOptions(straighten_strips=straighten))
-    topology = compile_quilt_topology(plan.topology_snapshot, build_islands(plan))
+    topology = compile_quilt_topology(plan.topology_snapshot, build_islands(plan, *measured(plan)))
     profiles = plan_profile_rails(plan, topology)
-    return plan, solve_quilt_topology(plan, topology, structural_rows=True), profiles
+    return plan, solve_quilt_topology(plan, topology, *measured(plan), structural_rows=True), profiles
 
 
 def test_plan_is_frozen_before_solve_and_transfer_never_repeats_recognition(monkeypatch):
     context = run_pass_2_features(run_pass_1_relations(run_pass_0(_ring())), FeatureOptions(straighten_strips=True))
-    topology = compile_quilt_topology(context.topology_snapshot, build_islands(context))
+    topology = compile_quilt_topology(context.topology_snapshot, build_islands(context, *measured(context)))
     profiles = plan_profile_rails(context, topology)
     assert len(profiles.proposals) == 4 and not profiles.diagnostics
     assert len({p.profile_steps for p in profiles.proposals}) == 1
@@ -69,7 +70,7 @@ def test_plan_is_frozen_before_solve_and_transfer_never_repeats_recognition(monk
 
     for name in ("_matches", "_steps", "_panel", "_orient_panels", "plan_profile_rails"):
         monkeypatch.setattr(f"scaffold_core.pipeline.profile_rails.{name}", repeated)
-    solved = solve_quilt_topology(context, topology)
+    solved = solve_quilt_topology(context, topology, *measured(context))
     result, notes = apply_profile_rails(context, solved, profiles)
     assert all(s.profile_grid_pinned for s in result.constraints)
     assert len(notes) == 4

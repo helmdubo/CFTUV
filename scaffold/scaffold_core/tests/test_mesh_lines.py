@@ -15,6 +15,7 @@ import pytest
 from dev.tools.scaffold_graph_debug.snapshot_io import load_source_snapshot
 from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind, walks
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind, RunCornerKind
+from scaffold_core.pipeline.display.inspection import LatticeView
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.beveled_wall_corner import (
     make_beveled_wall_corner_source, make_rounded_wall_corner_two_segment_source,
@@ -175,6 +176,17 @@ def test_a_line_goes_on_over_a_straight_or_a_bent_hinge(bend):
     hinge = [e for e in relations.patch_chain_directional_evidence if "e_b_m" in e.source_edge_ids]
     assert {len(e.source_edge_ids) for e in hinge} == ({1} if bend else {2})
     assert _edges(relations) == {(("e_a_b",), ("e_b_c",), True), (("e_d_e",), ("e_e_f",), True)}
+
+
+def test_a_line_has_one_number_on_both_sides_of_a_hinge():
+    """The overlay captions a line by its number: the two lines over the seam have one each, every other run its own."""
+    relations = _relations(_fold())
+    numbers = LatticeView(relations.line_lattice).line_numbers
+    edges = [[edge for e in relations.patch_chain_directional_evidence if numbers[e.id] == number
+              for edge in e.source_edge_ids] for number in set(numbers.values())]
+    assert len(numbers) == len(relations.patch_chain_directional_evidence) == 8
+    assert sorted(map(sorted, edges)) == [["e_a_b", "e_b_c"], ["e_a_f"], ["e_b_m", "e_e_m"], ["e_b_m", "e_e_m"],
+                                          ["e_c_d"], ["e_d_e", "e_e_f"]]
 
 
 @pytest.mark.parametrize("reverse", (False, True))

@@ -10,8 +10,8 @@ from dev.tools.scaffold_graph_debug.overlay_v2 import build_debug_payload
 from dev.tools.scaffold_graph_debug.rail_offsets import RAIL_NORMAL_HOVER_FACTOR, RAIL_OFFSET_FACTOR
 from dev.tools.scaffold_graph_debug.snapshot_io import dump_source_snapshot, load_source_snapshot
 from scaffold_core.layer_4_features.model import FeatureOptions
-from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features
+from scaffold_core.tests.fixtures.planning import run_skeleton_solve
 
 DATA = Path(__file__).resolve().parents[3] / "scaffold_core/tests/data"
 

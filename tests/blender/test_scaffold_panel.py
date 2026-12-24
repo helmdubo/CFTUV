@@ -583,7 +583,6 @@ def _run():
         for straighten in (False, True):  # U makes the working map, S writes into it
             assert bpy.ops.hotspotuv.unwrap_scaffold(straighten_strips=straighten) == {"FINISHED"}
             assert _maps(mesh)[:-1] == before and mesh.uv_layers.active_index == len(before)
-            assert solve.call_args.kwargs["enabled"] is True
             uv.uv_mapping_mode = "LEGACY"
             assert _maps(mesh)[:-1] == before and mesh.uv_layers.active_index == len(before)
             uv.uv_mapping_mode = "SCAFFOLD"
@@ -663,8 +662,7 @@ def _buttons(mesh):
     with patch.object(bridge, "_scaffold", return_value=api), \
             patch.object(api, "features", wraps=api.features) as features, \
             patch.object(api, "layout", wraps=api.layout) as layout, \
-            patch.object(api, "stage", wraps=api.stage) as stage, \
-            patch.object(bridge, "solve_rows", wraps=bridge.solve_rows) as solve:
+            patch.object(api, "stage", wraps=api.stage) as stage:
         for expected, button in zip((False, True), _controls(), strict=True):
             settings.straighten_strips = not expected
             mesh.uv_layers.active_index = 1  # a map of the artist: each button makes a working map of its own
@@ -674,7 +672,6 @@ def _buttons(mesh):
             assert state() == scene and _maps(mesh)[:-1] == before
             assert features.call_args.kwargs["straighten_strips"] is expected
             assert layout.call_args.kwargs["mode"] == "NEAREST"
-            assert solve.call_args.kwargs["enabled"] is True
             assert stage.call_args.kwargs["constrained"] is True
             assert stage.call_args.kwargs["strip_rows"] is expected
             assert "reset_free" not in stage.call_args.kwargs
@@ -692,7 +689,6 @@ def _buttons(mesh):
         assert state() == scene
         assert features.call_args.kwargs["straighten_strips"] is False
         assert layout.call_args.kwargs["mode"] == "NEAREST"
-        assert solve.call_args.kwargs["enabled"] is True
         assert stage.call_args.kwargs["constrained"] is True and stage.call_args.kwargs["strip_rows"] is False
         assert unwrap.inspection_mode(mesh) is False and mesh.uv_layers.active_index == button_maps[-1]
         assert bpy.ops.hotspotuv.unwrap_scaffold(straighten_strips=True) == {"FINISHED"}

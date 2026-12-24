@@ -197,6 +197,7 @@ class SCAFFOLDGRAPH_OT_WriteUV(bpy.types.Operator):
             from scaffold_core.core.diagnostics import DiagnosticSeverity
             from scaffold_core.layer_0_source.blender_io import read_source_mesh_from_blender
             from scaffold_core.layer_4_features.model import FeatureOptions
+            from scaffold_core.layer_5_runtime.islands import seam_rigidity
             from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
             from scaffold_core.layer_5_runtime.uv_transfer import write_pinned_uvs, write_quilt_uvs
             from scaffold_core.pipeline.passes import (
@@ -225,7 +226,7 @@ class SCAFFOLDGRAPH_OT_WriteUV(bpy.types.Operator):
                 issue = next(d for d in pipeline.diagnostics.diagnostics if d.severity is DiagnosticSeverity.BLOCKING)
                 self.report({"ERROR"}, f"{issue.code}: {issue.message}")
                 return {"CANCELLED"}
-            result = run_skeleton_solve(pipeline)
+            result = run_skeleton_solve(pipeline, seam_rigidity(pipeline))
             if self.unwrap_quilts and settings.uv_height_mode != "OFF":
                 from .session import WORLD_UP_BY_AXIS
                 from scaffold_core.pipeline.height_layout import make_height_layout

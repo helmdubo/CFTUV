@@ -177,9 +177,8 @@ def _local_context(context, seam, patches, chains, cycle):
 
     # The rigid gate checks overlap. Equality in the triangle inequality for
     # area vectors also rules out warped jambs within its normal tolerance.
-    branches = chains - cycle
+    rigidity, branches = seam_rigidity(local), chains - cycle
     if branches:
-        rigidity = seam_rigidity(local)
         for a in local.relation_snapshot.patch_adjacencies.values():
             if a.chain_id not in branches:
                 continue
@@ -204,7 +203,7 @@ def _local_context(context, seam, patches, chains, cycle):
     directives = tuple(d for d in filters.directives if d.chain_id in chains and d.chain_id != seam.chain_id)
     filters = filters.with_directives("wall_cut", (*directives, split))
     # The rim has other sides here than beside the caps, so the lines of the user are read again.
-    return replace(local, filter_snapshot=with_line_directives(filters, local.source_snapshot, model)), rim
+    return replace(local, filter_snapshot=with_line_directives(filters, local.source_snapshot, model)), rigidity, rim
 
 
 def _validate(result, chain, patches, chains):
@@ -239,8 +238,8 @@ def plan_wall_cut(
     topology = context.topology_snapshot
     cid = _selected_chain(topology, edges)
     seam, patches, chains, cycle = _wall_cycle(context, cid)
-    local, rim = _local_context(context, seam, patches, chains, cycle)
-    result = run_skeleton_solve(local, developable_cut=cid)
+    local, rigidity, rim = _local_context(context, seam, patches, chains, cycle)
+    result = run_skeleton_solve(local, rigidity, developable_cut=cid)
     _validate(result, topology.chains[cid], patches, chains)
 
     cuts = rim | {cid}
