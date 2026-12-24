@@ -44,7 +44,6 @@
 ## Гейты
 
 - NEXT · blender-45 · ветка claude/gate-blender-45 · gates/blender-45.md · ничего, отладочные слои прежние
-- NEXT · quarter-tie · ветка claude/gate-quarter-tie · gates/quarter-tie.md · U и S по очереди не крутят квилт и при ровно 45°
 - NEXT · straighten-keep-u · ветка claude/gate-straighten-keep-u · gates/straighten-keep-u.md · Straighten Edges не двигает вершины вдоль прямой
 - ACTIVE · select-corners · ветка claude/gate-select-corners · gates/select-corners.md · кнопка Select Corners выделяет углы дома по швам, UV прежние
 - NEXT · detach-exact · ветка claude/gate-detach-exact · gates/detach-exact.md · Detach отделяет ровно выделенное, и полосу, и узел фаски
