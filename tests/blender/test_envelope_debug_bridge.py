@@ -1,4 +1,4 @@
-"""Blender 4.3 background smoke for the exact-planar Envelope debug bridge.
+"""Blender 4.5 background smoke for the exact-planar Envelope debug bridge.
 
 Смок гоняет РАБОЧЕЕ ДЕРЕВО, а не установленную копию аддона. Оплачено
 измерением: с `addon_utils.enable` по умолчанию Blender брал `cftuv` и

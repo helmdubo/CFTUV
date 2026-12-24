@@ -24,7 +24,7 @@ For active decal work see [EngineSession](../engine_session.json).
 | `shape_classify.py` | LoopSignature, shape types | PatchShapeClass, LoopShapeInterpretation | BAND/MIX classifier and FREE→STRAIGHTEN interpretation |
 | `band_spine.py` | PatchGraph | BandSpineData | BAND section-based spine, per-chain local UV targets |
 | `solve.py` | all above | — | Facade — orchestrates solve pipeline |
-| `debug.py` | PatchGraph | Grease Pencil | Visualization + GPENCIL/GREASEPENCIL v3 compatibility helpers |
+| `debug.py` | PatchGraph | Grease Pencil | Visualization + Grease Pencil helpers (GREASEPENCIL v3) |
 | `operators.py` | all | — | Blender UI, orchestration, preflight |
 
 Legacy monolith `Hotspot_UV_v2_5_xx.py` is dead. Do not use.
@@ -290,8 +290,8 @@ geometry and must remain isolated.
 
 ### Debug Compatibility
 
-- `debug.py` owns Blender-version GP compatibility.
-- Operators and panels must not hardcode GP object types or legacy-only layer/stroke fields.
+- `debug.py` owns the Grease Pencil API.
+- Operators and panels must not hardcode GP object types or stroke fields.
 - Supported runtime target: Blender 4.5, GREASEPENCIL v3.
 
 ### Reporting / Telemetry Contract

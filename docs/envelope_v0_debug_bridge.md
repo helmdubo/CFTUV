@@ -225,7 +225,7 @@ counts, and invalidation count.
 
 ## V0-B validation
 
-`tests/blender/test_envelope_debug_bridge.py` is the Blender 4.3 background
+`tests/blender/test_envelope_debug_bridge.py` is the Blender 4.5 background
 smoke. It verifies:
 
 - axis-aligned exact-planar staged diagnostics;
