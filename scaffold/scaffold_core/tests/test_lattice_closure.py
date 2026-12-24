@@ -304,7 +304,7 @@ def test_a_corner_is_the_one_sector_between_a_run_and_the_next_one_of_its_loop(n
     group_of = {run: line.group for line in patch.lines for run in line.run_ids}
     groups = {group: {upright[run] for run, g in group_of.items() if g == group} for group in set(group_of.values())}
     assert groups in ({0: {0}, 1: {1}}, {0: {1}, 1: {0}})
-    assert patch.supports and all(support.odd_cycle is None for support in patch.supports)
+    assert patch.supports
     carrying = [r for found in mesh.node_relations.values() for r in found if r.carries]
     assert {r.parity for r in carrying} == {0, 1}
     assert all(r.parity == int(upright[r.first_run_id] != upright[r.second_run_id]) for r in carrying)

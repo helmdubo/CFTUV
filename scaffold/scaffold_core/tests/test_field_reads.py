@@ -63,12 +63,11 @@ UNREAD = {
         "RunBridgedCornerRelation": "id patch_id",
         "SurfaceLink": "goes_on plane relation",
     },
-    # The lattice the plan does not read yet; the odd cycle and the seed of a support are read by tests alone.
+    # The lattice the plan does not read yet; the seed of a support is read by tests alone.
     "CUT-8": {
         "LatticeClosure": "angle residual",
-        "LatticeOddCycle": "line_ids relations",
         "LatticeRelation": "dihedral_kind node_id",
-        "LatticeSupport": "line_ids odd_cycle seed_line_id",
+        "LatticeSupport": "line_ids seed_line_id",
         "PatchLattice": "relations",
     },
     # Features. The height rules of user_filters read the neighbours of a bevel strip by mark for Move Wall UV Cut;
@@ -109,7 +108,7 @@ UNREAD = {
         "SurfaceModel": "id",
     },
 }
-UNREAD_COUNT = 80  # straighten-chain S2: a line of the user reads two; lattice-display S2: the skeleton, rings and defects gone with 17 fields, six more lose their last reader on the button path; dead-unread S2: five fields of layers 3-4 gone, PatchGeometryFacts.patch_id, VertexGeometryFacts.vertex_id, PatchChainGeometryFacts.patch_chain_id gone, FeatureCandidate.id left to the display; 146 of CUT-5; button-s (v6 end rule); CUT-F removed the ladder layout and the feature constraint, CUT-6 the dump with their fields; CUT-8h: Shell.id
+UNREAD_COUNT = 77  # one-caller S3: the witness of the odd cycle gone; straighten-chain S2: a line of the user reads two; lattice-display S2: the skeleton, rings and defects gone with 17 fields, six more lose their last reader on the button path; dead-unread S2: five fields of layers 3-4 gone, PatchGeometryFacts.patch_id, VertexGeometryFacts.vertex_id, PatchChainGeometryFacts.patch_chain_id gone, FeatureCandidate.id left to the display; 146 of CUT-5; button-s (v6 end rule); CUT-F removed the ladder layout and the feature constraint, CUT-6 the dump with their fields; CUT-8h: Shell.id
 
 TOP = ("pipeline", "layer_5_runtime", "user_filters")
 

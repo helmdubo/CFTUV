@@ -10,7 +10,8 @@ Rules:
   last in build_relation_snapshot and stored as RelationSnapshot.line_lattice; every reader
   reads that record. Where a strip is straightened, Layer 4 reads the patch of its declared form as
   records of the declaration (form.form_relations): no second lattice. Every pair has a relation; whether it carries a
-  group is a separate field. Conflicts (an odd cycle inside a patch) are named, never resolved.
+  group is a separate field. A contradiction inside a patch is never resolved: its component stays a support and
+  a line the contradiction reaches has no group.
 - By rule C a tolerance alone decides a relation of the lattice. Lengths within the
   line tolerance tie and a tie is decided by source order (the smallest Layer 0 edge
   index), never by float noise or by an id.
@@ -20,7 +21,7 @@ Rules:
 
 from __future__ import annotations
 
-from collections import defaultdict, deque
+from collections import defaultdict
 from dataclasses import dataclass, field
 from enum import Enum
 from heapq import heappop, heappush
@@ -146,24 +147,11 @@ class LatticeLine:
 
 
 @dataclass(frozen=True)
-class LatticeOddCycle:
-    """A cycle of carrying relations with an odd number of group changes: its lines and relations in order."""
-
-    line_ids: tuple[str, ...]
-    relations: tuple[LatticeRelation, ...]
-
-
-@dataclass(frozen=True)
 class LatticeSupport:
-    """A component of carrying relations in one patch. Its seed, the strongest line, is group 0.
-
-    odd_cycle is the witness of a contradiction inside the patch (a box corner
-    folded into one patch); the support keeps the groups its partition gave.
-    """
+    """A component of carrying relations in one patch. Its seed, the strongest line, is group 0."""
 
     seed_line_id: str
     line_ids: tuple[str, ...]
-    odd_cycle: LatticeOddCycle | None = None
     uncertain: bool = False  # rule C: the tier of the seed is marked (_snap), the seed may change
 
 
@@ -555,17 +543,12 @@ def _parallel_classes(view: _PatchLines, facts, normal, index: _Index, parallel_
 
 
 def _patch_record(patch_id, view: _PatchLines, classes, index, parallel_uncertain) -> PatchLattice:
-    """Supports, their seeds and conflicts.
+    """Supports and their seeds.
 
     A support is a coloured component (colour_lines) with a relation; supports come in the source order of their
     first lines. The record keeps a star of each parallel class; a line votes for every line of its class.
     """
     relations = _patch_relations(view, classes, index, parallel_uncertain)
-    adjacent = defaultdict(list)
-    for relation in _in_source_order(relations, view.run_order):
-        first, second = view.line_of[relation.first_run_id], view.line_of[relation.second_run_id]
-        adjacent[first].append((second, relation))
-        adjacent[second].append((first, relation))
     pairs = [(view.line_of[r.first_run_id], view.line_of[r.second_run_id], r.parity) for r in relations]
     pairs.extend((a, b, 0) for members in classes for (a, _), (b, _) in combinations(members, 2))
     coloured = {min(view.order[line] for line in lines): (lines, found)
@@ -576,7 +559,7 @@ def _patch_record(patch_id, view: _PatchLines, classes, index, parallel_uncertai
         groups.update(found)
         support_of.update(dict.fromkeys(component, len(supports)))
         supports.append(LatticeSupport(seed, tuple(line for line in view.ordered if line in inside),
-                                       _odd_cycle(seed, adjacent), view.tier_marks[view.tops[seed]]))
+                                       uncertain=view.tier_marks[view.tops[seed]]))
     lines = tuple(
         LatticeLine(line, view.members[line], groups.get(line), support_of.get(line))
         for line in view.ordered
@@ -619,45 +602,6 @@ def _bridged_uncertain(index: _Index, bridged) -> bool:
                 angle_uncertain(corner_residual(bridged.interior_angle_sum), error)))
 
 
-def _in_source_order(relations, run_order):
-    """The relations by the source order of their runs: the first odd cycle in it is the witness (DD-56)."""
-    def place(relation):
-        return sorted((run_order[relation.first_run_id], run_order[relation.second_run_id]))
-
-    return sorted(relations, key=place)
-
-
-def _odd_cycle(seed, adjacent):
-    """The first contradiction of a breadth-first two-colouring from the seed: the witness cycle."""
-    colour, parent, queue = {seed: 0}, {seed: None}, deque([seed])
-    while queue:
-        line = queue.popleft()
-        for other, relation in adjacent.get(line, ()):
-            expected = colour[line] ^ relation.parity
-            if other not in colour:
-                colour[other], parent[other] = expected, (line, relation)
-                queue.append(other)
-            elif colour[other] != expected:
-                return _witness(parent, line, other, relation)
-    return None
-
-
-def _witness(parent, first, second, closing):
-    """The cycle of the two tree paths from first and second to their meeting node, closed by one edge."""
-    def path(node):
-        steps = [node]
-        while parent[steps[-1]] is not None:
-            steps.append(parent[steps[-1]][0])
-        return steps
-
-    up, down = path(first), path(second)
-    common = next(node for node in up if node in set(down))
-    up, down = up[:up.index(common)], down[:down.index(common)]
-    nodes = up + [common] + down[::-1]
-    relations = [parent[node][1] for node in up] + [parent[node][1] for node in reversed(down)]
-    return LatticeOddCycle(tuple(nodes), tuple(relations) + (closing,))
-
-
 # =========================================================================== the lattice of a mesh
 
 
@@ -679,8 +623,7 @@ def mesh_lattice(
     group). Every component with a carrying relation is a support, a
     contradictory one too; its seed is its strongest line (the longest tier, a
     tie by source order). No drift and no measured chord vetoes a corner here:
-    that is the solver's. An odd cycle inside a patch is named; choosing the
-    hinge to cut is the planner's.
+    that is the solver's. Choosing the hinge to cut is the planner's.
     build_relation_snapshot calls it and stores the result: the one lattice of a mesh.
     """
     index = _Index(relations, geometry, topology, source)
