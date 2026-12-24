@@ -6,12 +6,13 @@ Rules:
 - Every mesh is built here or lies in the repository; no number comes from a local scene.
 - `_answers` holds for each of them that every edge of a seam of two patches answers, and answers once, and that a row
   is edges in a row.
+- The bevels are bound by hand or by their marks: whether a bevel is found and bound is no question of this file.
 - No production logic here.
 """
 
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import replace
-from math import atan, degrees, radians, tan
+from math import atan, cos, degrees, pi, radians, sin, tan
 
 import pytest
 
@@ -20,8 +21,9 @@ from scaffold_core.layer_0_source.marks import SourceMark, SourceMarkKind
 from scaffold_core.layer_1_topology.model import SelfSeamKind
 from scaffold_core.layer_1_topology.queries import self_seam_kinds
 from scaffold_core.layer_3_relations.model import DihedralKind, RunCornerKind
-from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
-from scaffold_core.pipeline.selection import seam_corners
+from scaffold_core.pipeline.bevel_binding import bevel_transitions, bind_bevels
+from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features
+from scaffold_core.pipeline.selection import NO_BEVELS, bevel_corners, bevel_turns, seam_corners
 from scaffold_core.tests.fixtures.bevel_patches import _mesh
 from scaffold_core.tests.fixtures.non_manifold import make_three_quad_non_manifold_source
 from scaffold_core.tests.fixtures.quad_ladders import make_quad_grid_source
@@ -73,15 +75,15 @@ def _read(source):
     return run_pass_1_relations(run_pass_0(source))
 
 
-def _answers(source, to_scene=SCENE):
-    """The rows of the rule as (fold, lean, source edges)."""
-    context = _read(source)
+def _answers(source, to_scene=SCENE, bound=None):
+    """The rows of the rule as (fold, lean, source edges); `bound` is a reading of the mesh and the bevels bound on it."""
+    context, binding = bound or (_read(source), NO_BEVELS)
     edges = {seam.chain_id: [s.source_edge_id for s in context.geometry_facts.chain_facts[seam.chain_id].segments]
              for seam in context.relation_snapshot.patch_adjacencies.values()}
     rows = [(fold, lean, tuple(edges[seam.chain_id][i] for i in row))
-            for fold, lean, seam, row in seam_corners(context, to_scene)]
+            for fold, lean, seam, row in seam_corners(context, to_scene, binding)]
     assert Counter(e for *_, row in rows for e in row) == Counter(e for chain in edges.values() for e in chain)
-    assert all((b - a) % len(edges[seam.chain_id]) == 1 for *_, seam, row in seam_corners(context, to_scene)
+    assert all((b - a) % len(edges[seam.chain_id]) == 1 for *_, seam, row in seam_corners(context, to_scene, binding)
                for a, b in zip(row, row[1:]))
     return rows
 
@@ -216,6 +218,212 @@ def test_the_other_seams_beside_them_still_answer():
     assert beside == {(OUTER, UPRIGHT): 3, (OUTER, LEVEL): 8}
 
 
+# --------------------------------------------------------------------------- the corner through a bevel
+
+
+def _bound(context):
+    """The bevels of the mesh, bound by the marks its Bevel modifier left (rule A of DD-54)."""
+    patches = context.topology_snapshot.patches
+    owner = {f: p.id for p in patches.values() for f in p.source_face_ids}
+    records = defaultdict(list)
+    for record in run_pass_2_features(context).feature_snapshot.bevels:
+        records[record.kind.value].append(record)
+    strips, nodes = records["BEVEL_STRIP"], [r.patch_id for r in records["BEVEL_JUNCTION"]]
+    readings = {r.patch_id: r.readings for r in context.relation_snapshot.patch_quad_ladder_relations}
+    rails, contacts = [], []
+    for i, strip in enumerate(strips):
+        reading = readings[strip.patch_id][strip.reading_index]
+        ends = reading.end_a_source_edge_ids, reading.end_b_source_edge_ids
+        rails.append(("RING" if reading.is_closed else "OPEN", reading.rail_a_source_edge_ids,
+                      reading.rail_b_source_edge_ids, *ends))
+        contacts += [(i, j, end) for end in ends for j, node in enumerate(nodes)
+                     if any(set(end) & set(face.edge_ids) for f, face in context.source_snapshot.faces.items() if owner[f] == node)]
+    return bind_bevels(context, rails=tuple(rails), contacts=tuple(contacts),
+                       strips=tuple(frozenset(patches[s.patch_id].source_face_ids) for s in strips),
+                       junctions=tuple(frozenset(patches[p].source_face_ids) for p in nodes))
+
+
+def _beveled(name):
+    return load_source_snapshot(DATA / f"bevel_cases/{name}.capture.json")
+
+
+def _inside_out(source):
+    faces = {k: replace(f, vertex_ids=f.vertex_ids[::-1], edge_ids=f.edge_ids[-2::-1] + f.edge_ids[-1:],
+                        triangles=tuple(t[::-1] for t in f.triangles)) for k, f in source.faces.items()}
+    return replace(source, faces=faces)
+
+
+@pytest.mark.parametrize("name,strips,upright,level,sharp", (
+    ("a_cube_s1", 12, 4, 8, {}), ("a_cube_s3", 12, 4, 8, {}),
+    ("b_ring_s1", 1, 2, 2, {(OUTER, UPRIGHT): 6, (OUTER, LEVEL): 10, (INNER, LEVEL): 4}),
+    ("f_rect_inarc", 4, 2, 2, {(OUTER, UPRIGHT): 6, (OUTER, LEVEL): 10, (INNER, INCLINED): 4}),
+))
+@pytest.mark.parametrize("fold,other", ((OUTER, INNER), (INNER, OUTER)), ids=("outside", "inside out"))
+def test_a_corner_with_a_bevel_is_one_corner_and_its_two_seams_are_none(name, strips, upright, level, sharp, fold, other):
+    source = _beveled(name) if fold is OUTER else _inside_out(_beveled(name))
+    context = _read(source)
+    binding = _bound(context)
+    rows = bevel_corners(context, SCENE, binding)
+    assert len(binding.strips) == strips
+    assert Counter(row[:2] for row in rows) == {(fold, UPRIGHT): upright, (fold, LEVEL): level}
+    # Read off the places: the faces of an upright corner stand between two walls that both stand, and are no taller row.
+    places = {k: v.position for k, v in source.vertices.items()}
+    for _, lean, strip, faces in rows:
+        points = [places[v] for f in faces for v in source.faces[f].vertex_ids]
+        high, wide = (max(p[i] for p in points) - min(p[i] for p in points) for i in (2, 0))
+        assert (high > wide) == (lean is UPRIGHT)
+    shown = [f for *_, faces in rows for f in faces]
+    assert sorted(shown) == sorted(f for s in binding.strips for f in s.patch.source_face_ids)
+    seams = Counter((f, lean) for f, lean, _ in _answers(source, bound=(context, binding)) if f)
+    assert seams == {(fold if f is OUTER else other, lean): n for (f, lean), n in sharp.items()}
+    assert sum(_count(source).values()) > sum(seams.values()) + len(rows)
+
+
+def _post(profile, faces=None, heights=(0., 1., 2.), at=lambda x, y, z: (x, y, z), turn=1):
+    """A corner drawn in plan by `profile` and stood up: a wall, a bevel, a wall, a seam on each side of the bevel. `faces`
+    makes the faces of one quad of the bevel."""
+    faces, last = faces or (lambda *quad: [quad]), len(profile) - 1
+    rows = range(len(heights) - 1)
+    points = {f"p{i}_{j}": at(x, y, z) for i, (x, y) in enumerate(profile) for j, z in enumerate(heights)}
+    walls, bevel = [], []
+    for j in rows:
+        for i in range(last):
+            quad = (f"p{i}_{j}", f"p{i + 1}_{j}", f"p{i + 1}_{j + 1}", f"p{i}_{j + 1}")
+            (walls if i in (0, last - 1) else bevel).extend([quad] if i in (0, last - 1) else faces(*quad))
+    rails = [[(f"p{i}_{j}", f"p{i}_{j + 1}") for j in rows] for i in (1, last - 1)]
+    source = _mesh("post", points, [face[::turn] for face in bevel + walls], tuple(rails[0] + rails[1]))
+    ends = [[(f"p{i}_{j}", f"p{i + 1}_{j}") for i in range(1, last - 1)] for j in (0, len(rows))]
+    edges = {frozenset(e.vertex_ids): k for k, e in source.edges.items()}
+    context = _read(source)
+    sides = [tuple(edges[frozenset(pair)] for pair in side) for side in rails + ends]
+    return context, bind_bevels(context, strips=(frozenset(f"f{i}" for i in range(len(bevel))),), junctions=(), contacts=(),
+                                rails=(("OPEN", *sides),))
+
+
+def _arc(turn, steps, first=0.):
+    """A wall, a round of so many degrees in so many steps, and a wall."""
+    points, x, y = [(-2., 0.), (0., 0.)], 0., 0.
+    for i in range(steps):
+        angle = radians(first + (turn - 2 * first) * (i + .5) / steps)
+        x, y = x + cos(angle), y + sin(angle)
+        points.append((x, y))
+    return points + [(x + 2 * cos(radians(turn)), y + 2 * sin(radians(turn)))]
+
+
+@pytest.mark.parametrize("profile,kind,degree", (
+    ([(-2., 0.), (-1., 0.), (0., 0.), (1., 1.), (1., 3.)], OUTER, 90.),  # the bevel starts as a piece of its wall
+    ([(-2., 0.), (-1., 0.), (0., -.2), (1., 1.), (1., 3.)], OUTER, 90.),  # and here with a bend the other way
+    ([(-2., 0.), (0., 0.), (1., 1.), (3., 1.)], FLAT, 0.),  # a step: the two walls lie parallel, that is no corner
+    (_arc(-60., 2), INNER, -60.), (_arc(180., 1), OUTER, 180.), (_arc(180., 3), OUTER, 180.), (_arc(-180., 2), INNER, -180.),
+), ids=("a flat start", "a counter bend", "a step", "a hollow", "a thin wall", "a round end", "a round groove"))
+def test_the_corner_is_the_turn_from_wall_to_wall_and_not_that_of_one_side(profile, kind, degree):
+    for spin in range(0, 360, 24):  # half a turn keeps its side however the rounding falls
+        c, s = cos(radians(spin)), sin(radians(spin))
+        context, binding = _post(profile, at=lambda x, y, z: (c * x - s * y, s * x + c * y, z))
+        (fold, lean, strip, faces), = bevel_corners(context, SCENE, binding)
+        assert (fold, lean, len(faces)) == (kind, UPRIGHT, 2 * (len(profile) - 3))
+        turns, = bevel_turns(context, bevel_transitions(context, binding))
+        assert [degrees(turn) for turn, _ in turns] == pytest.approx([degree] * 2, abs=1e-3)
+
+
+@pytest.mark.parametrize("lean,answer", ((9., UPRIGHT), (13., INCLINED)))
+def test_a_bevel_that_widens_is_judged_midway_between_its_two_sides(lean, answer):
+    context, binding = _post([(-2., 0.), (0., 0.), (1., 1.), (1., 3.)],
+                             at=lambda x, y, z: (x + z * tan(radians(lean)) * (y > 0.), y, z))
+    assert [row[:2] for row in bevel_corners(context, SCENE, binding)] == [(OUTER, answer)]
+
+
+def _bent(x, y, z):
+    """Upright below, bent over towards -x above 1: the upper half of the post lies level."""
+    return (x, y, z) if z <= 1. else (x - (z - 1.) * 9., y, 1. + (z - 1.) * .01 + x * .1)
+
+
+def _halves(a, b, c, d):
+    return [(a, b, c), (a, c, d)]
+
+
+def test_a_bevel_answers_by_its_columns_and_without_them_as_a_whole_or_not_at_all():
+    chamfer = [(-2., 0.), (0., 0.), (1., 1.), (1., 3.)]
+    context, binding = _post(chamfer, at=_bent)
+    rows = [(fold, lean, faces) for fold, lean, _, faces in bevel_corners(context, SCENE, binding)]
+    assert rows == [(OUTER, UPRIGHT, ("f0",)), (OUTER, LEVEL, ("f1",))]
+    for at, answer in ((lambda *p: p, (OUTER, UPRIGHT)), (_bent, (UNKNOWN, None))):
+        context, binding = _post(chamfer, _halves, at=at)
+        assert [(*row[:2], len(row[3])) for row in bevel_corners(context, SCENE, binding)] == [(*answer, 4)]
+
+
+def _window(first):
+    """A wall, the bevel around its window and the reveal behind it, two pairs on each side, the faces listed from `first`."""
+    rim = ((1, 1), (2, 1), (3, 1), (3, 2), (3, 3), (2, 3), (1, 3), (1, 2))
+    rows = ("w", 0., 2.), ("a", 0., 1.), ("b", .2, .8), ("r", 1., .8)  # the name, the depth, how far from the middle
+    points = {f"{row}{i}": (2 + (x - 2) * far, y, 2 + (z - 2) * far) for i, (x, z) in enumerate(rim) for row, y, far in rows}
+    around = [(i % 8, (i + 1) % 8) for i in range(first, first + 8)]
+    faces = [(f"{p}{i}", f"{p}{j}", f"{q}{j}", f"{q}{i}") for p, q in ("ab", "wa", "br") for i, j in around]
+    source = _mesh("window", points, faces, tuple((f"{row}{i}", f"{row}{j}") for row in "ab" for i, j in around))
+    edges = {frozenset(e.vertex_ids): k for k, e in source.edges.items()}
+    context = _read(source)
+    rails = [tuple(edges[frozenset((f"{row}{i}", f"{row}{j}"))] for i, j in around) for row in "ab"]
+    return context, bind_bevels(context, strips=(frozenset(f"f{i}" for i in range(8)),), junctions=(), contacts=(),
+                                rails=(("RING", *rails, (), ()),))
+
+
+def test_a_ring_of_bevel_has_the_same_sides_wherever_it_starts():
+    for first in range(8):
+        context, binding = _window(first)
+        rows = bevel_corners(context, SCENE, binding)
+        assert Counter(row[:2] for row in rows) == {(OUTER, UPRIGHT): 2, (OUTER, LEVEL): 2}
+        assert {frozenset((int(f[1:]) + first) % 8 for f in faces) for *_, faces in rows} == {
+            frozenset(side) for side in ((0, 1), (2, 3), (4, 5), (6, 7))}
+
+
+def test_a_bevel_without_two_walls_is_not_measured_and_its_seams_are_no_sharp_corners():
+    cube = _beveled("a_cube_s1")
+    high = max(v.position[2] for v in cube.vertices.values())
+    walls = {k: f for k, f in cube.faces.items() if any(cube.vertices[v].position[2] < high for v in f.vertex_ids)}
+    topless = replace(cube, faces=walls, selected_face_ids=tuple(walls))
+    context = _read(topless)
+    binding = _bound(context)
+    assert Counter(row[:2] for row in bevel_corners(context, SCENE, binding)) == {
+        (OUTER, UPRIGHT): 4, (OUTER, LEVEL): 4, (UNKNOWN, None): 4}
+    assert {row[0] for row in _answers(topless, bound=(context, binding))} == {None}
+    context, binding = _post([(-2., 0.), (0., 0.), (1., 1.), (1., 3.)])
+    source = context.source_snapshot
+    open_ = replace(source, faces={k: f for k, f in source.faces.items() if k not in ("f3", "f5")})
+    open_ = replace(open_, selected_face_ids=tuple(open_.faces))
+    context = _read(open_)
+    strip, = binding.strips
+    binding = bind_bevels(context, strips=(frozenset(("f0", "f1")),), junctions=(), contacts=(), rails=(
+        ("OPEN", *(tuple(s.edge_id for s in side) for side in (strip.rail_a, strip.rail_b, strip.start, strip.end))),))
+    assert [row[:2] + row[3:] for row in bevel_corners(context, SCENE, binding)] == [(UNKNOWN, None, ("f0", "f1"))]
+    assert {(*row[:2], *row[2]) for row in _answers(open_, bound=(context, binding))} == {
+        (None, None, *(s.edge_id for s in strip.rail_a[::-1]))}
+    # A face the user calls a junction, with no strip at it, is a bevel that says nothing of a corner: its seams answer.
+    alone = bind_bevels(context, strips=(), junctions=(frozenset(("f0", "f1")),), rails=(), contacts=())
+    assert [row[:2] for row in _answers(open_, bound=(context, alone))] == [(OUTER, UPRIGHT)]
+
+
+@pytest.mark.parametrize("laid", (False, True), ids=("a seam", "a border"))
+def test_the_seam_at_the_free_end_of_a_bevel_answers_and_a_border_laid_there_does_not(laid):
+    # A chamfered post under a roof: the seam of the roof goes on over the end of the bevel.
+    chamfer = [(-2., 0.), (0., 0.), (1., 1.), (1., 3.)]
+    source = _post(chamfer)[0].source_snapshot
+    points = {k: v.position for k, v in source.vertices.items()}
+    roofed = _mesh("roofed", points, [*(f.vertex_ids for f in source.faces.values()), ("p0_2", "p1_2", "p2_2", "p3_2")], (
+        *((f"p{i}_{j}", f"p{i}_{j + 1}") for i in (1, 2) for j in (0, 1)), *((f"p{i}_2", f"p{i + 1}_2") for i in range(3))))
+    edge = {tuple(sorted(e.vertex_ids)): k for k, e in roofed.edges.items()}
+    end = edge["p1_2", "p2_2"]
+    if laid:
+        roofed = replace(roofed, marks=tuple(replace(m, kind=SourceMarkKind.USER) if m.target_id == end else m
+                                             for m in roofed.marks))
+    context = _read(roofed)
+    binding = bind_bevels(context, strips=(frozenset(("f0", "f1")),), junctions=(), contacts=(), rails=(("OPEN",
+        (edge["p1_0", "p1_1"], edge["p1_1", "p1_2"]), (edge["p2_0", "p2_1"], edge["p2_1", "p2_2"]),
+        (edge["p1_0", "p2_0"],), (end,)),))
+    assert [row[:2] for row in bevel_corners(context, SCENE, binding)] == [(OUTER, UPRIGHT)]
+    assert {(*row[:2], *row[2]) for row in _answers(roofed, bound=(context, binding)) if row[0]} == {
+        (OUTER, LEVEL, edge[f"p{i}_2", f"p{i + 1}_2"]) for i in range(3) if i != 1 or not laid}
+
+
 # --------------------------------------------------------------------------- what decides nothing
 
 
@@ -235,3 +443,18 @@ def test_names_order_and_place_decide_nothing(source):
     assert corners(replace(source, vertices=spun)) == known
     answers = [(fold, lean, len(row)) for fold, lean, row in _answers(source)]
     assert all([(fold, lean, len(row)) for fold, lean, row in _answers(named(source, how))] == answers for how in NAMES)
+
+
+@pytest.mark.parametrize("name", ("a_cube_s3", "b_ring_s1", "u_rounded_wall_noise_top"))
+def test_names_order_and_place_decide_nothing_through_a_bevel(name):
+    def corners(mesh, to_scene=SCENE):
+        context = _read(mesh)
+        return {(fold, lean, frozenset(faces)) for fold, lean, _, faces in bevel_corners(context, to_scene, _bound(context))}
+
+    source = _beveled(name)
+    known = corners(source)
+    assert len(known) >= 4
+    assert all(corners(mesh) == known for mesh in _orders(source))
+    assert corners(moved(source, 37., 40.), [turned(axis, 37.) for axis in SCENE]) == known
+    sizes = Counter((fold, lean, len(faces)) for fold, lean, faces in known)
+    assert all(Counter((fold, lean, len(faces)) for fold, lean, faces in corners(named(source, how))) == sizes for how in NAMES)
