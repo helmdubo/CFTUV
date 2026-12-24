@@ -551,6 +551,108 @@ def test_two_answers_near_half_a_quarter_apart_do_not_turn_the_quilt_on_every_ro
         assert all(abs(p - q) < 1e-5 for f in WALLS for a, b in zip(early[f], late[f]) for p, q in zip(a, b))
 
 
+def _sides_of(rows):
+    return {(f, i): complex(*p) - complex(*row[i - 1]) for f, row in rows.items() for i, p in enumerate(row)}
+
+
+def _mean_turn(rows, others, areas):
+    """From rows to others: the turn of each side by the area of its face."""
+    one, two = _sides_of(rows), _sides_of(others)
+    return sum(areas[a[0]] * (two[a] / one[a]) / abs(two[a] / one[a]) for a in one) / (4 * sum(areas.values()))
+
+
+def _tie(kind, rnd, off=0.):
+    """Two answers of which the sides say as much for one quarter as for another: 45 degrees apart, or one the mirror of the other."""
+    row = _row(*accumulate((0, *(rnd.uniform(.2, 1.5) for _ in range(3)))), high=rnd.uniform(.2, 1.5))
+    if kind == "short":  # The first side of the mesh is a few millimetres long: far from zero its direction is rounding.
+        row["f0"] = (*row["f0"][:3], (0, rnd.uniform(.002, .01)))
+    areas = {f: _area(r) for f, r in row.items()}
+    if kind == "mirror":
+        other = _framed_by(row, cmath.rect(1, rnd.uniform(0, 6)), mirrored=True)
+        assert abs(_mean_turn(row, other, areas)) < 1e-9
+        return row, other, areas
+    other = row
+    if kind == "bent":
+        bent = {p: (p[0] + rnd.uniform(-.1, .1), p[1] + rnd.uniform(-.1, .1)) for r in row.values() for p in r}
+        other = {f: tuple(map(bent.get, r)) for f, r in row.items()}
+    other = _framed_by(other, cmath.rect(1, radians(45) + off - cmath.phase(_mean_turn(row, other, areas))))
+    assert abs(cmath.phase(_mean_turn(row, other, areas)) - radians(45) - off) < 1e-9
+    return row, other, areas
+
+
+def _framed_by(rows, turn, shift=0j, mirrored=False):
+    """In double: `_moved` rounds to float32, and the rounding is the press's own here."""
+    return {f: tuple((z.real, z.imag) for p in row for z in (
+        turn * (complex(*p).conjugate() if mirrored else complex(*p)) + shift,)) for f, row in rows.items()}
+
+
+@pytest.mark.parametrize("far", (0, 60), ids=("at zero", "far"))
+@pytest.mark.parametrize("quarter", (1, 1j, -1, -1j), ids=str)
+@pytest.mark.parametrize("kind", ("rigid", "short", "bent", "mirror"))
+def test_of_two_quarters_equally_near_the_quilt_keeps_its_own_on_every_round(kind, quarter, far):
+    # Rounding of float32 would decide. The quilt lies so many quarters from the answer of U and stays there: a rule that
+    # reads the turn alone keeps it in one place of the four and draws it from the others.
+    for seed in range(40):
+        rnd = Random(f"{kind}{seed}")
+        row, other, areas = _tie(kind, rnd, rnd.uniform(-3e-7, 3e-7))
+        row, other = (_framed_by(r, 1, complex(rnd.uniform(-far, far), rnd.uniform(-far, far))) for r in (row, other))
+        aligned = seed % 3 == 0
+        m = _Map(_loops(3), ONE, _framed_by(row, quarter), aligned=aligned)
+        if aligned:
+            m.rows = _moved(m.rows, angle=37, shift=2 - 1j)
+        lay, laid = m.rows, []
+        for _ in range(3):
+            for rows in (other, row):
+                m.press(ONE, rows, areas=areas, aligned=aligned)
+                laid.append(m.rows)
+        step = 2e-4 if far else 1e-5
+        for first, again in ((lay, laid[1::2]), (laid[0], laid[::2])):
+            assert all(abs(x - y) < step for late in again for f in lay for a, b in zip(first[f], late[f]) for x, y in zip(a, b)), seed
+        assert max(abs(x - y) for f in lay for a, b in zip(lay[f], laid[0][f]) for x, y in zip(a, b)) > .1  # S does turn it
+
+
+@pytest.mark.parametrize("off,sides_decide", ((-2e-4, False), (-5e-5, True), (5e-5, True), (2e-4, False)))
+def test_the_nearest_quarter_wins_as_soon_as_it_is_nearer_than_the_tolerance(off, sides_decide):
+    row, other, areas = _tie("rigid", Random(0), off)
+    m = _Map(_loops(3), ONE, row, aligned=False)
+    m.press(ONE, other, areas=areas, aligned=False)
+    degrees = cmath.phase(_mean_turn(row, m.rows, areas)) * 180 / cmath.pi
+    assert round(degrees) == (45 if sides_decide or off < 0 else -45)
+
+
+def test_the_axes_of_the_sides_decide_nothing_where_one_quarter_is_nearer():
+    # The sides lie at 40 degrees and then at 50, their nearest axes a quarter apart: the quilt turns by 10 and not by 80.
+    row = _row(0, 1, 2, 3)
+    row, other = (_framed_by(row, cmath.rect(1, radians(angle))) for angle in (40, 50))
+    m = _Map(_loops(3), ONE, row, aligned=False)
+    m.press(ONE, other, aligned=False)
+    assert cmath.phase(_mean_turn(row, m.rows, {f: 1 for f in row})) == pytest.approx(radians(10), abs=1e-5)
+
+
+def test_of_sides_equally_long_the_order_of_the_mesh_decides_and_not_their_last_bit():
+    # The chords of a sector are equal, look at other axes, and each asks for a quarter of its own.
+    for seed in range(40):
+        rnd = Random(seed)
+        count, step, inner = rnd.randint(3, 8), radians(rnd.uniform(8, 40)), rnd.uniform(.5, 3)
+        rays = [cmath.rect(1, k * step) for k in range(count + 1)]
+        row = {f"f{k}": tuple((z.real, z.imag) for z in (inner * a, inner * b, (inner + 1) * b, (inner + 1) * a))
+               for k, (a, b) in enumerate(zip(rays, rays[1:]))}
+        other, quilt = _framed_by(row, cmath.rect(1, radians(45))), {"q": tuple(row)}
+        areas = {f: _area(r) for f, r in row.items()}
+        m = _Map(_loops(count), quilt, row, aligned=False)
+        lay = m.rows
+        for _ in range(3):
+            m.press(quilt, other, areas=areas, aligned=False)
+            m.press(quilt, row, areas=areas, aligned=False)
+            assert all(abs(x - y) < 1e-5 for f in lay for a, b in zip(lay[f], m.rows[f]) for x, y in zip(a, b)), seed
+
+
+def test_an_answer_drawn_to_a_point_turns_nothing():
+    m = _Map(_loops(3), ONE, WALLS, aligned=False)
+    m.press(ONE, {f: ((0., 0.),) * 4 for f in WALLS}, areas=dict.fromkeys(WALLS, 1.), aligned=False)
+    assert len({p for row in m.rows.values() for p in row}) == 1
+
+
 @pytest.mark.parametrize("off,mark", ((0, 1), (5e-5, 1), (5e-4, -1)))
 def test_the_word_that_turns_nothing_leaves_no_mark(off, mark):
     # Alone the walls stand as they stood, or so near that Blender sees no difference: no pose of the word is left.
