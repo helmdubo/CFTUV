@@ -18,7 +18,8 @@
 - [x] **S1 Хост.** Файлы: `cftuv/debug.py`, `cftuv/__init__.py` (`bl_info["blender"]` сейчас (3, 0, 0) → (4, 5, 0)), `tests/blender/test_envelope_alpha_preview.py`, `test_envelope_debug_bridge.py`.
       Каждое свойство, у которого уходит `hasattr`, сперва проверить в живом Blender 4.5 на объекте нужного типа. Приёмка: штрихи (позиция, радиус, материал, замкнутость) равны main на `building`; Blender-тесты debug зелёные.
       Итог: `cftuv/debug.py` −72 строки; 11 дампов (`building`: Envelope 8722 штриха, Analyze 382 584; малые сцены) побайтово как main; шесть поломок красные. Тронуты ещё `tests/test_gp_bulk_write.py` (двойники v2) и `test_envelope_decal_width_live.py` (считал аннотации вместо GP).
-- [ ] **S2 Инструмент SCAFFOLD.** Файлы: `scaffold/dev/tools/scaffold_graph_debug/debug.py`, его тесты и `README.md`; версия в `scaffold/README.md`. Приёмка: та же сверка штрихов.
+- [x] **S2 Инструмент SCAFFOLD.** Файлы: `scaffold/dev/tools/scaffold_graph_debug/debug.py`, его тесты и `README.md`; версия в `scaffold/README.md`. Приёмка: та же сверка штрихов.
+      Итог: `debug.py` инструмента −103 строки; Structure Overlay на `building` (12 209 штрихов, четыре состояния: сборка, толщина 2,5 и 0,4, перевёрнутая видимость) побайтово как main; четыре поломки пойманы. `bl_info` инструмента тоже (4, 5, 0).
 - [ ] **S3 Тексты.** Заголовки тестов `tests/blender/*` с «4.1» и «4.3», `docs/envelope_blender_debug_setup.md`, `docs/envelope_v0_debug_bridge.md`, `README.md`, `tools/install_to_blender.ps1` (пример версии).
       Приёмка: поиск «Blender 4.0–4.4» находит только датированные записи; список оставшихся — в отчёте.
 

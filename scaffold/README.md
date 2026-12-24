@@ -125,7 +125,7 @@ bl_info = {
     "name": "Scaffold",
     "author": "...",
     "version": (0, 1, 0),
-    "blender": (4, 0, 0),
+    "blender": (4, 5, 0),
     "category": "UV",
     "description": "Structural UV for architectural meshes",
     "location": "UV Editor > Sidebar > Scaffold",
