@@ -19,6 +19,7 @@ from cftuv.debug import (
     _GP_V3_RADIUS_PER_PIXEL,
     GreasePencilDebugWriter,
     _GpStrokeBatch,
+    _clear_gp_layer,
     _write_gp_strokes,
 )
 from cftuv.envelope_debug_renderer import _exact_float
@@ -158,6 +159,46 @@ def test_stroke_count_adds_the_pending_strokes_to_the_written_ones():
     writer._batch.add(fresh, [_point(0, 0, 0), _point(1, 0, 0)], 0)
 
     assert writer.stroke_count() == 3
+
+
+class _Frames(list):
+    """Кадры слоя: снять завершающий Blender 4.5 не может, поэтому такая попытка роняет тест, а не крутит цикл."""
+
+    def remove(self, frame_number):
+        frame = next(item for item in self if item.frame_number == frame_number)
+        if frame.drawing is None:
+            pytest.fail("remove() of an end frame")
+        super().remove(frame)
+
+
+def _layers(*rows):
+    data = SimpleNamespace(layers=[])
+    for row in rows:
+        frames = _Frames(SimpleNamespace(frame_number=n, drawing=_V3Drawing() if drawn else None) for n, drawn in enumerate(row))
+        data.layers.append(SimpleNamespace(id_data=data, frames=frames))
+    return data.layers
+
+
+@pytest.mark.parametrize("rows", [
+    [(True, False)],
+    [(True, False, True)],
+    [(True,), (True, False)],  # в соседнем слое: снятие кадров первого портит и его
+])
+def test_clearing_beside_an_end_frame_is_a_named_failure_that_removes_nothing(rows):
+    layers = _layers(*rows)
+
+    with pytest.raises(RuntimeError, match="object has an end frame"):
+        _clear_gp_layer(layers[0])
+
+    assert [len(layer.frames) for layer in layers] == [len(row) for row in rows]
+
+
+def test_clearing_a_layer_without_an_end_frame_leaves_no_frames_in_it_alone():
+    layers = _layers((True, True, True), (True,))
+
+    _clear_gp_layer(layers[0])
+
+    assert [len(layer.frames) for layer in layers] == [0, 1]
 
 
 def test_empty_batch_writes_nothing():
