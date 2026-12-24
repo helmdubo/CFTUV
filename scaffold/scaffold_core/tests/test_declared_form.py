@@ -23,14 +23,13 @@ from scaffold_core.layer_4_features.form import declared_forms, form_relations
 from scaffold_core.layer_4_features.model import BevelEvidenceSource, FeatureKind, FeatureOptions
 from scaffold_core.layer_5_runtime import skeleton
 from scaffold_core.layer_5_runtime.conformal import solve_conformal
-from scaffold_core.layer_5_runtime.islands import build_islands, seam_rigidity
-from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
+from scaffold_core.layer_5_runtime.islands import build_islands
 from scaffold_core.layer_5_runtime.uv_quality import measure_uv_quality
 from scaffold_core.pipeline.bevel_binding import bind_bevels
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.quilt_plan import solve_quilts
 from scaffold_core.tests.fixtures.bevel_patches import make_marked_cut_ring_source
-from scaffold_core.tests.fixtures.planning import plan_quilts
+from scaffold_core.tests.fixtures.planning import measured, plan_quilts, run_skeleton_solve
 from scaffold_core.tests.fixtures.strip_patches import (
     _mesh, make_cut_annulus_source, make_flat_strip_with_flaps_source, make_ring_sector_between_quads_source,
     make_ring_sector_between_quads_with_band_source,
@@ -57,7 +56,7 @@ def test_rows_are_asked_only_of_a_sheet_without_a_declared_form(make):
     for straighten in (False, True):
         ctx, asked = _features(make(), straighten), set()
         islands = skeleton.build_island_skeletons(
-            ctx, build_islands(ctx), form_relations(ctx), seam_rigidity(ctx),
+            ctx, build_islands(ctx, *measured(ctx)), *measured(ctx),
             row_solver=lambda s, *_: asked.add(s.island_id) or s)
         assert any(s.laid_forms for s in islands) is straighten
         assert asked == {s.island_id for s in islands if not s.laid_forms}

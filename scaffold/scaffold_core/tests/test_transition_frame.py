@@ -15,7 +15,7 @@ import pytest
 from scaffold_core.layer_5_runtime.transition_frame import develop_transition
 from scaffold_core.layer_5_runtime.islands import STITCH_TRANSITION_INVALID, StitchOutcome, build_islands
 from scaffold_core.pipeline.quilt_plan import solve_quilts
-from scaffold_core.tests.fixtures.planning import plan_quilts
+from scaffold_core.tests.fixtures.planning import measured, plan_quilts
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.test_fillet_order import _corner
 from scaffold_core.tests.test_frame_closures import _facade
@@ -42,7 +42,7 @@ def test_reentrant_tab_hits_strip_or_far_host_after_development(x, hit, requeste
     context = _context(_mesh("tab", points, faces, (("b1", "t1"), ("b7", "t7"))))
     if requested:
         context = _with_requests(context)
-    assembly = build_islands(context, transitions=context.feature_snapshot.transitions)
+    assembly = build_islands(context, *measured(context), transitions=context.feature_snapshot.transitions)
     assert len(assembly.islands) == (2 if hit else 1)
     assert all(d.overlap_checked and not d.gate_bypassed for d in assembly.decisions)
     if hit:
@@ -54,7 +54,7 @@ def test_reentrant_tab_hits_strip_or_far_host_after_development(x, hit, requeste
 def test_stale_candidate_must_still_pass_all_face_metrics_under_join():
     transition, = _corner(3.).feature_snapshot.transitions
     context = _with_requests(_corner(3., twist=.05))
-    assembly = build_islands(context, transitions=(transition,))
+    assembly = build_islands(context, *measured(context), transitions=(transition,))
     assert len(assembly.islands) == 3
     assert all(d.outcome is StitchOutcome.FRAME_BARRIER and d.reason == STITCH_TRANSITION_INVALID
                for d in assembly.decisions)
@@ -74,7 +74,7 @@ def test_a_rail_requires_one_host_per_supplied_occurrence():
     context = _with_requests(_corner(3.))
     transition, = context.feature_snapshot.transitions
     broken = replace(transition, rail_a_supports=transition.rail_a_supports + transition.rail_b_supports)
-    assembly = build_islands(context, transitions=(broken,))
+    assembly = build_islands(context, *measured(context), transitions=(broken,))
     assert len(assembly.islands) == 3
     assert all(d.reason == STITCH_TRANSITION_INVALID for d in assembly.decisions)
 

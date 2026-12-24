@@ -16,7 +16,7 @@ from scaffold_core.layer_5_runtime import islands, pins, skeleton
 from scaffold_core.pipeline import quilt_plan
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.tests.fixtures.panel_rings import rounded_wall
-from scaffold_core.tests.fixtures.planning import plan_quilts
+from scaffold_core.tests.fixtures.planning import measured, plan_quilts
 from scaffold_core.tests.test_bevel_joins import _corner, _cross, _curved_input
 from scaffold_core.tests.test_profile_rails import _ring
 from scaffold_core.tests.test_relief_stations import wall
@@ -157,7 +157,7 @@ def test_reveal_cuts_are_verified_even_if_neither_side_is_on_the_outer_island():
 
 def test_a_wall_cannot_lose_its_skeleton_or_its_axis_proof(monkeypatch):
     plan = plan_quilts(_single_defect())
-    result = pins.solve_quilt_topology(plan.context, plan.topology)
+    result = pins.solve_quilt_topology(plan.context, plan.topology, *measured(plan.context))
     wall, = (s for s in result.skeletons if s.island_id in plan.walls)
     for frames in ((), (replace(wall, axis_a=replace(wall.axis_a, contradiction_by_run={"run": True})),)):
         monkeypatch.setattr(quilt_plan, "solve_quilt_topology", lambda *a, **kw: replace(result, skeletons=frames))
@@ -171,18 +171,22 @@ def _rounded_wall():
     return run_pass_3_filters(features, FilterOptions((0., 0., 1.))), None
 
 
-@pytest.mark.parametrize("source, reached", (
-    (_cross, lambda plan: plan.binding.joined_junctions),
+@pytest.mark.parametrize("source, reached, overlay", (
+    (_cross, lambda plan: plan.binding.joined_junctions, 1),
     (lambda: (_walls(), None), lambda plan: [d for d in plan.context.filter_snapshot.diagnostics
-                                            if d.code == "WALL_BELT_ANGLE_DEFECT"]),
-    (_rounded_wall, lambda plan: [p for p in plan.accepted if p.scope.kind == "PANEL_RING"]),
-), ids=("bevel junction", "wall belt", "ring of panels"))
-def test_a_press_reads_the_rigidity_of_the_seams_once(source, reached, monkeypatch):
-    """Every planner that needs it is on the way; the reading is that of the press and the solve is handed it."""
+                                            if d.code == "WALL_BELT_ANGLE_DEFECT"], 1),
+    (_rounded_wall, lambda plan: [p for p in plan.accepted if p.scope.kind == "PANEL_RING"], 0),
+    (lambda: (wall(amplitude=0.), None), lambda plan: plan.route == "PASS_3", 0),
+), ids=("bevel junction", "wall belt", "ring of panels", "plain"))
+def test_a_press_reads_the_rigidity_of_the_seams_once(source, reached, overlay, monkeypatch):
+    """Every planner that needs it is on the way; the reading is that of the press and the solve is handed it.
+    The overlay stops at prepare_quilts: it pays for the reading only where a bevel or a damaged belt asks."""
     context, binding = source()
     reads = []
     monkeypatch.setattr(islands, "_planar_patch_ids", lambda g, _real=islands._planar_patch_ids: reads.append(g) or _real(g))
-    plan = quilt_plan.assemble_quilts(quilt_plan.prepare_quilts(context, binding))
+    prepared = quilt_plan.prepare_quilts(context, binding)
+    assert len(reads) == overlay
+    plan = quilt_plan.assemble_quilts(prepared)
     assert reached(plan)
     quilt_plan.solve_quilts(plan, structural_rows=True)
     assert len(reads) == 1

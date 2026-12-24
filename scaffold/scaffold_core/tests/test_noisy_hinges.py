@@ -17,6 +17,7 @@ from dev.tools.scaffold_graph_debug.snapshot_io import load_source_snapshot
 from scaffold_core.layer_5_runtime.islands import StitchOutcome, build_islands, seam_rigidity
 from scaffold_core.layer_5_runtime.transition_frame import develop_fold
 from scaffold_core.pipeline.passes import run_pass_3_filters
+from scaffold_core.tests.fixtures.planning import measured
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.test_transition_constraints import _context
 from scaffold_core.user_filters.model import FilterOptions
@@ -45,7 +46,7 @@ def test_complete_hinges_and_predicted_joins_on_float32_ring(rows, seed, microns
     ctx = _ring(rows, microns, seed, offset)
     hinges = seam_rigidity(ctx).straight_chain_ids
     assert all(a.chain_id in hinges for a in ctx.relation_snapshot.patch_adjacencies.values())
-    assembly = build_islands(ctx, transitions=ctx.feature_snapshot.transitions)
+    assembly = build_islands(ctx, *measured(ctx), transitions=ctx.feature_snapshot.transitions)
     island, = assembly.islands
     assert len(island.patch_ids) == 4 and len(island.tree_chain_ids) == 3
     assert all(d.overlap_checked for d in assembly.decisions if d.accepted)
@@ -57,7 +58,7 @@ def test_complete_hinges_and_predicted_joins_on_float32_ring(rows, seed, microns
 @pytest.mark.parametrize('rows', (2, 4, 8, 16))
 def test_millimetre_perturbation_does_not_receive_a_hinge_certificate(rows):
     ctx = _ring(rows, 1000, 61)
-    assembly = build_islands(ctx, transitions=ctx.feature_snapshot.transitions)
+    assembly = build_islands(ctx, *measured(ctx), transitions=ctx.feature_snapshot.transitions)
     assert len(assembly.islands) > 1
     assert any(d.outcome in (StitchOutcome.FRAME_BARRIER, StitchOutcome.GATE) for d in assembly.decisions)
 
@@ -68,7 +69,7 @@ def test_structurally_straight_hinge_still_needs_station_proof_on_the_narrow_sid
               for i, (x, y) in enumerate(((-1., 0.), (.0001 if j == 1 else 0., 0.), (0., depth)))}
     faces = [(f'{i}.{j}', f'{i+1}.{j}', f'{i+1}.{j+1}', f'{i}.{j+1}') for j in (0, 1) for i in (0, 1)]
     ctx = _context(_mesh('narrow', points, faces, (('1.0', '1.1'), ('1.1', '1.2'))))
-    d, = build_islands(ctx, transitions=ctx.feature_snapshot.transitions).decisions
+    d, = build_islands(ctx, *measured(ctx), transitions=ctx.feature_snapshot.transitions).decisions
     assert d.chain_id in seam_rigidity(ctx).straight_chain_ids
     if depth == 1.:
         assert d.accepted and d.overlap_checked
@@ -107,7 +108,7 @@ def test_a_shallow_extrusion_inside_the_plane_budget_uses_the_ordinary_frame():
     points = {f'{j}.{i}': (x, y, j*3.) for i, (x, y) in enumerate(path) for j in (0, 1)}
     faces = [(f'0.{i}', f'0.{i+1}', f'1.{i+1}', f'1.{i}') for i in range(4)]
     ctx = _context(_mesh('wall', points, faces, (('0.1', '1.1'), ('0.3', '1.3'))))
-    assembly = build_islands(ctx, transitions=ctx.feature_snapshot.transitions)
+    assembly = build_islands(ctx, *measured(ctx), transitions=ctx.feature_snapshot.transitions)
     island, = assembly.islands
     assert island.frame is None
     assert not assembly.transfer_refusals
@@ -115,7 +116,7 @@ def test_a_shallow_extrusion_inside_the_plane_budget_uses_the_ordinary_frame():
 
 def _contacts(ctx, up=None):
     ctx = run_pass_3_filters(ctx, FilterOptions(world_up=up))
-    return build_islands(ctx, transitions=ctx.feature_snapshot.transitions).decisions
+    return build_islands(ctx, *measured(ctx), transitions=ctx.feature_snapshot.transitions).decisions
 
 
 @pytest.mark.parametrize('rows', (1, 4, 16))

@@ -15,7 +15,7 @@ from scaffold_core.pipeline.passes import run_pass_3_filters
 from scaffold_core.pipeline.quilt_plan import solve_quilts
 from scaffold_core.pipeline.display.uv_graph import build_uv_graph
 from scaffold_core.tests.fixtures.perforated_wall import ROTATED_UP, make_perforated_wall_source
-from scaffold_core.tests.fixtures.planning import plan_quilts
+from scaffold_core.tests.fixtures.planning import measured, plan_quilts
 from scaffold_core.tests.test_transition_constraints import _context
 from scaffold_core.tests.test_window_transitions import _wall
 from scaffold_core.user_filters.model import FilterOptions
@@ -64,7 +64,7 @@ def test_reading_before_an_interior_slit_cannot_develop_across_its_cut():
     old, = _wall().feature_snapshot.transitions
     current = _wall(slit=True)
     assert not current.feature_snapshot.transitions
-    assembly = islands.build_islands(current, transitions=(old,))
+    assembly = islands.build_islands(current, *measured(current), transitions=(old,))
     assert assembly.transfer_refusals == ((old.patch_id, 'METRIC_OR_WINDING'),)
     assert all(not q.frame or not q.frame.developments for q in assembly.islands)
 

@@ -10,9 +10,10 @@ from dataclasses import FrozenInstanceError, replace
 
 import pytest
 
-from scaffold_core.layer_5_runtime.pins import PinChange, run_skeleton_solve
+from scaffold_core.layer_5_runtime.pins import PinChange
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.cylinder_tube import make_segmented_cylinder_tube_without_caps_with_one_seam_source
+from scaffold_core.tests.fixtures.planning import run_skeleton_solve
 from scaffold_core.tests.fixtures.run_corner_sheets import _sheet, make_folded_cut_corner_source
 from scaffold_core.tests.test_layer_5_runtime import _solve
 from scaffold_core.tests.test_structural_rows import _notch

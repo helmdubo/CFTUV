@@ -40,10 +40,10 @@ from scaffold_core.layer_4_features.model import (
     StripSide,
 )
 from scaffold_core.layer_5_runtime.islands import STITCH_LEAVING_STRIP_REASON
-from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.layer_5_runtime.skeleton import STRIP_LAYOUT
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features
 from scaffold_core.tests.fixtures.cylinder_tube import make_cylinder_tube_without_caps_with_one_seam_source
+from scaffold_core.tests.fixtures.planning import run_skeleton_solve
 from scaffold_core.tests.fixtures.strip_patches import (
     make_annulus_with_tab_source,
     make_cut_annulus_source,

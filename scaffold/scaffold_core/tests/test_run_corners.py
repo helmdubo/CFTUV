@@ -18,9 +18,9 @@ from scaffold_core.layer_3_relations.roundoff import ANGLE_TOLERANCE
 from scaffold_core.layer_3_relations.model import PatchChainEndpointRole, RunCornerKind, RunCornerRelation
 from scaffold_core.layer_3_relations.roundoff import angle_kind
 from scaffold_core.layer_3_relations.run_corners import build_run_bridged_corner_relations, build_run_corner_relations
-from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.cylinder_tube import make_cylinder_tube_without_caps_with_one_seam_source
+from scaffold_core.tests.fixtures.planning import run_skeleton_solve
 from scaffold_core.tests.fixtures.run_corner_sheets import (
     make_cut_corner_rectangle_source,
     make_flat_l_sheet_source,

@@ -177,11 +177,13 @@ def _check_rollback(name, mode, with_uv, fault, *, stale=None):
     if stale:
         # Bypass the operator's mesh sync so the writer sees the dirty indices.
         from scaffold_core.layer_0_source.blender_io import read_source_mesh_from_blender
+        from scaffold_core.layer_5_runtime.islands import seam_rigidity
         from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
         from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 
         source = read_source_mesh_from_blender(bpy.context)
-        result = run_skeleton_solve(run_pass_1_relations(run_pass_0(source)))
+        context = run_pass_1_relations(run_pass_0(source))
+        result = run_skeleton_solve(context, seam_rigidity(context))
         bm = bmesh.from_edit_mesh(obj.data)
         bm.faces.ensure_lookup_table()
         if stale == "swapped":

@@ -466,6 +466,7 @@ def _replay(capture: Path, straighten_strips: bool = False, world_up=None):
     sys.path.insert(0, str(REPO_ROOT))
     from dev.tools.scaffold_graph_debug.snapshot_io import load_source_snapshot
     from scaffold_core.layer_4_features.model import FeatureOptions
+    from scaffold_core.layer_5_runtime.islands import seam_rigidity
     from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
     from scaffold_core.pipeline.passes import (
         run_pass_0,
@@ -480,7 +481,7 @@ def _replay(capture: Path, straighten_strips: bool = False, world_up=None):
         FeatureOptions(straighten_strips=straighten_strips),
     )
     context = run_pass_3_filters(context, FilterOptions(world_up=world_up))
-    return context, run_skeleton_solve(context)
+    return context, run_skeleton_solve(context, seam_rigidity(context))
 
 
 def _reference_corners(reference):

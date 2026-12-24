@@ -24,7 +24,7 @@ from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.seam_plan import cycle_proposals, framed_patch_ids
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.tests.fixtures.panel_rings import box, figure_eight, hanging_fin, rounded_wall
-from scaffold_core.tests.fixtures.planning import plan_quilts
+from scaffold_core.tests.fixtures.planning import measured, plan_quilts
 from scaffold_core.tests.test_bevel_joins import _curved_input
 from scaffold_core.tests.test_fillet_order import _corner
 from scaffold_core.tests.test_transition_constraints import _context
@@ -88,7 +88,7 @@ def test_walls_are_frameless_and_ends_rigid(variant, value):
     plan, names, _ = _plan(variant, value)
     rigidity, structure = seam_rigidity(plan.context), inspect_chain_structure(plan.context)
     rigid = rigidity.planar_patch_ids - rigidity.warped_patch_ids
-    framed = framed_patch_ids(rigidity, structure)
+    framed = framed_patch_ids(structure)
     walls, panels = ({p for p, n in names.items() if n in group} for group in (WALLS, PANELS))
     assert len(walls) >= 1 + (variant != "box") and len(panels) >= 2
     assert not walls & framed and panels <= rigid
@@ -251,7 +251,7 @@ def test_without_the_filter_there_is_no_ring_of_panels(variant, value):
     assert _ring(plan) is None and len(pieces) == 1
     structure = inspect_chain_structure(plan.context)
     cycles = {p.evidence.cut for p in plan.accepted if p.scope.kind == "CYCLE_CUT"}
-    plain = build_islands(plan.context, transitions=structure.transitions, openings=cycles)
+    plain = build_islands(plan.context, *measured(plan.context), transitions=structure.transitions, openings=cycles)
     assert [(d.chain_id, d.outcome, d.reason) for d in plan.topology.assembly.decisions] == [
         (d.chain_id, d.outcome, d.reason) for d in plain.decisions]
     assert [q.patch_ids for q in plan.topology.assembly.islands] == [q.patch_ids for q in plain.islands]
@@ -263,7 +263,7 @@ def test_a_panel_hanging_on_a_bridge_is_no_ring_and_no_keeper(height):
     plan, names, pieces = _plan("fin", False, height=height)
     structure = inspect_chain_structure(plan.context)
     cycles = {p.evidence.cut for p in plan.accepted if p.scope.kind == "CYCLE_CUT"}
-    plain = build_islands(plan.context, transitions=structure.transitions, openings=cycles)
+    plain = build_islands(plan.context, *measured(plan.context), transitions=structure.transitions, openings=cycles)
     assert not [p for p in plan.accepted if p.scope.kind == "PANEL_RING"]
     assert [(d.chain_id, d.outcome, d.reason) for d in plan.topology.assembly.decisions] == [
         (d.chain_id, d.outcome, d.reason) for d in plain.decisions]
@@ -295,11 +295,11 @@ def test_two_rings_meeting_in_one_frameless_wall_are_no_ring_of_panels():
     plan, names, _ = _plan("eight", None)
     rigidity, structure = seam_rigidity(plan.context), inspect_chain_structure(plan.context)
     walls = {p for p, n in names.items() if n[0] in "WX"}
-    assert len(walls) == 5 and not walls & framed_patch_ids(rigidity, structure)
+    assert len(walls) == 5 and not walls & framed_patch_ids(structure)
     assert {names[p] for p in rigidity.planar_patch_ids - rigidity.warped_patch_ids} == {"P1", "P2"}
     assert _ring(plan) is None
     cycles = {p.evidence.cut for p in plan.accepted if p.scope.kind == "CYCLE_CUT"}
-    plain = build_islands(plan.context, transitions=structure.transitions, openings=cycles)
+    plain = build_islands(plan.context, *measured(plan.context), transitions=structure.transitions, openings=cycles)
     assert len(cycles) == 2 and [(d.chain_id, d.outcome, d.reason) for d in plan.topology.assembly.decisions] == [
         (d.chain_id, d.outcome, d.reason) for d in plain.decisions]
     assert [q.patch_ids for q in plan.topology.assembly.islands] == [q.patch_ids for q in plain.islands]

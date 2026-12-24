@@ -71,8 +71,9 @@ def _scaffold(*, bevels=False, inspection=False, graph=False, bands=False):
         from scaffold_core.layer_0_source.marks import APART_ATTRIBUTE
         from scaffold_core.pipeline.bevel_binding import bevel_index, bind_bevels
         from scaffold_core.pipeline.bevel_joins import bevel_proposals
+        from scaffold_core.layer_5_runtime.islands import seam_rigidity
         api.apart_attribute = APART_ATTRIBUTE
-        api.bevel_index, api.check_bevel_scope = bevel_index, bevel_proposals
+        api.bevel_index, api.check_bevel_scope, api.rigidity = bevel_index, bevel_proposals, seam_rigidity
         api.mark, api.mark_kind, api.bind_bevels = SourceMark, SourceMarkKind, bind_bevels
         if not graph:
             return api

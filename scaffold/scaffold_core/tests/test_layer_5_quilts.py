@@ -25,7 +25,6 @@ from scaffold_core.layer_5_runtime.islands import (
     STITCH_NON_TREE_REASON,
     STITCH_SPLIT_BY_FILTER_PREFIX,
 )
-from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.layer_5_runtime.uv_transfer import (
     chart_rescale_factor,
     polygon_uv_area,
@@ -37,6 +36,7 @@ from scaffold_core.pipeline.passes import (
     run_pass_3_filters,
 )
 from scaffold_core.tests.fixtures.cylinder_tube import make_cylinder_tube_without_caps_with_one_seam_source
+from scaffold_core.tests.fixtures.planning import run_skeleton_solve
 from scaffold_core.tests.fixtures.quad_ladders import make_quad_grid_with_inner_seam_source
 from scaffold_core.user_filters.model import (
     RULE_BEVEL_WITH_ITS_SURFACES,

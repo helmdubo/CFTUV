@@ -27,7 +27,7 @@ from scaffold_core.pipeline.quilt_plan import solve_quilts
 from scaffold_core.tests.fixtures.bevel_patches import _mesh
 from scaffold_core.tests.fixtures.capped_prism import make_capped_decagon_prism_odd_strips_source
 from scaffold_core.tests.fixtures.perforated_wall import make_perforated_wall_source
-from scaffold_core.tests.fixtures.planning import plan_quilts
+from scaffold_core.tests.fixtures.planning import plan_quilts, run_skeleton_solve
 from scaffold_core.tests.fixtures.quad_ladders import make_quad_grid_with_inner_seam_source
 from scaffold_core.tests.fixtures.run_corner_sheets import _sheet
 from scaffold_core.tests.test_bevel_joins import _orders
@@ -1116,8 +1116,8 @@ def test_the_strip_that_a_wall_cut_develops_names_every_side_with_the_word(make)
     cut = "chain:e_b0_t0"
     bare, marked = (_local(source) for source in (make(), _word_on_all(make())))
     lines = marked.filter_snapshot.lines
-    assert lines and not bare.filter_snapshot.lines and pins.run_skeleton_solve(marked).line_outcomes
-    result, plain = (pins.run_skeleton_solve(context, developable_cut=cut) for context in (marked, bare))
+    assert lines and not bare.filter_snapshot.lines and run_skeleton_solve(marked).line_outcomes
+    result, plain = (run_skeleton_solve(context, developable_cut=cut) for context in (marked, bare))
     assert [skeleton.frame for skeleton in result.skeletons] == ["DEVELOPED_STRIP"]
     assert result.vertices and result.constraints == plain.constraints and replace(result, line_outcomes=()) == plain
     island, = {skeleton.island_id for skeleton in result.skeletons}

@@ -22,7 +22,7 @@ from scaffold_core.pipeline.loop_outline import projected_winding
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.quilt_plan import solve_quilts
 from scaffold_core.pipeline.wall_belts import _cycles, wall_belt_islands, wall_proposals
-from scaffold_core.tests.fixtures.planning import plan_quilts, plan_wall_belts
+from scaffold_core.tests.fixtures.planning import measured, plan_quilts, plan_wall_belts
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.test_lattice_invariance import without_step
 from scaffold_core.tests.test_seam_plan import _belt
@@ -90,7 +90,7 @@ def test_separate_the_damaged_ring_only(reverse):
     assert {d.chain_id for d in trial.filter_snapshot.directives} == belt.rails | belt.contacts
     assert {d.chain_id for d in trial.filter_snapshot.directives
             if d.kind is SeamDirectiveKind.JOIN} == belt.rails - {belt.cut}
-    result = build_islands(trial)
+    result = build_islands(trial, *measured(trial))
     assert len(result.islands) == 2
     accepted = {d.chain_id for d in result.decisions if d.accepted}
     assert accepted & belt.rails == belt.rails - {belt.cut}
@@ -104,8 +104,7 @@ def test_separate_the_damaged_ring_only(reverse):
 @pytest.mark.parametrize("options", [{"bridge": False}, {"offsets": (0.,) * 4}])
 def test_no_opening_or_an_intact_ring_needs_no_inspection(options):
     c = _walls(**options)
-    with patch("scaffold_core.pipeline.wall_belts.inspect_chain_structure", side_effect=AssertionError):
-        assert plan_wall_belts(c) == (c, ())
+    assert plan_wall_belts(c) == (c, ()) and not list(wall_proposals(c, None))  # the structure is not read
 
 
 def test_no_arbitrary_cut_when_defects_tie():
@@ -133,7 +132,7 @@ def test_opening_must_remove_all_required_hinge_defects(offsets):
     refusal, = [d for d in plan.filter_snapshot.diagnostics if d.code == "WALL_BELT_ANGLE_DEFECT"]
     assert c.geometry_facts.chain_facts[refusal.evidence["cut"]].source_vertex_run[1] == "a31"
     assert len(refusal.evidence["blocked_rails"]) == sum(v > 0 for v in offsets) - 1
-    decisions = {d.chain_id: d for d in build_islands(plan).decisions}
+    decisions = {d.chain_id: d for d in build_islands(plan, *measured(plan)).decisions}
     assert all(not decisions[k].accepted for k in refusal.evidence["blocked_rails"])
     if 0. in offsets:
         clean, = (k for k in decisions if c.geometry_facts.chain_facts[k].source_vertex_run[1] == "a21")
@@ -158,11 +157,11 @@ def test_an_actual_rigid_overlap_refusal_prevents_acceptance():
     options = dict(recess=False, offsets=(.04, 0., 0., 0.))
     c = _walls(**options, lip=tuple((i - 3.5, 4.) for i in range(8)))
     trial, belts = plan_wall_belts(c)
-    assert wall_belt_islands(belts, build_islands(trial))
+    assert wall_belt_islands(belts, build_islands(trial, *measured(trial)))
     altered = _walls(**options, lip=((2., 4.), (2., 5.), (5., 5.), (5., 3.),
                                      (4.5, 3.), (4.5, 4.5), (3., 4.5), (3., 4.)))
     assert altered.topology_snapshot.chains == trial.topology_snapshot.chains
-    solved = build_islands(replace(altered, filter_snapshot=trial.filter_snapshot))
+    solved = build_islands(replace(altered, filter_snapshot=trial.filter_snapshot), *measured(altered))
     refused, = (d for d in solved.decisions if d.reason == "would overlap the island")
     assert refused.directive.kind is SeamDirectiveKind.JOIN and refused.overlap_checked
     assert set(refused.overlap_patch_ids) == {refused.first_patch_id, refused.second_patch_id}
@@ -173,7 +172,7 @@ def test_an_actual_rigid_overlap_refusal_prevents_acceptance():
 def test_inconsistent_assembly_or_a_broken_partner_rejects_the_trial():
     trial, belts = plan_wall_belts(_single_defect())
     belt, = belts
-    assembly = build_islands(trial)
+    assembly = build_islands(trial, *measured(trial))
     contact = next(iter(belt.contacts))
     changed = tuple(replace(d, accepted=True) if d.chain_id == contact else d for d in assembly.decisions)
     with pytest.raises(ValueError, match="WALL_BELT_STITCH_DELTA"):
@@ -187,13 +186,13 @@ def test_recognition_uses_g2_internal_stations_before_assembly():
     context = _walls()
     with patch("scaffold_core.layer_5_runtime.islands.build_islands", side_effect=AssertionError), \
             patch("scaffold_core.layer_5_runtime.pins.run_skeleton_solve", side_effect=AssertionError):
-        band = next(wall_proposals(context)).evidence
+        band = next(wall_proposals(context, inspect_chain_structure(context))).evidence
     geometry = context.geometry_facts
     vertices = dict(geometry.vertex_facts)
     key, = (vid for vid, v in context.topology_snapshot.vertices.items() if "a31" in v.source_vertex_ids)
     vertices[key] = replace(vertices[key], angle_defect=0.)
     revised = replace(context, geometry_facts=replace(geometry, vertex_facts=vertices))
-    other = next(wall_proposals(revised)).evidence
+    other = next(wall_proposals(revised, inspect_chain_structure(revised))).evidence
     assert band.cut != other.cut
     assert geometry.chain_facts[other.cut].source_vertex_run[1] == "a21"
 
@@ -441,7 +440,7 @@ def test_a_reveal_between_apertures_stays_off_both_wall_paths():
     c = _single_defect(reveal=True)
     trial, belts = plan_wall_belts(c)
     belt, = belts
-    assembly = build_islands(trial)
+    assembly = build_islands(trial, *measured(trial))
     assert wall_belt_islands(belts, assembly)
     reveal = set(c.topology_snapshot.patches) - belt.members - belt.inner_members
     assert len(reveal) == 1

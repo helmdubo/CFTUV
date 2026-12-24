@@ -17,7 +17,7 @@ from scaffold_core.layer_5_runtime.quilt_fill import _keeps_station
 from scaffold_core.pipeline.relief_stations import (
     _BANK, _CLEAN, _RULING, _bounded_stations, _integrate, apply_stations, plan_stations,
 )
-from scaffold_core.tests.fixtures.planning import plan_quilts
+from scaffold_core.tests.fixtures.planning import measured, plan_quilts
 from scaffold_core.tests.fixtures.strip_patches import _mesh
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features
 from scaffold_core.layer_4_features.model import FeatureOptions
@@ -79,7 +79,7 @@ def test_shared_stations_use_clean_steps_across_cuts(straighten, reverse, unit):
 
 def test_graph_shows_the_two_measured_border_spans_only_after_station_transfer():
     plan = plan_quilts(wall())
-    before = solve_quilt_topology(plan.context, plan.topology)
+    before = solve_quilt_topology(plan.context, plan.topology, *measured(plan.context))
     after, _ = solve_quilts(plan, structural_rows=True)
     for result, state in ((before, "REQUESTED"), (after, "APPLIED")):
         graph = build_uv_graph(plan.context, None, result, quilt_plan=plan)
@@ -151,7 +151,7 @@ def test_locally_feasible_steps_can_still_fail_to_reach_the_other_end(span):
 @pytest.mark.parametrize("stale", ["cut", "site", "guide"])
 def test_stale_or_conflicting_support_declines_entire_family(stale):
     plan = plan_quilts(wall())
-    before = solve_quilt_topology(plan.context, plan.topology)
+    before = solve_quilt_topology(plan.context, plan.topology, *measured(plan.context))
     if stale == "cut":
         before = replace(before, uv_cut_chain_ids=())
     elif stale == "site":
@@ -167,7 +167,7 @@ def test_stale_or_conflicting_support_declines_entire_family(stale):
 def test_a_row_of_the_solve_gives_way_to_the_stations():
     """The stations replace every pin of their quilts, the aligned ones too. One row once left the whole relief out."""
     plan = plan_quilts(wall())
-    before = solve_quilt_topology(plan.context, plan.topology)
+    before = solve_quilt_topology(plan.context, plan.topology, *measured(plan.context))
     expected, _ = apply_stations(plan.context, before, plan.station_plans)
     first, *rest = before.constraints
     rowed = replace(before, constraints=(replace(first, rows_a=("row",), rows_b=("row",)), *rest))

@@ -20,7 +20,7 @@ from scaffold_core.pipeline.height_layout import make_height_layout
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.profile_rails import apply_profile_rails
 from scaffold_core.pipeline.quilt_plan import solve_quilts
-from scaffold_core.tests.fixtures.planning import plan_quilts
+from scaffold_core.tests.fixtures.planning import measured, plan_quilts
 from scaffold_core.tests.fixtures.strip_patches import _mesh
 from scaffold_core.tests.test_bevel_joins import _corner, _curved_input
 from scaffold_core.tests.test_height_layout import _belt, _matrix, _mesh as _layout_mesh, _result
@@ -92,7 +92,7 @@ def test_an_independent_bevel_preserves_all_profile_proposals_pins_and_coordinat
 def test_a_stale_profile_family_does_not_cancel_another_shell(stale):
     context, _ = _combine((_ring(), None), (_ring(), None))
     plan = plan_quilts(context)
-    solved = solve_quilt_topology(plan.context, plan.topology, structural_rows=True)
+    solved = solve_quilt_topology(plan.context, plan.topology, *measured(plan.context), structural_rows=True)
     baseline, _ = apply_profile_rails(plan.context, solved, plan.profiles)
     victim = plan.profiles.proposals[-1]
     if stale == "OCCURRENCE_MISMATCH":
@@ -134,7 +134,7 @@ def test_bevel_intent_and_inspection_share_one_pre_cut_graph():
           patch.object(quilt_plan, "build_islands", wraps=quilt_plan.build_islands) as build):
         prepared = quilt_plan.prepare_quilts(context, binding)
         build.assert_not_called()
-        join.assert_called_once_with(context, binding, structure=prepared.structure, rigidity=prepared.rigidity)
+        join.assert_called_once_with(context, binding, prepared.structure.rigidity, structure=prepared.structure)
         plan = quilt_plan.assemble_quilts(prepared)
         assert plan.structure is prepared.structure and plan.belt
         result, _ = solve_quilts(plan, structural_rows=True)
@@ -148,8 +148,7 @@ def test_two_buildings_and_a_slope_use_one_structure_and_one_assembly():
     context, _ = _combine((_single_defect().source_snapshot, None), (_single_defect(reverse=True).source_snapshot, None),
                           (_pitch().source_snapshot, None))
     with (patch.object(quilt_plan, "inspect_chain_structure", wraps=quilt_plan.inspect_chain_structure) as structure,
-          patch.object(quilt_plan, "build_islands", wraps=quilt_plan.build_islands) as build,
-          patch("scaffold_core.pipeline.wall_belts.inspect_chain_structure", side_effect=AssertionError)):
+          patch.object(quilt_plan, "build_islands", wraps=quilt_plan.build_islands) as build):
         plan = plan_quilts(context)
         result, _ = solve_quilts(plan, structural_rows=True)
     assert structure.call_count == build.call_count == 1 and plan.structure is not None
@@ -199,7 +198,7 @@ def test_independent_inclined_ends_move_only_their_own_provisional_opening():
         assert cut.outer_cuts <= set(plan.topology.uv_cut_chain_ids)
         assert cut.rejoined <= plan.topology.stitched_chain_ids
     # An opening that moved is no opening any more: its seam is sewn in its own turn, not last.
-    assert plan.topology.assembly == build_islands(plan.context, transitions=plan.structure.transitions)
+    assert plan.topology.assembly == build_islands(plan.context, *measured(plan.context), transitions=plan.structure.transitions)
     solve_quilts(plan, structural_rows=True)
 
 

@@ -12,13 +12,12 @@ from pathlib import Path
 
 import pytest
 
-from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.pipeline.display.chain_relations import patch_chain_roles
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.display.spines import surface_spines
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features
 from scaffold_core.pipeline.display.uv_graph import build_uv_graph
-from scaffold_core.tests.fixtures.planning import plan_belt_cut, plan_bevel_joins
+from scaffold_core.tests.fixtures.planning import plan_belt_cut, plan_bevel_joins, run_skeleton_solve
 from scaffold_core.tests.fixtures.strip_patches import _mesh
 from scaffold_core.tests.test_bevel_joins import _curved_input
 

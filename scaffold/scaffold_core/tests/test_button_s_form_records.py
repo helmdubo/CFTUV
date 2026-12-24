@@ -23,10 +23,9 @@ from scaffold_core.layer_3_relations.model import RunCornerKind
 from scaffold_core.layer_4_features.form import form_relations
 from scaffold_core.layer_4_features.model import FeatureOptions
 from scaffold_core.layer_5_runtime import islands
-from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.quilt_plan import solve_quilts
-from scaffold_core.tests.fixtures.planning import plan_quilts
+from scaffold_core.tests.fixtures.planning import plan_quilts, run_skeleton_solve
 from scaffold_core.tests.fixtures.strip_patches import _mesh
 from scaffold_core.tests.fixtures.strip_patches import (
     make_ring_sector_between_quads_source, make_ring_sector_between_quads_with_band_source,

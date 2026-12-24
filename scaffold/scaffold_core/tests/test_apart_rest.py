@@ -15,7 +15,8 @@ from itertools import product
 
 import pytest
 
-from scaffold_core.layer_5_runtime.islands import StitchOutcome, build_islands
+from scaffold_core.layer_5_runtime import islands
+from scaffold_core.layer_5_runtime.islands import StitchOutcome, build_islands, seam_rigidity
 from scaffold_core.pipeline import quilt_plan
 from scaffold_core.pipeline.bevel_joins import bevel_proposals
 from scaffold_core.pipeline.display.inspection import inspect_joints
@@ -25,6 +26,7 @@ from scaffold_core.pipeline.seam_plan import resolve_seams
 from scaffold_core.pipeline.slope_bands import slope_proposals
 from scaffold_core.tests.fixtures.capped_prism import make_capped_square_prism_all_seams_source
 from scaffold_core.tests.fixtures.lattice_meshes import make_window_reveal_source
+from scaffold_core.tests.fixtures.planning import measured
 from scaffold_core.tests.fixtures.strip_patches import _mesh
 from scaffold_core.tests.test_apart_word import _meshes, _quilts, _row, _sheets, _walls, _word
 from scaffold_core.tests.test_filter_switches import PLACES, UP, _bevelled_room, _filtered, _planned, _thick_room
@@ -182,7 +184,7 @@ def test_the_word_opens_no_band_that_two_bands_refused_each_other():
 # --------------------------------------------------------------------------- how often the plan is assembled
 
 
-_ONCE = ("inspect_chain_structure", "seam_rigidity", "form_relations")
+_ONCE = ("inspect_chain_structure", "form_relations", "_planar_patch_ids")  # the last: every reading of the rigidity
 _PLANNERS = ("slope_proposals", "wall_proposals", "cycle_proposals", "build_islands")
 
 
@@ -202,7 +204,8 @@ def _counted():
 
     with pytest.MonkeyPatch.context() as patched:
         for name in _ONCE + _PLANNERS:
-            patched.setattr(quilt_plan, name, count(name, getattr(quilt_plan, name)))
+            home = islands if name == "_planar_patch_ids" else quilt_plan
+            patched.setattr(home, name, count(name, getattr(home, name)))
         yield calls, built
 
 
@@ -229,6 +232,7 @@ def test_only_a_mesh_with_the_word_is_assembled_twice(make, switches, groups, ti
     assert any(d.by_user for d in own.filter_snapshot.directives) == bool(switches)
     with _counted() as (calls, _):
         plan = _planned(context)
+        solve_quilts(plan, structural_rows=True)
     assert calls == {**dict.fromkeys(_ONCE, 1), **dict.fromkeys(_PLANNERS, times)}
     assert (replace(context, source_snapshot=source) == own) == (times == 1)
     assert (plan.topology == _planned(own).topology) == (times == 1)
@@ -263,7 +267,7 @@ def test_a_held_seam_stays_cut_unless_a_directive_decides_it():
 
     def outcome(seam, *held, kind=None):
         said = (SeamDirective(seam.chain_id, seam.first_patch_id, seam.second_patch_id, kind, "TEST"),) if kind else ()
-        decisions = build_islands(replace(context, filter_snapshot=FilterSnapshot(directives=said)), held=held).decisions
+        decisions = build_islands(replace(context, filter_snapshot=FilterSnapshot(directives=said)), *measured(context), held=held).decisions
         found, = (d for d in decisions if d.chain_id == seam.chain_id)
         assert all(d.outcome is not StitchOutcome.CUT_BEFORE_DETACH for d in decisions if d.chain_id not in held)
         return found.outcome.value
@@ -274,10 +278,10 @@ def test_a_held_seam_stays_cut_unless_a_directive_decides_it():
     assert outcome(sewn, sewn.chain_id, kind=SeamDirectiveKind.SPLIT) == "SPLIT"
     # A closure inside one quilt is held too, and nothing but it.
     grid = replace(_filtered(_grid(), None)[0], filter_snapshot=None)
-    closed = [d.chain_id for d in build_islands(grid).decisions if d.outcome is StitchOutcome.CLOSURE]
+    closed = [d.chain_id for d in build_islands(grid, *measured(grid)).decisions if d.outcome is StitchOutcome.CLOSURE]
     assert len(closed) == 4
     for chain in closed:
-        assembly = build_islands(grid, held=(chain,))
+        assembly = build_islands(grid, *measured(grid), held=(chain,))
         assert {d.chain_id: d.outcome for d in assembly.decisions if not d.accepted} == {chain: StitchOutcome.CUT_BEFORE_DETACH}
         assert len(assembly.islands) == 1
 
@@ -347,4 +351,4 @@ def test_the_check_of_one_bevel_network_reads_no_word():
     assert _refusal(prepare_quilts, own, broken) == refused
     for patch_id in own.topology_snapshot.patches:
         word = _word_on(own, patch_id)
-        assert _refusal(prepare_quilts, word, broken) == _refusal(bevel_proposals, word, broken) == refused
+        assert _refusal(prepare_quilts, word, broken) == _refusal(bevel_proposals, word, broken, seam_rigidity(word)) == refused
