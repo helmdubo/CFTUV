@@ -22,7 +22,7 @@
       Итог: `debug.py` инструмента −103 строки; Structure Overlay на `building` (12 209 штрихов, четыре состояния: сборка, толщина 2,5 и 0,4, перевёрнутая видимость) побайтово как main; четыре поломки пойманы. `bl_info` инструмента тоже (4, 5, 0).
 - [x] **S3 Тексты.** Заголовки тестов `tests/blender/*` с «4.1» и «4.3», `docs/envelope_blender_debug_setup.md`, `docs/envelope_v0_debug_bridge.md`, `README.md`, `tools/install_to_blender.ps1` (пример версии).
       Приёмка: поиск «Blender 4.0–4.4» находит только датированные записи; список оставшихся — в отчёте.
-      Итог: 11 текстов названы по 4.5; `README.md` уже был верен. Сверх списка: `docs/cftuv_architecture.md`, `docs/cftuv_reference.md` (учили обходить GPENCIL) и два комментария «Blender 4.2+» о расширениях. Остались датированные записи и три файла координатора (`G0.md`, `agent_rules/blender_boundaries.md`, `DECISIONS.md`).
+      Итог: 11 текстов; `README.md` уже был верен. Сверх списка: `docs/cftuv_architecture.md`, `docs/cftuv_reference.md`, два комментария о расширениях. Остались датированные записи и файлы координатора: `G0.md`, `agent_rules/blender_boundaries.md`, `DECISIONS.md`.
 
 ## Проверка гейта
 
