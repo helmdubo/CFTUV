@@ -1,4 +1,4 @@
-"""Blender 4.3 background smoke: движок QUEUE в Envelope-debug.
+"""Blender 4.5 background smoke: движок QUEUE в Envelope-debug.
 
 Четыре утверждения, и каждое стоит на числе, а не на виде картинки:
 

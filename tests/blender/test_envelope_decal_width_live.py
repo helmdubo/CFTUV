@@ -139,8 +139,7 @@ def _digest():
 def _datablock_counts():
     return {
         name: len(getattr(bpy.data, name))
-        for name in ("objects", "meshes", "materials", "texts", "grease_pencils", "collections")
-        if hasattr(bpy.data, name)
+        for name in ("objects", "meshes", "materials", "texts", "grease_pencils_v3", "collections")
     }
 
 
