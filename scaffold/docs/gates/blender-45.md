@@ -23,11 +23,13 @@
 - [x] **S3 Тексты.** Заголовки тестов `tests/blender/*` с «4.1» и «4.3», `docs/envelope_blender_debug_setup.md`, `docs/envelope_v0_debug_bridge.md`, `README.md`, `tools/install_to_blender.ps1` (пример версии).
       Приёмка: поиск «Blender 4.0–4.4» находит только датированные записи; список оставшихся — в отчёте.
       Итог: 11 текстов; `README.md` уже был верен. Сверх списка: `docs/cftuv_architecture.md`, `docs/cftuv_reference.md`, два комментария о расширениях. Остались датированные записи и файлы координатора: `G0.md`, `agent_rules/blender_boundaries.md`, `DECISIONS.md`.
-- [ ] **S4 Остаток (нашёл аудит кода S1–S3).** После слияния `one-caller`, отдельный PR. Файлы: `cftuv/envelope_wall_cut.py`, `scaffold_overlay.py`, `hotspot_editor.py`, `envelope_width_gpu_drag.py`, `mesh_identity.py`, `bevel_wings_blender.py`,
+- [x] **S4 Остаток (нашёл аудит кода S1–S3).** После слияния `one-caller`, отдельный PR. Файлы: `cftuv/envelope_wall_cut.py`, `scaffold_overlay.py`, `hotspot_editor.py`, `envelope_width_gpu_drag.py`, `mesh_identity.py`, `bevel_wings_blender.py`,
       `layer_0_source/blender_io.py` (чтение слова рёбер), `scaffold_graph_debug/draw_v2.py`, `tests/test_gp_bulk_write.py`, `tests/blender/test_scaffold_straight_word.py`.
       Убрать проверки свойств, которые в 4.5 есть всегда, и недостижимый отказ `WALL_CUT_CREATE_UV_MAP_FIRST`; каждое сперва проверить в живом 4.5. Слово рёбер в Edit Mode читать прямо, если 4.5 его показывает; иначе комментарий без ссылки на старую версию.
       Держать тестом отказ `stroke_count` и удаление блока данных в `clear_object`. `docs/envelope_blender_debug_setup.md` удалить в пользу `INSTALL.md`, если читателей нет.
       Приёмка: `git grep` проверок версии в продукте пуст; UV, выделение и штрихи прежние; обе названные поломки красные.
+      Итог: проверки сняты в семи местах списка и в трёх вне его (`local_editable`, `_linked`, `_original_uid`); 17 дампов как main. Слово рёбер читается через `to_mesh`: прямое чтение при несохранённой правке отвечает иначе.
+      Сверх среза, отдельным коммитом: объект отладки с завершающим кадром даёт именованный отказ, раньше Blender зависал или падал.
 
 ## Проверка гейта
 
