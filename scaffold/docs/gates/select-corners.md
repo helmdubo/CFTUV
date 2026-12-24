@@ -21,11 +21,12 @@
 
 ## Срезы
 
-- [ ] **S1 Правило и запрет.** Файлы: `pipeline/selection.py`, `tests/test_selection.py`, `tests/test_forbidden_imports.py`, `tests/lattice_budget.json`, абзац в `docs/agent_rules/import_boundaries.md`.
+- [x] **S1 Правило и запрет.** Файлы: `pipeline/selection.py`, `tests/test_selection.py`, `tests/test_forbidden_imports.py`, `tests/lattice_budget.json`, абзац в `docs/agent_rules/import_boundaries.md`.
       `seam_corners(context, up)` возвращает записи слоя 3 и номера отрезков, без нового класса. Спрашивать отрезок, не Chain; ни одно ребро не теряется, и у шва без пары сторон.
       Приёмка: куб 4 вертикальных и 8 горизонтальных, вывернутый куб внутренние; `_thick_room` сходится с `_corners` из `test_filter_switches.py`; ободок 4 стороны при трёх порядках; 5,6° вертикально, 5,8° наклонно;
       нет швов, край меша, шов внутри патча, ребро трёх граней — пусто без ошибки; сумма отрезков в ответах равна числу отрезков швов.
       Поломки: нет смыкания; вывернутая грань пропущена; ребро без длины названо вертикальным; импорт из `quilt_plan.py`.
+      Итог: `2` 24 и 12, `building` 102 и 17, `Main_wall.001` 193 и 4, `2.002` 48 и 24; само правило ≤ 4 мс; продукт 50 строк, тест 218; замечания к DD-59 — в отчёте среза.
 - [ ] **S2 Команда.** После слияния `one-caller`. Файлы: `cftuv/scaffold_corners.py`, `cftuv/envelope_wall_cut.py`, `cftuv/scaffold_uv_operator.py`, `cftuv/operators.py`, `cftuv/envelope_production_operator.py`, `tests/blender/test_scaffold_corners.py`.
       Читать весь меш в координатах меша (зеркальный объект не меняет внешний на внутренний), вертикаль — общей функцией. `_checked` не звать: часть меша без швов не повод отказать остальным. Поля: Side (Outer, Inner), Direction (Vertical, Horizontal), Extend с Shift;
       REGISTER и UNDO. Режим рёбер.

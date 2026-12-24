@@ -56,7 +56,7 @@
         "pipeline/",
         "user_filters/"
       ],
-      "note": "SeamDirective.by_user (user_filters/model.py) — сравнение имён правил, не порог. with_apart_directives (user_filters/build.py): у патча с гранями двух групп решает большая площадь, relative_match — равные площади; та же ничья, что у весов опор острова (frame_free.py), нового порога нет"
+      "note": "SeamDirective.by_user (user_filters/model.py) — сравнение имён правил, не порог. with_apart_directives (user_filters/build.py): у патча с гранями двух групп решает большая площадь, relative_match — равные площади; та же ничья, что у весов опор острова (frame_free.py), нового порога нет. seam_corners (pipeline/selection.py): какой угол у ребра и как оно стоит против вертикали, решают classify_dihedral и angle_kind ядра; ответ для команды выделения, план его не читает, нового порога нет"
     },
     "solver": {
       "name": "солвер",
@@ -82,7 +82,7 @@
       "position_reads": 11
     },
     "plan": {
-      "tolerance_calls": 16,
+      "tolerance_calls": 18,
       "float_thresholds": 25,
       "named_threshold_compares": 55,
       "raw_value_keys": 7,
@@ -169,6 +169,7 @@
         "pipeline/display/patch_traits.py": 2,
         "pipeline/height_layout.py": 4,
         "pipeline/seam_plan.py": 1,
+        "pipeline/selection.py": 2,
         "pipeline/wall_belts.py": 1,
         "pipeline/wall_cut.py": 1,
         "user_filters/build.py": 2
