@@ -544,7 +544,7 @@ def test_a_quilt_tied_only_as_a_belt_never_takes_its_old_chart(host, tied):
     assert h.api.retain.call_count == int(not tied)
 
 
-@pytest.mark.parametrize("stray", [None, "measured", "checked"])
+@pytest.mark.parametrize("stray", [None, "measured", "checked", "crossed"])
 def test_a_quilt_outside_the_plan_refuses_the_whole_object(host, stray):
     h = host("plain")
     assert [q.id for q in h.result.assembly.islands] == list(h.quality) == ["plain"]
@@ -552,7 +552,9 @@ def test_a_quilt_outside_the_plan_refuses_the_whole_object(host, stray):
         h.quality["stray"] = NS(**vars(h.quality["plain"]))
     elif stray == "checked":
         h.plan.checked |= {"stray"}
-    with pytest.raises(ValueError, match="QUILT_INVALID_UV") if stray else nullcontext() as refused:
+    elif stray == "crossed":
+        h.api.measure.return_value = h.quality, {"stray": "SLIT_CROSSED e7 v3"}
+    with pytest.raises(ValueError, match=r"\['stray'\]$") if stray else nullcontext() as refused:
         h.build(True, {})
     if stray:
         assert {key for key, row in refused.value.quality.items() if "reason" in row} == {"stray"}
