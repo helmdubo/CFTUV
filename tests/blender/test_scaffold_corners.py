@@ -10,7 +10,7 @@ import bpy
 from mathutils import Matrix, Vector
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_scaffold_apart_word import press, say
+from test_scaffold_apart_word import activate, press, say
 from test_scaffold_detach import edit, leave, same, state
 import cftuv
 from cftuv import scaffold_corners as corners
@@ -39,17 +39,19 @@ def shape(faces=FACES, seams=lambda a, b: True, points=BOX, matrix=STANDS):
 def picked(obj):
     """The selected edges by their vertices. A face is selected only as Blender itself does it: with all its edges."""
     bm = bmesh.from_edit_mesh(obj.data)
-    assert tuple(bpy.context.tool_settings.mesh_select_mode) == (False, True, False)
+    assert tuple(bpy.context.tool_settings.mesh_select_mode) == (False, True, False) and bm.select_mode == {"EDGE"}
     assert all(face.select == all(edge.select for edge in face.edges) for face in bm.faces)
     return {tuple(sorted(v.index for v in edge.verts)) for edge in bm.edges if edge.select}
 
 
 def heard(run):
-    """What the operator reports while this runs."""
+    """What the operator reports while this runs. It warns of a named mesh and of nothing found."""
     seen, tell = [], corners._select
     with patch.object(corners, "_select", lambda *args: seen.append(tell(*args)) or seen[-1]):
         assert run() == {"FINISHED"}
-    return seen[-1]
+    status, level = seen[-1]
+    assert level == ("WARNING" if ", 0 edges" in status or "shape" in status else "INFO")
+    return status
 
 
 def button(side="OUTER", direction="VERTICAL", **fields):
@@ -114,6 +116,54 @@ def what_is_left_out():
         edit(obj, [])
         assert button() == said and picked(obj) == edges
         leave()
+
+
+def mirrored_and_stretched():
+    """The same mesh under a scale: a mirror does not turn an outer corner into an inner one, a stretch leans no edge."""
+    for scale in ((-1., 1., 1.), (1., 2., .1), (-3., -.5, -7.)):
+        obj = shape()
+        obj.matrix_world = Matrix.Translation((40., 0., 0.)) @ Matrix.Rotation(.7, 4, "Z") @ Matrix.Diagonal((*scale, 1.))
+        edit(obj, [])
+        assert button() == "4 outer vertical corners, 4 edges" and picked(obj) == UPRIGHT
+        assert button(direction="HORIZONTAL") == "8 outer horizontal corners, 8 edges" and picked(obj) == LEVEL
+        leave()
+
+
+def hidden():
+    """A hidden edge is not selected and is counted. A hidden wall is still a side of its corners."""
+    obj = shape()
+    edit(obj, [2, 3], mode="FACE")
+    bpy.ops.mesh.hide()
+    assert button() == "3 outer vertical corners, 3 edges | Edges not selected: 1 hidden"
+    assert picked(obj) == UPRIGHT - {(1, 5)}
+    leave()
+
+
+def several():
+    """Every mesh of the Edit Mode answers. One without seams or without a vertical is named, and the last keeps its selection."""
+    first, second, bare, flat = shape(), shape([face[::-1] for face in FACES]), shape(seams=lambda a, b: False), shape()
+    flat.matrix_world = Matrix.Diagonal((1., 1., 0., 1.))
+    names = {obj: obj.name for obj in (first, second, bare, flat)}
+    activate(first, second, bare, flat)
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.select_mode(type="FACE")
+    bpy.ops.mesh.select_all(action="SELECT")
+    everything = UPRIGHT | LEVEL
+    assert button().split(" | ") == ["4 outer vertical corners, 4 edges", f"{names[flat]} is left as it was: "
+        "SCAFFOLD_UV_INVALID_TRANSFORM zero scale: the object has no vertical", f"{names[bare]} has no seams"]
+    assert [picked(obj) for obj in (first, second, bare, flat)] == [UPRIGHT, set(), set(), everything]
+    assert button(side="INNER", extend=True).startswith("4 inner vertical corners, 4 edges | ")
+    assert [picked(obj) for obj in (first, second, bare, flat)] == [UPRIGHT, UPRIGHT, set(), everything]
+    leave()
+    edit(flat, [0])
+    before = state()
+    try:
+        bpy.ops.hotspotuv.select_corners("EXEC_DEFAULT", True)
+        raise AssertionError("a mesh without a vertical answered")
+    except RuntimeError as exc:
+        assert f"{names[flat]} is left as it was: SCAFFOLD_UV_INVALID_TRANSFORM" in str(exc)
+    same(state(), before)
+    leave()
 
 
 def nothing_else():
@@ -193,6 +243,9 @@ def run():
     cftuv.register()
     the_kinds()
     what_is_left_out()
+    mirrored_and_stretched()
+    hidden()
+    several()
     nothing_else()
     the_last_operation()
     what_a_press_remembers()

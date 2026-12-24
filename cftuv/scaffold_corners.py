@@ -34,9 +34,19 @@ def _read(api, obj):
 
 
 def _select(context, side, direction, extend):
-    """Select the corners of this kind in every mesh of this Edit Mode: what is said of it."""
+    """Select the corners of this kind in every mesh of this Edit Mode: what is said of it, and the level.
+
+    A mesh that cannot be read keeps its selection and is named, the others go on.
+    """
     api, asked, count = bridge._scaffold(bevels=True), (_FOLDS[side], _LEANS[direction]), Counter()
-    read = [(obj, *_read(api, obj)) for obj in context.objects_in_mode_unique_data]
+    read, notes = [], []
+    for obj in context.objects_in_mode_unique_data:
+        try:
+            read.append((obj, *_read(api, obj)))
+        except Exception as exc:
+            notes.append(f"{obj.name} is left as it was: {exc}")
+    if not read:
+        raise ValueError(" | ".join(notes))
     bpy.ops.mesh.select_mode(type="EDGE")  # in every object of this Edit Mode, the setting alone reaches the active one
     for obj, rows, inside in read:
         bm = bmesh.from_edit_mesh(obj.data)
@@ -56,12 +66,15 @@ def _select(context, side, direction, extend):
             elif (fold, lean) == (asked[0], "OTHER"):
                 count["inclined"] += len(row)
         count["inside one patch"] += len(inside)
+        if not any(edge.seam for edge in bm.edges):
+            notes.append(f"{obj.name} has no seams")
         bm.select_flush_mode()
         bmesh.update_edit_mesh(obj.data, loop_triangles=False, destructive=False)
     status = (f"{count['corners']} {side.lower()} {direction.lower()} corner{'s' * (count['corners'] != 1)}, "
               f"{count['edges']} edge{'s' * (count['edges'] != 1)}")
     left = [f"{count[name]} {name}" for name in ("inclined", "not measured", "inside one patch", "hidden") if count[name]]
-    return status + (" | Edges not selected: " + ", ".join(left)) * bool(left)
+    said = [status] + ["Edges not selected: " + ", ".join(left)] * bool(left) + notes
+    return " | ".join(said), "WARNING" if notes or not count["edges"] else "INFO"
 
 
 class HOTSPOTUV_OT_SelectCorners(bpy.types.Operator):
@@ -89,9 +102,9 @@ class HOTSPOTUV_OT_SelectCorners(bpy.types.Operator):
 
     def execute(self, context):
         try:
-            status = _select(context, self.side, self.direction, self.extend)
+            status, level = _select(context, self.side, self.direction, self.extend)
         except Exception as exc:
             self.report({"ERROR"}, f"Select Corners failed. {exc}")
             return {"CANCELLED"}
-        self.report({"INFO"}, status)
+        self.report({level}, status)
         return {"FINISHED"}
