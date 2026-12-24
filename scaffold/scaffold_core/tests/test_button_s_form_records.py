@@ -73,6 +73,8 @@ def test_the_records_inside_a_formed_patch_are_the_declaration():
                     pairs += 1
                     assert lattice.following.get(a, (None,))[0] == b
             patch = next(p for p in lattice.patches if p.patch_id == form.patch_id)
+            seed, = (line for s in patch.supports for line in patch.lines if line.id == s.seed_line_id)
+            assert (seed.group, seed.run_ids) == (0, tuple(rails[0]))  # the first rail; nothing but tests reads it
             right = {r.first_run_id if r.second_run_id in both else r.second_run_id for r in patch.relations
                      if r.carries and r.angle_kind is RunCornerKind.RIGHT and (r.first_run_id in both) != (r.second_run_id in both)}
             for e in runs:

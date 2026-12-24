@@ -397,9 +397,9 @@ def test_the_order_of_the_rows_of_the_mesh_decides_nothing(name):
 # =========================================================================== refusals by name
 
 
-def _between_bands():
-    """A ring sector with a cylinder wall on each rail; every wall measures its own rail."""
-    n, points, faces, seams = 8, {}, {}, []
+def _between_bands(n=8):
+    """A ring sector of n steps with a cylinder wall on each rail; every wall measures its own rail."""
+    points, faces, seams = {}, {}, []
     for r in (1, 2):
         points.update((f"p{r}_{i}", (r * cos(pi / 2 * i / n), r * sin(pi / 2 * i / n), 0.)) for i in range(n + 1))
         points.update((f"w{r}_{i}", (*points[f"p{r}_{i}"][:2], -1.)) for i in range(n + 1))
@@ -421,9 +421,10 @@ def _sewn(source):
     return ctx, run_skeleton_solve(ctx)
 
 
-def test_a_form_between_two_measured_lengths_is_refused_by_name():
+@pytest.mark.parametrize("steps", (4, 8))
+def test_a_form_between_two_measured_lengths_is_refused_by_name(steps, monkeypatch):
     assert _assert_laid(*_sewn(make_ring_sector_between_quads_with_band_source()))
-    ctx, result = _sewn(_between_bands())
+    ctx, result = _sewn(_between_bands(steps))
     form, = ctx.feature_snapshot.forms
     assert len(result.assembly.islands) == 1
     assert [(o.patch_id, o.status, o.reason) for o in result.form_outcomes] == [
@@ -431,6 +432,12 @@ def test_a_form_between_two_measured_lengths_is_refused_by_name():
     # The patch keeps its measured shape: the layout is the one without the form.
     plain = run_skeleton_solve(replace(ctx, feature_snapshot=replace(ctx.feature_snapshot, forms=())))
     assert result.vertices == plain.vertices and not result.axis_parallel_violations
+    # An end leaves the right angle with an arc by half a step. With 8 steps that is 5.6 degrees, square within the
+    # corner tolerance (5.7): the walls contradict without a form too and nothing is pinned. With 4 only the form does.
+    pinned = {v.patch_id for v in plain.vertices}
+    assert form.patch_id in pinned if steps == 4 else not pinned
+    monkeypatch.setattr(skeleton, "_unlaid_forms", lambda *_: ())
+    assert (run_skeleton_solve(ctx).vertices != plain.vertices) is (steps == 4)  # laid all the same, it would differ
 
 
 def test_a_rail_the_lattice_does_not_tie_is_refused_by_name():

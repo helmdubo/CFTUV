@@ -64,10 +64,14 @@ KEEPERS = {
 }
 
 
-def _plan(variant, value, up=(0., 0., 1.), shift=None, height=3.):
+def _plan(variant, value, up=(0., 0., 1.), shift=None, height=3., first=None):
+    """first: the name of the patch whose faces come first in the source."""
     source, roles = (box(value) if variant == "box" else hanging_fin(value, height) if variant == "fin"
                      else figure_eight(panels=value or 1) if variant == "eight"
                      else rounded_wall(variant, value, shift))
+    if first:
+        faces = tuple(sorted(source.faces, key=lambda f: roles[str(f)] != first))
+        source = replace(source, faces={f: source.faces[f] for f in faces}, selected_face_ids=faces)
     context = run_pass_2_features(run_pass_1_relations(run_pass_0(source)), FeatureOptions(straighten_strips=False))
     plan = plan_quilts(run_pass_3_filters(context, FilterOptions(up)))
     patches = plan.context.topology_snapshot.patches
@@ -305,9 +309,15 @@ def test_two_rings_meeting_in_one_frameless_wall_are_no_ring_of_panels():
     assert [q.patch_ids for q in plan.topology.assembly.islands] == [q.patch_ids for q in plain.islands]
 
 
-def test_two_rings_of_panels_in_one_frameless_wall_are_one_ring_with_one_keeper():
+@pytest.mark.parametrize("first", (None, "X"))
+def test_two_rings_of_panels_in_one_frameless_wall_are_one_ring_with_one_keeper(first):
     # The figure eight with two panels on each cycle, P and G: one group, one record, one keeper for both cycles.
-    plan, names, pieces = _plan("eight", 2)
+    # First in the source, X is also the first patch of its seams to the walls Wa1 and Wa2: a join that does not look
+    # up the root of X would keep the last of them alone.
+    plan, names, pieces = _plan("eight", 2, first=first)
+    seams = {(names[a.first_patch_id], names[a.second_patch_id])
+             for a in plan.context.relation_snapshot.patch_adjacencies.values()}
+    assert ("X", "Wa2") in seams and (("X", "Wa1") if first else ("Wa1", "X")) in seams
     rigidity = seam_rigidity(plan.context)
     assert {names[p] for p in rigidity.planar_patch_ids - rigidity.warped_patch_ids} == {"P1", "P2", "G1", "G2"}
     assert not [p for p in plan.accepted if p.scope.kind == "CYCLE_CUT"]

@@ -23,7 +23,7 @@ import pytest
 from dev.tools.scaffold_graph_debug.snapshot_io import load_source_snapshot
 from scaffold_core.layer_2_geometry.measures import angle_between, subtract
 from scaffold_core.layer_3_relations import line_lattice
-from scaffold_core.layer_3_relations.roundoff import ANGLE_TOLERANCE
+from scaffold_core.layer_3_relations.roundoff import ANGLE_TOLERANCE, STRUCTURAL_TOLERANCE
 from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind as Kind
 from scaffold_core.layer_3_relations.line_lattice import boundary_normals, carries_a_direction
 from scaffold_core.layer_3_relations.model import DihedralKind, RunCornerKind
@@ -541,6 +541,25 @@ def test_rule_c_marks_a_parallel_within_its_error_of_the_corner_tolerance(turn, 
     own = [r for r in parallels if r not in across and mesh.name(r.first_run_id)[1][0] == "i"]
     assert len(own) == (0 if joined else 2) and all(r.uncertain for r in own)
     assert not any(r.uncertain for r in slab.relations if r not in across and r not in own)
+
+
+@pytest.mark.parametrize("share,seed,marked", ((-2., "ab", False), (-.5, "ab", True), (.5, "bc", True), (2., "bc", False)))
+def test_rule_c_marks_a_support_whose_seed_is_chosen_within_the_error_of_the_lengths(share, seed, marked):
+    # A 1 m rectangle whose side bc is longer than ab, the first in the source, by the line tolerance and `share` of
+    # the measured error of the two lengths. The tolerance alone chooses the seed: within it the sides tie and the
+    # source order decides, beyond it the longer one. The error marks the choice at half of it, not at twice.
+    def sheet(height):
+        x, y = .5, height / 2
+        points = {"a": (-x, -y, 0.), "b": (x, -y, 0.), "c": (x, y, 0.), "d": (-x, y, 0.)}
+        return _Mesh(_mesh("sheet", points, {"f": tuple("abcd")}, ()))
+
+    at_tolerance = 1. / (1. - STRUCTURAL_TOLERANCE)  # relative to the longer side
+    errors = [segment.length_error for chain in sheet(at_tolerance).context.geometry_facts.chain_facts.values()
+              for segment in chain.segments]
+    assert len(errors) == 4 and min(errors) > 0.
+    mesh = sheet(at_tolerance + share * 2 * max(errors))
+    support, = _patch(mesh, "patch:seed:f").supports
+    assert (mesh.names([support.seed_line_id]), support.uncertain) == ([("f", *seed)], marked)
 
 
 def test_rule_c_marks_the_parallels_of_a_patch_at_the_edge_of_flat():
