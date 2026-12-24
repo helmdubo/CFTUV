@@ -2,8 +2,9 @@
 
 Status: approved by the user (2026-11-13). Stages A and B are implemented
 (plan Slice W; G0 v1.7 DD-48, G0 v1.8 DD-30). Rule 1 was decided as option
-(i). Stages C and D are not implemented, and the G0 changes listed at the
-end for them are not applied.
+(i). Stage C (one record for a curve) and Stage D (a line of several segments
+as one run, placement of curves) are not implemented; their plan is in git,
+`a6c81602`, this file.
 
 As implemented in Stage A (this narrows the contract text below where they
 differ):
@@ -151,36 +152,6 @@ Rule 1 needs a user decision between two measured options:
      that gives the same result as (i) on these sets.
 ```
 
-## Stages
-
-```text
-A  Facts and visibility. Layer 2 facts, Layer 3 relation, the validation
-   output, a debug overlay channel (surface line / surface curve per side),
-   Tier 3 counts. No change to runs, families, rails or Layer 5.
-B  Chord shortcut per side. Expected on buildings: 10 of 25 jogs and 2 OBLIQUE
-   runs become corner-split runs. Baseline changes.
-C  Surface curve record. Family counts drop (arch: 27 single-run families
-   become 2 curves). Baseline changes.
-D  Later, separate decisions: a multi-segment surface line as one run with
-   stations, placement of curves, band recognition (Layer 4).
-```
-
-Each stage is its own slice with its own measurement and approval.
-
-## Fixtures
-
-```text
-arch with bevels          capture of Decor_Roof_Left_lod00.003 (needs the
-                          user's permission to commit it as test data)
-cylinder tube, tube with cap, artist cylinders     already in the repo
-ring on a cone            new synthetic fixture
-stepped chain (Z step)    new synthetic fixture: the buildings jog case
-zigzag in depth           new synthetic fixture: the arch foot chain
-```
-
-Paired acceptance (plan standing rule 5): every "no longer one run" case ships
-with a "still one line" case.
-
 ## Interactions to guard
 
 - DD-43 straight hinge: SHARED_CHAIN transport needs exactly one directional
@@ -191,22 +162,6 @@ with a "still one line" case.
   tilt of a whole cornered chain mixes its pieces (`Main_wall.011`: 199 sides).
 - A warped single-face patch has one averaged normal; its tilt means nothing
   and stays UNRESOLVED.
-
-## Out of scope
-
-Layer 5, straightening, bands, texel scale, WORLD_UP, H/V labels, patch types.
-
-## G0 and plan changes this needs
-
-```text
-G2 phase doc / Layer 2 facts list: plane facts and the per-side tilt.
-DD-30: directional runs are built per PatchChain use, not per Chain.
-DD-45: the whole-piece rule and the cross-check next to "the angle alone decides".
-OQ-11: "curved-chain in-patch refinement policy" and "sawtooth tuning" close
-       with Stages B and C.
-Plan standing rule 1 (evidence moratorium): the shape relation record is a
-       new Layer 3 evidence type and needs the stated exception.
-```
 
 ## Probes
 
