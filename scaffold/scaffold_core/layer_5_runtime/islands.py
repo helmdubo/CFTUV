@@ -19,6 +19,8 @@ Rules:
   user_filters, plan Slice AH) reaches it only through SeamDirectives: a
   SPLIT stays open. JOIN is ordered last, longest first. A flexible side
   can attach without an angle proof. A JOIN cannot discard a placement.
+- A leaf hangs by one seam of several. It is sewn after the closures, when
+  all that surrounds it is known, by the first of its seams that fits.
 - The UV cut set (uv_cut_chain_ids) is every Chain whose source edges are
   walked on two sides by the patch uses and that the quilt did not stitch:
   seams between quilts, seams left cut inside a quilt, every SEAM_SELF Chain
@@ -42,7 +44,7 @@ from scaffold_core.layer_2_geometry.measures import (
 from scaffold_core.layer_3_relations.line_lattice import carries_a_direction, chain_order, is_straight_hinge
 from scaffold_core.layer_3_relations.model import DihedralKind, PatchChainShapeKind, RunCornerKind
 from scaffold_core.layer_3_relations.roundoff import (
-    angle_match, is_same_direction, relative_match, roundoff_match, straight_chord_error, vector_angle,
+    angle_match, is_same_direction, relative_match, roundoff_match, straight_chord_error, structural_match, vector_angle,
 )
 from scaffold_core.layer_3_relations.run_corners import turns
 from scaffold_core.layer_4_features.model import WindowProfile
@@ -57,6 +59,7 @@ STITCH_NON_TREE_REASON = "non-tree seam stays cut"
 STITCH_FRAME_BARRIER = "frame cannot cross between rigid parts"
 STITCH_TRANSITION_INVALID = "transition failed metric or winding proof"
 STITCH_DEFECT_REASON = "angle defect exceeds stitch limit"
+STITCH_NO_ROOM_REASON = "no room round an end of the seam"
 STITCH_PAIRED_LINE_REASON = "paired surface lines agree within angle uncertainty and station budget"
 
 
@@ -243,12 +246,13 @@ def find_root(parents, item):
     return item
 
 
-def build_islands(context: Any, relations, rigidity, *, transitions=(), openings=(), held=()) -> IslandAssembly:
+def build_islands(context: Any, relations, rigidity, *, transitions=(), openings=(), held=(), leaves=()) -> IslandAssembly:
     """Choose a transport tree, then prove its compatible closures without UVs.
 
     relations, rigidity: form_relations(context), seam_rigidity(context).
     openings: the seams where the plan would open a ring. They are sewn last, so a ring cut elsewhere keeps them.
     held: the seams that stay cut unless a directive decides them.
+    leaves: for each leaf its seams in the order to try. A SPLIT of the plan on them says only that another one goes first.
     """
 
     topology = context.topology_snapshot
@@ -294,7 +298,8 @@ def build_islands(context: Any, relations, rigidity, *, transitions=(), openings
             order[chain] = max(order[chain], (order[bridge][0], 1))
         adjacencies.sort(key=lambda a: order[a.chain_id])
     sewn = set()
-    for adjacency in adjacencies:
+
+    def decide(adjacency, leaf=False):
         chain_id = str(adjacency.chain_id)
         first = str(adjacency.first_patch_id)
         second = str(adjacency.second_patch_id)
@@ -307,8 +312,10 @@ def build_islands(context: Any, relations, rigidity, *, transitions=(), openings
         blocked_by = ()
         if first == second:
             outcome, reason = StitchOutcome.SELF_SEAM, "SEAM_SELF always splits"
-        elif directive and directive.kind is SeamDirectiveKind.SPLIT:
+        elif directive and directive.kind is SeamDirectiveKind.SPLIT and not leaf:
             outcome, reason = StitchOutcome.SPLIT, STITCH_SPLIT_BY_FILTER_PREFIX + directive.rule
+        elif leaf and (a is None or b is None) and not _room(context, adjacencies, sewn, adjacency):
+            outcome, reason = StitchOutcome.OVERLAP, STITCH_NO_ROOM_REASON
         elif first in invalid_transitions or second in invalid_transitions:
             outcome, reason = StitchOutcome.FRAME_BARRIER, STITCH_TRANSITION_INVALID
         elif not passed and not (directive and (flexible_join or first_root == second_root)):
@@ -350,9 +357,10 @@ def build_islands(context: Any, relations, rigidity, *, transitions=(), openings
             priority_tie=chain_id in ties,
         ))
 
-    members: dict[str, list[str]] = {}
-    for patch_id in parents:  # in source order: so come the islands, each by its first patch
-        members.setdefault(find_root(parents, patch_id), []).append(patch_id)
+    waiting = {chain for row in leaves for chain in row}
+    for adjacency in adjacencies:
+        if adjacency.chain_id not in waiting:
+            decide(adjacency)
     tree = defaultdict(list)
     banks = {}
     for d in decisions:
@@ -360,8 +368,7 @@ def build_islands(context: Any, relations, rigidity, *, transitions=(), openings
             banks[d.chain_id] = (d.first_patch_id, d.second_patch_id)
             tree[d.first_patch_id].append((d.second_patch_id, d.chain_id))
             tree[d.second_patch_id].append((d.first_patch_id, d.chain_id))
-    paths = _tree_parents(members, tree)
-    closures = defaultdict(list)
+    paths = _tree_parents({find_root(parents, patch_id) for patch_id in parents}, tree)
     for i, d in enumerate(decisions):
         if d.outcome is not StitchOutcome.CYCLE:
             continue
@@ -375,7 +382,6 @@ def build_islands(context: Any, relations, rigidity, *, transitions=(), openings
         accepted = proof.reason == "CLOSED"
         if accepted:
             sewn.add(d.chain_id)
-            closures[root].append(d.chain_id)
             placements[root].record_bounds(proof)
         decisions[i] = replace(
             d, accepted=accepted, outcome=StitchOutcome.CLOSURE if accepted else StitchOutcome.CYCLE,
@@ -385,10 +391,22 @@ def build_islands(context: Any, relations, rigidity, *, transitions=(), openings
             overlap_checked=proof.reason != "NO_SHARED_RIGID_FRAME", closure=replace(proof, tree_path=path),
         )
 
-    stitched_by_root = defaultdict(list)
+    seam_by_chain, row_by_first = {a.chain_id: a for a in adjacencies}, {row[0]: row for row in leaves}
+    for adjacency in adjacencies:
+        row = row_by_first.get(adjacency.chain_id, ())
+        for chain_id in row:
+            decide(seam_by_chain[chain_id], leaf=sewn.isdisjoint(row))
+
+    members: dict[str, list[str]] = {}
+    for patch_id in parents:  # in source order: so come the islands, each by its first patch
+        members.setdefault(find_root(parents, patch_id), []).append(patch_id)
+    stitched_by_root, closures = defaultdict(list), defaultdict(list)
     for decision in decisions:
         if decision.accepted:
-            stitched_by_root[find_root(parents, decision.first_patch_id)].append(decision.chain_id)
+            root = find_root(parents, decision.first_patch_id)
+            stitched_by_root[root].append(decision.chain_id)
+            if decision.outcome is StitchOutcome.CLOSURE:
+                closures[root].append(decision.chain_id)
     islands = tuple(
         Island(f"island:{index}", tuple(members[root]), tuple(sorted(stitched_by_root[root])),
                tuple(sorted(closures[root])), _freeze_frame(placements[root], members[root]))
@@ -738,6 +756,24 @@ def _gate(source, topology, chain_id, angle_by_source_vertex, cut_chains_by_vert
         if abs(defects[v]) > RESIDUAL_TOLERANCE_PER_SPAN:
             return False, STITCH_DEFECT_REASON, measured, tested
     return True, "all would-be interior vertices have near-zero defect", measured, tested
+
+
+def _room(context, adjacencies, sewn, seam):
+    """Whether the corners round each end of a seam, of its two sides and of all that is sewn to them there, take at
+    most a full turn. A corner is read at the source vertex: a slit gives one vertex several occurrences (DD-37)."""
+    geometry = context.geometry_facts
+    run = geometry.chain_facts[seam.chain_id].source_vertex_run
+    for vertex in (run[0], run[-1]):
+        fans = [f for f in geometry.local_face_fan_facts.values() if f.source_vertex_id == vertex]
+        parents = {f.patch_id: f.patch_id for f in fans}
+        for a in adjacencies:
+            if (a is seam or a.chain_id in sewn) and vertex in geometry.chain_facts[a.chain_id].source_vertex_run:
+                parents[find_root(parents, a.first_patch_id)] = find_root(parents, a.second_patch_id)
+        together = find_root(parents, seam.first_patch_id)
+        turn = fsum(f.interior_angle_sum for f in fans if find_root(parents, f.patch_id) == together)
+        if not structural_match(turn - 2 * pi, 0.):
+            return False
+    return True
 
 
 def _closure(context, rigidity, part, path_patches, d, angles_ok):

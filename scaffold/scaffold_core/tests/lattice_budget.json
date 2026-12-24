@@ -63,7 +63,7 @@
       "dirs": [
         "layer_5_runtime/"
       ],
-      "note": "lines.py: угол поверхности (structural_match) кончает прямую пользователя; отношения слоёв 3-4 меряют такой угол только внутри одной Chain"
+      "note": "lines.py: угол поверхности (structural_match) кончает прямую пользователя; отношения слоёв 3-4 меряют такой угол только внутри одной Chain. islands.py: у узла или полосы без рамы углы у конца контакта и полный оборот (structural_match в _room, гейт detach-exact); части с рамой сверяет прежняя проверка наложения"
     },
     "shared": {
       "name": "общее",
@@ -90,7 +90,7 @@
       "position_reads": 28
     },
     "solver": {
-      "tolerance_calls": 26,
+      "tolerance_calls": 27,
       "float_thresholds": 26,
       "named_threshold_compares": 60,
       "raw_value_keys": 32,
@@ -222,7 +222,7 @@
     "solver": {
       "tolerance_calls": {
         "layer_5_runtime/frame_free.py": 3,
-        "layer_5_runtime/islands.py": 12,
+        "layer_5_runtime/islands.py": 13,
         "layer_5_runtime/lines.py": 1,
         "layer_5_runtime/relief_fill.py": 2,
         "layer_5_runtime/self_seams.py": 1,

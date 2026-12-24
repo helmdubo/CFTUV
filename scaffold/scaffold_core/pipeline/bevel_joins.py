@@ -5,7 +5,8 @@ Rules:
 - Propose support preferences on whole bound seams after pass 3.
 - Keep DD-55 classes and all unrelated directives. G5 decides actual stitches.
 - A junction is a leaf. Only a strip with compatible rail owners may bridge.
-- A user's cut of a rail goes before the support preference: the strip is sewn on its other rail.
+- A user's cut of a rail goes before the support preference: the strip is sewn on its other rail. A junction beside it
+  is sewn last: the plan names its other contacts too, in the order to try.
 """
 
 from collections import Counter, defaultdict
@@ -207,6 +208,7 @@ def bevel_proposals(context: PipelineContext, binding: BevelBinding, rigidity, *
     asked = {d.chain_id: d for d in filters.directives if d.by_user and d.chain_id not in contacts}
     decisions, choices, reasons = {}, defaultdict(list), {}
     surfaces, changed = defaultdict(dict), set()
+    beside, tries = set(), {}  # the junctions beside a cut of the user, and the contacts of each in the order to try
     supports = defaultdict(lambda: defaultdict(list))
     logical_sides = {s.patch_chain_ids for c in context.feature_snapshot.candidates
                      for s in c.sides if len(s.sections) > 1} if context.feature_snapshot else set()
@@ -247,6 +249,8 @@ def bevel_proposals(context: PipelineContext, binding: BevelBinding, rigidity, *
             rigid = is_rigid_seam(rigidity, seam.chain_id, strip.patch.id, owner)
             choices[owner].append((not all(preferences), not rigid, -seam.shared_length, seam.chain_id))
             surfaces[owner][seam.chain_id] = {p for patches, join in zip(owners, joined) if join for p in patches}
+            if any(cut):
+                beside.add(owner)
             if joined != preferences:
                 changed.add(owner)
             for rail_sides, join in zip(sides, joined):
@@ -267,6 +271,10 @@ def bevel_proposals(context: PipelineContext, binding: BevelBinding, rigidity, *
         winner, reason = _junction_owner(junction, candidates, supports[junction], context, fans,
                                          surfaces[junction] if junction in changed else {})
         decisions[winner], reasons[winner] = True, reason
+        if junction in beside:
+            tries[junction] = [winner]
+            while rest := [c for c in candidates if c[-1] not in tries[junction]]:
+                tries[junction].append(_rank_contacts(context, junction, rest, _JOIN_RULE)[0])
 
     requests = defaultdict(list)
     for chain, join in sorted(decisions.items()):
@@ -282,7 +290,7 @@ def bevel_proposals(context: PipelineContext, binding: BevelBinding, rigidity, *
         owners = {p for d in directives if d.kind is SeamDirectiveKind.JOIN
                   for p in (d.first_patch_id, d.second_patch_id)}
         scope = proposal_scope(topology, "JOIN_BEVELS", owners | {patch}, {d.chain_id for d in directives})
-        proposals.append(SeamProposal(scope, tuple(directives), patch))
+        proposals.append(SeamProposal(scope, tuple(directives), tuple(tries.get(patch, ()))))
     return tuple(proposals)
 
 

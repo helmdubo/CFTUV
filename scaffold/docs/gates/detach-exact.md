@@ -24,9 +24,10 @@
 
 ## Срезы
 
-- [ ] **S1 Узел рядом с разрезом пробуют последним.** `layer_5_runtime/islands.py`, `pipeline/quilt_plan.py`, `pipeline/bevel_joins.py`; `test_bevel_joins.py`, `test_apart_word.py`, `test_quilt_plan.py`, бюджет, `tests/blender/test_scaffold_partial.py`.
+- [x] **S1 Узел рядом с разрезом пробуют последним.** `layer_5_runtime/islands.py`, `pipeline/quilt_plan.py`, `pipeline/bevel_joins.py`; `test_bevel_joins.py`, `test_apart_word.py`, `test_quilt_plan.py`, бюджет, `tests/blender/test_scaffold_partial.py`.
       Приёмка: простые патчи по одному — `2.002`, `_cube(_inner)`, `_bent_corner(_inner)`, в Blender окно, окно со щелью в угол и окно со стеной, разрезанной в углах: наложений с узлом 0, упавших 0. Наложение мерить в записанной UV, не углами.
       Поломки: нет проверки углов; пробуют только первый контакт; пробуют до замыканий; углы по `Vertex`; второй шов у узла.
+      Итог: наложений с узлом 0, упавших зря 0; на 713 нажатиях (`2.002` и 14 мешей) хуже main ни одного, другие швы те же. Без слова иначе только `2.002` при Cut Inner Corners без Walls Apart: разрез тумблера — тоже разрез, BROKEN 12 → 2.
 - [ ] **S2 Слово режет контакт.** `user_filters/build.py`, `pipeline/passes.py`, `pipeline/bevel_joins.py`; `test_apart_word.py`, `test_apart_rest.py`, `test_bevel_joins.py`.
       Приёмка: каждая полоса и каждый узел по одному — лежат ровно они; упавших от полос на `_cube()`, `_cube(_inner)`, `_bent_corner(_inner)`, `_window()` 0, 2, 2, 0, от узлов 0; все полосы сразу — 8 узлов отдельно и названы. `2.002`: упавших от полос 48, зря 0.
       Старое поведение держат 11 случаев тестов (список в отчёте, раздел 4): перевернуть, а не удалить.
