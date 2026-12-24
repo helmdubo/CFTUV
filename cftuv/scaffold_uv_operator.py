@@ -411,7 +411,7 @@ def _prepare(context, straighten_strips, *, trace=None, inspection_api=None):
 
     def read(roles, _inferred, warnings):
         nonlocal original
-        api = inspection_api or bridge._scaffold(bevels=roles is not None, join_bevels=roles is not None, bands=True)
+        api = inspection_api or bridge._scaffold(bevels=roles is not None, bands=True)
         review = None
         if roles is not None and hasattr(roles, "split"):
             from .scaffold_bevel import RoleReview
@@ -445,7 +445,7 @@ def _unwrap(context, straighten_strips, trace, said=(), word=()):
     plan = api.assemble_quilts(prepared)
     if trace is not None:
         trace.start(plan.route)
-    result, rows_info, notes = bridge.solve_rows(api, plan, enabled=True)
+    result, rows_info, notes = bridge.solve_rows(api, plan)
     notes += tuple(f"{d.code} {p}" for d in plan.context.filter_snapshot.diagnostics if d.code in _APART for p in d.entity_ids)
     warnings.extend(_apart_lines(notes, plan.context.topology_snapshot.patches))
     if result.patch_by_source_face.keys() != plan.context.source_snapshot.faces.keys():

@@ -15,10 +15,11 @@
 
 ## Срезы
 
-- [ ] **S1 Одно значение.** Файлы: `cftuv/envelope_wall_cut.py`, `cftuv/scaffold_uv_operator.py`, `layer_4_features/bevels.py`, `layer_5_runtime/uv_transfer.py`, `uv_quality.py`, тесты.
+- [x] **S1 Одно значение.** Файлы: `cftuv/envelope_wall_cut.py`, `cftuv/scaffold_uv_operator.py`, `layer_4_features/bevels.py`, `layer_5_runtime/uv_transfer.py`, `uv_quality.py`, тесты.
       Сделать: `solve_rows(enabled=)` всегда True и `rows_status(None)` — убрать; `bevels` и `join_bevels` — один признак (`cftuv/scaffold_apart.py` зовёт без второго: проверить, что лишний импорт ему не вредит);
       `SCAFFOLD_BEVEL_UNAVAILABLE` уходит вместе с ним; `ACROSS_SELF` и `ACROSS_SEVERAL` — одно имя «ни край, ни один чужой патч»; `index, loops` в `uv_transfer.py` — если читателя нет.
       Приёмка: у каждого удалённого имени ноль упоминаний; побитово.
+      Итог: все названные имена убраны, `index, loops` тоже: их длина строки тайно включала отчёт о растяжении, теперь это `stretch_report=`. 25 мешей и построенные случаи побитово как main.
 - [ ] **S2 Один расчёт жёсткости.** Файлы: `layer_5_runtime/islands.py`, `pins.py`, `pipeline/seam_plan.py`, `wall_belts.py`, `bevel_joins.py`, `wall_cut.py`, `cftuv/scaffold_bevel.py`, `cftuv/scaffold_overlay.py`, тесты.
       Сделать: `None` у `relations` и `rigidity` убрать там, где продукт всегда даёт значение; тесты передают его сами через одну функцию в `tests/fixtures`. Двойной расчёт в `wall_cut.py`, повтор на каждую часть после отказа фаски и лишний в оверлее — убрать, если значение то же.
       Приёмка: счётчик вызовов в тесте (образец `_ONCE` в `test_apart_rest.py`), красный при возвращённом повторе; побитово.

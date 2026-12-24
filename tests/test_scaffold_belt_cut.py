@@ -180,7 +180,7 @@ def host(monkeypatch):
         info["quilts"] = len(result.assembly.islands)
         def report(keys):
             xyz = ((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
-            sample = measure([(0, "f0", xyz, ((0., 0.), (1., 0.), (0., 1.)), 0, (0, 1, 2))])[0]
+            sample = measure([(0, "f0", xyz, ((0., 0.), (1., 0.), (0., 1.)))], stretch_report=True)[0]
             return {key: NS(valid=True, source_degenerate=0, stretch_max=2., stretch_p95=1.25,
                             worst_face=sample.worst_face, stretch_report=sample.stretch_report,
                             triangle_count=2, flipped=0, collapsed=0, unresolved=0, overlaps=0, overlap_pairs=(),
@@ -290,9 +290,9 @@ def test_final_stretch_warns_on_the_owning_quilt_without_undoing_the_map(host, c
     h = host(case)
     xyz = ((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
     q = h.measure([
-        (key, "f0", xyz, ((0., 0.), (1., 0.), (0., 1.)), 1, (5, 6, 7)),
-        (key, "f0", (*xyz[:2], (0., height, 0.)), ((2., 0.), (3., 0.), (2., .25)), 3, (8, 9, 11)),
-    ])[key]
+        (key, "f0", xyz, ((0., 0.), (1., 0.), (0., 1.))),
+        (key, "f0", (*xyz[:2], (0., height, 0.)), ((2., 0.), (3., 0.), (2., .25))),
+    ], stretch_report=True)[key]
     (h.api.check_walls.return_value[1] if case == "wall" else h.quality)[key] = q
     capture = {}
     message, level = h.build(False, capture)
@@ -594,7 +594,7 @@ def test_a_quilt_of_flat_source_triangles_alone_is_bad_and_says_so(host):
     h.result.assembly.island_by_patch_id = dict(p="plain")
     line = ((0., 0., 0.), (1., 0., 0.), (2., 0., 0.))
     uv = ((0., 0.), (1., 0.), (0., 1.))
-    q = h.quality["plain"] = h.measure([("plain", "f0", line, uv, k, (3*k, 3*k+1, 3*k+2)) for k in (0, 1)])["plain"]
+    q = h.quality["plain"] = h.measure([("plain", "f0", line, uv) for _ in (0, 1)], stretch_report=True)["plain"]
     assert q.valid and not (q.flipped or q.collapsed or q.overlaps)  # nothing else speaks against it
     capture = {}
     message, _ = h.build(False, capture)
@@ -607,10 +607,10 @@ def test_a_broken_quilt_without_one_sound_triangle_has_no_stretch_to_add_up(host
     h = host("profile")
     xyz = ((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
     h.quality.update(h.measure([
-        ("plain", "f0", xyz, ((0., 0.),) * 3, 0, (0, 1, 2)),
-        ("profile", "f0", xyz, ((0., 0.), (1., 0.), (0., 1.)), 1, (3, 4, 5)),
-        ("profile", "f0", xyz, ((2., 0.), (3., 0.), (2., .25)), 2, (6, 7, 8)),
-    ]))
+        ("plain", "f0", xyz, ((0., 0.),) * 3),
+        ("profile", "f0", xyz, ((0., 0.), (1., 0.), (0., 1.))),
+        ("profile", "f0", xyz, ((2., 0.), (3., 0.), (2., .25))),
+    ], stretch_report=True))
     assert h.quality["plain"].stretch_report is None and h.quality["profile"].stretch_report.stretch_warning
     capture = {}
     message, _ = h.build(False, capture)

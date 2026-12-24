@@ -36,7 +36,7 @@ def _source(context):
     return obj, bm, indices
 
 
-def _scaffold(*, bevels=False, join_bevels=False, inspection=False, graph=False, bands=False):
+def _scaffold(*, bevels=False, inspection=False, graph=False, bands=False):
     """Keep optional Scaffold entry points behind one guarded loader."""
     inspection = inspection or graph
     try:
@@ -70,13 +70,10 @@ def _scaffold(*, bevels=False, join_bevels=False, inspection=False, graph=False,
         from scaffold_core.layer_0_source.marks import SourceMark, SourceMarkKind
         from scaffold_core.layer_0_source.marks import APART_ATTRIBUTE
         from scaffold_core.pipeline.bevel_binding import bevel_index, bind_bevels
-        api.apart_attribute = APART_ATTRIBUTE
-        api.bevel_index = bevel_index
-        api.mark, api.mark_kind, api.bind_bevels = SourceMark, SourceMarkKind, bind_bevels
-        if not (join_bevels or inspection):
-            return api
         from scaffold_core.pipeline.bevel_joins import bevel_proposals
-        api.check_bevel_scope = bevel_proposals
+        api.apart_attribute = APART_ATTRIBUTE
+        api.bevel_index, api.check_bevel_scope = bevel_index, bevel_proposals
+        api.mark, api.mark_kind, api.bind_bevels = SourceMark, SourceMarkKind, bind_bevels
         if not graph:
             return api
         from scaffold_core.pipeline.display.chain_relations import patch_chain_roles
@@ -103,19 +100,15 @@ def _scaffold(*, bevels=False, join_bevels=False, inspection=False, graph=False,
             raise ValueError("SCAFFOLD_UV_GRAPH_UNAVAILABLE") from exc
         if inspection:
             raise ValueError("SCAFFOLD_INSPECTION_UNAVAILABLE") from exc
-        if join_bevels:
-            raise ValueError("SCAFFOLD_BEVEL_JOIN_UNAVAILABLE") from exc
-        raise ValueError("SCAFFOLD_BEVEL_UNAVAILABLE" if bevels else "WALL_CUT_SCAFFOLD_UNAVAILABLE") from exc
+        raise ValueError("SCAFFOLD_BEVEL_JOIN_UNAVAILABLE" if bevels else "WALL_CUT_SCAFFOLD_UNAVAILABLE") from exc
 
 
-def solve_rows(api, plan, *, enabled):
-    result, notes = api.solve_quilts(plan, structural_rows=enabled)
-    return result, result.row_diagnostics if enabled else None, notes
+def solve_rows(api, plan):
+    result, notes = api.solve_quilts(plan, structural_rows=True)
+    return result, result.row_diagnostics, notes
 
 
 def rows_status(notes):
-    if notes is None:
-        return ""
     codes = [note.partition(" ")[0] for note in notes]
     aligned = codes.count("ROW_ALIGNED")
     straight = codes.count("ROW_ALREADY_ALIGNED")

@@ -523,3 +523,14 @@ def test_each_rail_lists_the_patches_across_its_own_edges(name) -> None:
             assert [str(p) for p in neighbours] == across
         rails_differ |= set(record.rail_a_neighbour_patch_ids) != set(record.rail_b_neighbour_patch_ids)
     assert rails_differ
+
+
+def test_across_names_only_the_border_and_one_other_patch() -> None:
+    mesh = object.__new__(feature_bevels._BevelMesh)  # the incidence alone, no model
+    mesh.patch_of_face = {"a": "p", "b": "p", "c": "q", "d": "r"}
+    faces = {"border": "a", "patch": "ac", "seam": "ab", "two": "acd", "own_two": "abc"}
+    mesh.faces_of_edge = {edge: list(row) for edge, row in faces.items()}
+    other = (feature_bevels.ACROSS_OTHER, None)
+    assert {edge: mesh.across("p", edge) for edge in faces} == {
+        "border": (feature_bevels.ACROSS_BORDER, None), "patch": (feature_bevels.ACROSS_PATCH, "q"),
+        "seam": other, "two": other, "own_two": other}

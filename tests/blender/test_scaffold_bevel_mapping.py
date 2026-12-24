@@ -107,7 +107,7 @@ def _joined_roles(api, context, binding, result):
 def _joined_and_rejected():
     baseline = _physical_seams(3, native=False)
     obj = _cube(3, "FSTR_ALL")
-    api = bridge._scaffold(bevels=True, join_bevels=True)
+    api = bridge._scaffold(bevels=True)
     with patch.object(bridge, "_scaffold", return_value=api):
         with (patch.object(api, "prepare_quilts", wraps=api.prepare_quilts) as planner,
               patch.object(api, "measure", wraps=api.measure) as readback):

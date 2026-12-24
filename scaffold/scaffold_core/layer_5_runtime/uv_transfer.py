@@ -380,7 +380,7 @@ def _measure_charts(mesh, result, island_ids, *, fill=None):
             cells = _turned(result, _corners(mesh, result), cells)
 
         def triangles():
-            for index, (tri, loops) in enumerate(zip(mesh.loop_triangles, cells)):
+            for tri, loops in zip(mesh.loop_triangles, cells):
                 face = f"f{tri.polygon_index}"
                 if face in faces:
                     remaining[face] -= 1
@@ -391,9 +391,9 @@ def _measure_charts(mesh, result, island_ids, *, fill=None):
                         # Use exactly the same Object Mode tessellation for both samples.
                         before = tuple(fill[face][v] for v in vertices)
                         raw.append((result.patch_by_source_face[face], face, xyz, before))
-                    yield islands[face], face, xyz, uv, index, loops
+                    yield islands[face], face, xyz, uv
 
-        report = measure_uv_quality(triangles(), track_pairs=True)
+        report = measure_uv_quality(triangles(), track_pairs=True, stretch_report=True)
         reference = measure_uv_quality(raw, track_pairs=True) if fill is not None else {}
     except (KeyError, IndexError, AttributeError, TypeError) as exc:
         raise ValueError(f"BEVEL_JOIN_MISSING_DATA {exc}") from exc

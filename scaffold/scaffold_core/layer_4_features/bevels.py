@@ -58,9 +58,8 @@ UNRESOLVED_TWO_READINGS_FIT_MARKS = "two ladder readings fit the marks"
 
 # What lies across a boundary edge of a patch (_BevelMesh.across).
 ACROSS_BORDER = "border"  # no other face: the mesh border
-ACROSS_SELF = "self"  # the patch's own face, across a seam
 ACROSS_PATCH = "patch"  # exactly one face, of one other patch
-ACROSS_SEVERAL = "several"  # a non-manifold edge
+ACROSS_OTHER = "other"  # neither: the patch's own face across a seam, or a non-manifold edge
 
 
 def bevel_instances(
@@ -294,13 +293,12 @@ class _BevelMesh:
         """What lies across boundary edge edge_id of the patch."""
 
         faces = self.faces_of_edge.get(edge_id, ())
-        own = [face_id for face_id in faces if self.patch_of_face[face_id] == patch_id]
         other = [face_id for face_id in faces if self.patch_of_face[face_id] != patch_id]
-        if not other:
-            return (ACROSS_SELF, None) if len(own) >= 2 else (ACROSS_BORDER, None)
-        if len(other) == 1 and len(own) == 1:
+        if not other and len(faces) < 2:
+            return ACROSS_BORDER, None
+        if len(other) == 1 and len(faces) == 2:
             return ACROSS_PATCH, self.patch_of_face[other[0]]
-        return ACROSS_SEVERAL, None
+        return ACROSS_OTHER, None
 
     def neighbour_patches(self, patch_id: PatchId, edge_ids) -> tuple[PatchId, ...]:
         seen: dict[PatchId, None] = {}

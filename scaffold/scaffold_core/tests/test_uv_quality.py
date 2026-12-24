@@ -212,11 +212,11 @@ def test_final_stretch_keeps_an_extreme_source_sliver_and_its_actual_area(scale)
         return ((0., 0., 0.), (scale, 0., 0.), (0., height * scale, 0.))
 
     rows = [
-        (0, "normal", xyz(1.), UV, 2, (7, 8, 9)),
-        (0, "thin", xyz(1.e-7), ((2., 0.), (3., 0.), (2., .03)), 4, (11, 13, 14)),
-        (0, "flat", xyz(0.), UV, 9, (50, 51, 52)),
+        (0, "normal", xyz(1.), UV),
+        (0, "thin", xyz(1.e-7), ((2., 0.), (3., 0.), (2., .03))),
+        (0, "flat", xyz(0.), UV),
     ]
-    q = measure_uv_quality(rows)[0]
+    q = measure_uv_quality(rows, stretch_report=True)[0]
     assert q.valid and q.source_degenerate == 1 and q.exceeds_guide_budget
     assert q.stretch_max == q.stretch_p95 == pytest.approx(300000.)
     report = q.stretch_report
@@ -226,17 +226,17 @@ def test_final_stretch_keeps_an_extreme_source_sliver_and_its_actual_area(scale)
     assert report.source_area / scale**2 == pytest.approx(.50000005)
     assert report.stretch_area_over_1_3 == report.stretch_area_over_2 == report.worst_source_area
     assert report.worst_source_area / scale**2 == pytest.approx(5.e-8)
-    assert measure_uv_quality(reversed(rows))[0].stretch_report == report
+    assert measure_uv_quality(reversed(rows), stretch_report=True)[0].stretch_report == report
 
 
 def test_stretch_warnings_detect_area_ignored_by_raw_p95_and_local_peaks():
     # One broad distorted triangle among 100 small, well-shaped samples.
     tiny = tuple(tuple(x * .01 for x in p) for p in XYZ)
-    rows = [(0, i, tiny, ((2*i, 0.), (2*i+1, 0.), (2*i, 1.)), i, (0, 1, 2)) for i in range(100)]
+    rows = [(0, i, tiny, ((2*i, 0.), (2*i+1, 0.), (2*i, 1.))) for i in range(100)]
 
     def trial(xyz, factor):
-        return measure_uv_quality([*rows, (0, "peak", xyz, ((201., 0.), (201.+factor, 0.), (201., 1.)),
-                                              100, (300, 301, 302))])[0]
+        return measure_uv_quality([*rows, (0, "peak", xyz, ((201., 0.), (201.+factor, 0.), (201., 1.)))],
+                                  stretch_report=True)[0]
 
     q = trial(XYZ, 1.5)
     assert q.valid and not q.exceeds_guide_budget and q.stretch_p95 == pytest.approx(1.)
@@ -338,6 +338,7 @@ def test_wall_readback_uses_one_fill_and_one_object_mode_tessellation(monkeypatc
     assert not rejected and not crossed
     assert notes == ["WALL_BELT_VERIFIED Q remaining face pairs 0"]
     assert measured["Q"].triangle_count == 3
+    assert measured["Q"].stretch_report is not None  # the add-on warns from the final report
     final, raw = samples
     assert [k for k, *_ in raw] == ["A", "A", "B"]
     assert [k for k, *_ in final] == ["Q"] * 3
