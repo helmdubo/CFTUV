@@ -1,0 +1,35 @@
+# Гейт blender-45
+
+## Цель
+
+Вопрос: почему в продукте живут ветки для Blender младше 4.5, хотя владелец сказал «у нас 4.5»; `cftuv/debug.py` только пример.
+Готово, когда: ветки GPENCIL (до 4.3) нет ни в продукте, ни в тестах, отладочный слой в 4.5 рисует те же штрихи, инструкции называют только 4.5.
+Смотреть в Blender: Debug-слои анализа, Envelope debug и Structure Overlay выглядят как раньше.
+Не трогать: `requires-python >= 3.10`, матрицу CI Python 3.10 и 3.11, `kernel/`, `cftuv_native/`, `artifacts/`, датированные записи о прошлых замерах, `docs/envelope_legacy_*`.
+Обязательные DD: нет; правило — `DECISIONS.md`, 2026-12-24.
+Удаляет: `_write_gp_v2_strokes`, тип `GPENCIL`, запасную коллекцию `grease_pencils`, `getattr` и `hasattr` на свойства, которые в 4.5 есть всегда или не бывают никогда; то же в `scaffold/dev/tools/scaffold_graph_debug/debug.py` (`line_change`, `strokes.new`). Ориентир −110 строк.
+Вывод спайка: не было.
+Новые сущности: 0.
+Объём: ≤ 4 файла кода, остальное — тексты.
+Проверочная пара: пустой кадр и кадр, где штрихи уже есть (именованный отказ `flush` остаётся).
+
+## Срезы
+
+- [ ] **S1 Хост.** Файлы: `cftuv/debug.py`, `cftuv/__init__.py` (`bl_info["blender"]` сейчас (3, 0, 0) → (4, 5, 0)), `tests/blender/test_envelope_alpha_preview.py`, `test_envelope_debug_bridge.py`.
+      Каждое свойство, у которого уходит `hasattr`, сперва проверить в живом Blender 4.5 на объекте нужного типа. Приёмка: штрихи (позиция, радиус, материал, замкнутость) равны main на `building`; Blender-тесты debug зелёные.
+- [ ] **S2 Инструмент SCAFFOLD.** Файлы: `scaffold/dev/tools/scaffold_graph_debug/debug.py`, его тесты и `README.md`; версия в `scaffold/README.md`. Приёмка: та же сверка штрихов.
+- [ ] **S3 Тексты.** Заголовки тестов `tests/blender/*` с «4.1» и «4.3», `docs/envelope_blender_debug_setup.md`, `docs/envelope_v0_debug_bridge.md`, `README.md`, `tools/install_to_blender.ps1` (пример версии).
+      Приёмка: поиск «Blender 4.0–4.4» находит только датированные записи; список оставшихся — в отчёте.
+
+## Проверка гейта
+
+Команды из `SKILL.md`; хост целиком (`PYTHONPATH=kernel/src`), двумя половинами рядом; `tests/test_architecture.py` целиком. Blender 4.5: тесты debug, overlay, panel. Установленный аддон владельца не менять.
+
+## Аудит
+
+Удаление, штрихи как main: один аудит кода.
+Спека: —
+Код: —
+
+## Стоп
+
