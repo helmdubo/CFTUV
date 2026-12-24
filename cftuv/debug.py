@@ -53,13 +53,9 @@ def is_gp_debug_object(obj):
     return obj is not None and obj.type == 'GREASEPENCIL'
 
 
-def gp_layer_name(layer):
-    return layer.name
-
-
 def get_gp_layer(gp_data, layer_name):
     for layer in gp_data.layers:
-        if gp_layer_name(layer) == layer_name:
+        if layer.name == layer_name:
             return layer
     return None
 
@@ -941,6 +937,5 @@ __all__ = [
     'clear_visualization',
     'create_frontier_visualization',
     'get_gp_layer',
-    'gp_layer_name',
     'is_gp_debug_object',
 ]

@@ -82,9 +82,8 @@ def edit(kind, chosen, action):
     assert action() == {"FINISHED"}
     before, _ = read(obj)
     edges = bmesh.from_edit_mesh(obj.data).edges
-    if hasattr(edges.layers, "bool"):  # not before Blender 4.5
-        layer = edges.layers.bool[NAME]
-        assert before == {f"e{i}" for i, edge in enumerate(edges) if edge[layer]}
+    layer = edges.layers.bool[NAME]
+    assert before == {f"e{i}" for i, edge in enumerate(edges) if edge[layer]}
     bpy.ops.object.mode_set(mode="OBJECT")
     assert read(obj)[0] == before
     return obj

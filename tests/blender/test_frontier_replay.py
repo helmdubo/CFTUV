@@ -17,7 +17,7 @@ from cftuv import operators
 
 def check_frontier():
     layers = bpy.context.object.data.layers
-    layer = next(layer for layer in layers if operators.gp_layer_name(layer) == "Frontier_Path")
+    layer = next(layer for layer in layers if layer.name == "Frontier_Path")
     assert len(layer.frames) > 1
 
 

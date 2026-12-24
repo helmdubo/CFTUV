@@ -102,7 +102,7 @@ def _ensure_material(
     return len(gp_data.materials) - 1
 
 
-def set_layer_thickness(layer: Any, base_width: int, multiplier: float, radius_scale: float) -> bool:
+def set_layer_thickness(layer: Any, base_width: int, multiplier: float, radius_scale: float) -> None:
     """Scale a layer's strokes live through its layer-level thickness property.
 
     radius_offset (world units) is added to every point radius, so
@@ -113,7 +113,6 @@ def set_layer_thickness(layer: Any, base_width: int, multiplier: float, radius_s
     multiplier = max(0.0, float(multiplier))
     base_radius = max(0.001, float(base_width) * V3_RADIUS_PER_WIDTH * float(radius_scale))
     layer.radius_offset = (multiplier - 1.0) * base_radius
-    return True
 
 
 def write_strokes(
