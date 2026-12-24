@@ -11,14 +11,12 @@ from test_mesh_identity import _stamp, obj  # noqa: F401 - shared object fixture
 
 
 @pytest.mark.parametrize("attributes, allowed", [
-    (dict(library=None), True),
-    (dict(library=None, is_editable=True), True),
-    (dict(library=None, is_editable=False), False),
-    (dict(library=object()), False),
-    (dict(library=None, override_library=object()), False),
+    (dict(library=None, override_library=None, is_editable=True), True),
+    (dict(library=object(), override_library=None, is_editable=True), False),
     (dict(library=None, override_library=object(), is_editable=True), False),
+    (dict(library=None, override_library=None, is_editable=False), False),
 ])
-def test_local_editability_with_and_without_blender_id_flag(attributes, allowed):
+def test_local_editability_needs_no_library_no_override_and_an_editable_id(attributes, allowed):
     assert rebind.local_editable(SimpleNamespace(**attributes)) is allowed
 
 
