@@ -65,7 +65,7 @@ REQUIRED_LAYERS = {
 
 
 def _layer_name(layer):
-    return getattr(layer, "name", getattr(layer, "info", ""))
+    return layer.name
 
 
 def _reset_scene():
@@ -291,7 +291,7 @@ def _assert_debug_result(
     text_name = "CFTUV_EnvelopeDebug_" + source_obj.name + ".json"
     gp_obj = bpy.data.objects.get(object_name)
     assert gp_obj is not None
-    assert gp_obj.type in {"GPENCIL", "GREASEPENCIL"}
+    assert gp_obj.type == "GREASEPENCIL"
     assert {_layer_name(layer) for layer in gp_obj.data.layers} == REQUIRED_LAYERS
     assert gp_obj["kernel_version"] == kernel.__version__
     assert len(json.loads(gp_obj["patch_domain_ids"])) == expected_domain_count

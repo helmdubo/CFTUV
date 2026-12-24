@@ -1,4 +1,4 @@
-"""Массовая запись штрихов GP: контракт обеих версий API и индексов sidecar.
+"""Массовая запись штрихов GP: контракт GREASEPENCIL v3 и индексов sidecar.
 
 Blender здесь нет, поэтому frame/drawing — записывающие двойники: они и есть
 измерение. Равенство ДАННЫХ с прежней записью «штрих за штрихом» доказано не
@@ -65,30 +65,6 @@ class _V3Drawing:
         self.tagged += 1
 
 
-class _V2Points:
-    def __init__(self):
-        self.added = 0
-        self.fields = {}
-
-    def add(self, count):
-        self.added += count
-
-    def foreach_set(self, field, values):
-        self.fields[field] = list(values)
-
-
-class _V2Stroke:
-    def __init__(self):
-        self.points = _V2Points()
-
-
-class _V2Strokes(list):
-    def new(self):
-        stroke = _V2Stroke()
-        self.append(stroke)
-        return stroke
-
-
 SPECS = [
     ([_point(0, 0, 0), _point(1, 0, 0)], 3, 4, False),
     ([_point(0, 1, 0), _point(1, 1, 0), _point(2, 1, 0)], 0, 9, True),
@@ -151,23 +127,16 @@ def test_v3_refuses_a_drawing_that_already_has_strokes():
         _write_gp_strokes(SimpleNamespace(drawing=_V3Drawing(1)), SPECS)
 
 
-def test_v2_frame_is_written_stroke_by_stroke_with_array_fields():
-    strokes = _V2Strokes()
-
-    _write_gp_strokes(SimpleNamespace(strokes=strokes), SPECS)
-
-    assert [stroke.points.added for stroke in strokes] == [2, 3]
-    assert strokes[1].points.fields["co"] == [0, 1, 0, 1, 1, 0, 2, 1, 0]
-    assert strokes[1].points.fields["strength"] == [1.0] * 3
-    assert strokes[1].points.fields["pressure"] == [1.0] * 3
-    assert [
-        (s.material_index, s.line_width, s.use_cyclic) for s in strokes
-    ] == [(3, 4, False), (0, 9, True)]
+def test_frame_without_a_drawing_is_a_named_failure():
+    with pytest.raises(RuntimeError, match="frame has no drawing"):
+        _write_gp_strokes(SimpleNamespace(drawing=None), SPECS)
 
 
-def test_frame_without_any_stroke_api_is_a_named_failure():
-    with pytest.raises(RuntimeError, match="no drawing/strokes API"):
-        _write_gp_strokes(SimpleNamespace(), SPECS)
+def test_batch_add_on_a_frame_without_a_drawing_is_the_same_named_failure():
+    with pytest.raises(RuntimeError, match="frame has no drawing"):
+        _GpStrokeBatch().add(
+            SimpleNamespace(drawing=None), [_point(0, 0, 0), _point(1, 0, 0)], 0
+        )
 
 
 def test_empty_batch_writes_nothing():
@@ -217,12 +186,15 @@ def test_batch_flush_writes_each_frame_once_and_empties_itself():
 
 
 def test_batch_index_continues_after_a_frame_that_already_has_strokes():
-    frame = SimpleNamespace(strokes=_V2Strokes([_V2Stroke(), _V2Stroke()]))
+    frame = SimpleNamespace(drawing=_V3Drawing(2))
     batch = _GpStrokeBatch()
 
     assert batch.add(
         frame, [_point(0, 0, 0), _point(1, 0, 0)], 0
     ) == 2
+    with pytest.raises(RuntimeError, match="empty drawing"):
+        batch.flush()
+    assert frame.drawing.add_strokes_calls == []
 
 
 class _CountingSympy:
