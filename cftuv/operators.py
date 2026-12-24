@@ -1741,6 +1741,8 @@ class HOTSPOTUV_PT_Panel(bpy.types.Panel):
                 row = col.row(align=True)
                 row.operator("hotspotuv.apart_patch", text="Detach Patch", icon="UNLINKED").attach = False
                 row.operator("hotspotuv.apart_patch", text="Attach Patch", icon="LINKED").attach = True
+                row = col.row(align=True)
+                row.operator("hotspotuv.select_corners", icon="EDGESEL")
             if context.mode == "OBJECT":
                 col.operator("hotspotuv.inspect_uv_graph", icon="NODETREE")
             row = col.row(align=True)  # both are grey outside Edit Mode, as Unwrap is in it
