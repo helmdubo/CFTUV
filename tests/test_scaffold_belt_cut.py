@@ -531,6 +531,36 @@ def test_a_quilt_tied_only_by_its_station_axis_never_takes_its_old_chart(host):
     h.api.retain.assert_not_called()
 
 
+@pytest.mark.parametrize("tied", [False, True])
+def test_a_quilt_tied_only_as_a_belt_never_takes_its_old_chart(host, tied):
+    h = host("profile")
+    assert h.plan.binding is None and "plain" not in h.plan.checked
+    if tied:
+        h.plan.belt_islands, h.charts["plain"] = ("plain",), {"aligned": True}
+    _spoil(h, "plain", "flipped")
+    capture = {}
+    h.build(True, capture)
+    assert _verdicts(capture) == dict(plain="BROKEN", profile="ACCEPTED")
+    assert h.api.retain.call_count == int(not tied)
+
+
+@pytest.mark.parametrize("stray", [None, "measured", "checked"])
+def test_a_quilt_outside_the_plan_refuses_the_whole_object(host, stray):
+    h = host("plain")
+    assert [q.id for q in h.result.assembly.islands] == list(h.quality) == ["plain"]
+    if stray == "measured":
+        h.quality["stray"] = NS(**vars(h.quality["plain"]))
+    elif stray == "checked":
+        h.plan.checked |= {"stray"}
+    with pytest.raises(ValueError, match="QUILT_INVALID_UV") if stray else nullcontext() as refused:
+        h.build(True, {})
+    if stray:
+        assert {key for key, row in refused.value.quality.items() if "reason" in row} == {"stray"}
+        assert h.layers.events == ["new", "write", "remove"] and h.layers.snapshot() == h.before
+    else:
+        assert h.info["quality"]["plain"]["verdict"] == "ACCEPTED" and h.layers.events == ["new", "write"]
+
+
 @pytest.mark.parametrize("invalid, worst, face", [
     (("f12", "f7"), "f0", "f7"),  # the most stretched face is a sound one: the first bad face of the mesh
     (("f12", "f7"), "f12", "f12"),

@@ -527,6 +527,7 @@ def test_a_previous_chart_that_fits_is_taken_for_its_quilt_only():
 @pytest.mark.parametrize("fault, error", [
     ("torn", "BEVEL_JOIN_BROKEN_EDGE"), ("crossed", "SLIT_CROSSED e1 v1"), ("mirrored", "QUILT_UNSAFE_PREVIOUS_CONTOUR"),
     ("overlap", "QUILT_UNSAFE_PREVIOUS_UV"), ("missing", "QUILT_NO_PREVIOUS_UV"),
+    ("flat", "QUILT_UNSAFE_PREVIOUS_UV"),
 ])
 def test_a_previous_chart_that_does_not_fit_leaves_the_fill_bit_for_bit(fault, error):
     mesh, solve, _ = _slit_stage()
@@ -545,6 +546,10 @@ def test_a_previous_chart_that_does_not_fit_leaves_the_fill_bit_for_bit(fault, e
         solve.vertices = ()
         x, y = old.uv[1].vector
         _put(old, 0, 1, (x + .2, y))
+    elif fault == "flat":  # a corner of f2 on the diagonal of its quad: every triangle of the map itself is sound
+        mesh.vertices[3].co = (2.5, .5, 0.)
+        q = measure_quilt_uvs(mesh, solve, {"Q"})[0]["Q"]
+        assert q.valid and q.source_degenerate == 1
     fill, source = _stored(new), _stored(old)
     with pytest.raises(ValueError, match=error):
         retain_quilt_uvs(mesh, solve, "Q", "Gone" if fault == "missing" else "Old")
