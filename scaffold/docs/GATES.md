@@ -15,32 +15,26 @@
 
 ## Эпик
 
-«Консолидация 1» закончена 2026-12-22 (PR #76, #79–#82). Осталось одно, ждёт слова владельца:
-рельеф (станции, уровни, панели, заливка) и `apply_stations`, ≈ −1 700. Рельсы, полосы уклона
-и пояса стен живые, не трогать. Список: `E:/CFTUV-builds/2026-12-21/consolidation/reconciled.md`.
+«Консолидация 2»: владелец согласился 2026-12-24. После неё отдельная итерация `straighten-keep-u`, затем остановка: новый эпик только по его команде.
+Между эпиками: аудит моделью другого производителя → список → согласие. Находки аудита эпика фильтров важнее чистки.
 
-Кандидаты следующей консолидации:
-- берега одной щели согласует само решение, тогда уходит `pins._open_slits` (гейт slit-opening закрыт отказом, `STATE.md`); `ACROSS_SELF` и `ACROSS_SEVERAL` никто не различает;
-- одно значение или один читатель (тесты): `KEPT` без исполняемой проверки; `index, loops` в `uv_transfer.py`; `solve_rows(enabled=)`, `rows_status(None)`, пара `bevels` / `join_bevels`, `SCAFFOLD_BEVEL_UNAVAILABLE` (`envelope_wall_cut.py`);
-  `PatchLattice.supports`, `LatticeOddCycle`, `_odd_cycle`; `None` у `relations` и `rigidity` (`build_islands`, `solve_quilt_topology`, `wall_proposals`, `cycle_proposals`, `_panel_rings`);
-- лишний расчёт `seam_rigidity`: дважды в `wall_cut.py` у пояса с боковыми швами, на каждую часть после отказа фаски (`cftuv/scaffold_bevel.py`), зря в оверлее (`prepare_quilts`);
-- нет теста: номер линии через шарнир, опорная линия формы, метка погрешности длины; ветвистая группа в `_panel_rings`;
-  пустая проверка в `test_a_form_between_two_measured_lengths_is_refused_by_name`; переходы от фаски по метке (`frame_transitions`); MEDIUM вместе с немечеными гранями; `ordered=` и `_improved` в `quilt_fill._profile`;
-  в `_verify` пояса в `coupled` и квилт вне плана в `unmeasured`; в `retain_quilt_uvs` `source_degenerate`; `RELIEF_STATION_MOVED`;
-- отчёт нажатия называет каждую отдельную фаску, без предела длины строки (`BEVEL_JOIN_APART_BY_USER`);
+Рельеф (станции) НЕ удалять без слова владельца: он держит `facade_ground_floor.blend`, `ext_decor_bottom_lod_00`. Без станций ряды у швов
+расходятся до 480 мм, с ними до 0,2 мм (замер 2026-12-24, `D:/CFTUV-work/consolidation-2/relief`). «Ноль срабатываний» прежней переписи неверен:
+этот файл в неё не входил, а тот же объект в `building+` был скрыт. Ни на фасаде, ни в `building+` не исполняется строгий порядок уровней
+(`ordered_levels`, `_opposed_steps`, почти весь `resolve_profile_levels`), ≈ −200…250: кандидат, после проверки на поворотах и `facade.blend`.
+
+Вне консолидации, нужны слово владельца или поле:
 - Move Wall UV Cut отказывает у стены с записью разреза, которую сдвинули руками (`WALL_CUT_UV_EDITED`): мог бы сохранять место (раздел 2.2, Place);
-- `ext_up_01` с гранями в обратном порядке: U и S отказывают объекту, `BEVEL_JOIN_DETACHED`; на других порядках граней нет (аудит PR #87);
-- слой 1: ребро грани с чужой вершиной даёт безымянный `KeyError` (из Blender такой вход не приходит);
+- `ext_up_01` с гранями в обратном порядке: U и S отказывают объекту, `BEVEL_JOIN_DETACHED` (аудит PR #87);
+- `building+`, скрытый `lod00`: U и S отказывают, `QUILT_INVALID_UV`;
 - квилт только с `reference_rows` связан с семьёй по высоте, но может взять прежнюю карту (`_verify`, `coupled`);
-- `tools/blender_scaffold_facade.py` и `blender_scaffold_variants.py`: KeyError на квилте из плоских граней.
-
-## Следующий эпик
-
-«Фильтры и операторы над цепочками», владелец согласился 2026-12-22. Вход — швы,
-тумблеры и слово о Chain или патче; меток на готовой UV нет, меш считается заново,
-место квилта хранится (слово владельца, 2026-12-22). Фаска как мост — отдельный эпик. Старшинство: слово о Chain > фильтр > автоматика. Опыты и
-черновик правок G0 (`g0_draft.md`): `E:/CFTUV-builds/2026-12-22/uv-editing/`. Горизонтальный верх при сторонах разной
-длины — слово владельца. Между эпиками: аудит моделью другого производителя → список → согласие.
+- берега щели согласует само решение, тогда уходит `pins._open_slits` (гейт slit-opening закрыт отказом, `STATE.md`);
+- слой 1: ребро грани с чужой вершиной даёт безымянный `KeyError` (из Blender такой вход не приходит);
+- `tools/blender_scaffold_facade.py` и `blender_scaffold_variants.py`: KeyError на квилте из плоских граней (на самом фасаде первый зелёный).
 
 ## Гейты
 
+- ACTIVE · one-caller · ветка claude/gate-one-caller · gates/one-caller.md · ничего, лист побитово прежний
+- NEXT · blender-45 · ветка claude/gate-blender-45 · gates/blender-45.md · ничего, отладочные слои прежние
+- NEXT · quarter-tie · ветка claude/gate-quarter-tie · gates/quarter-tie.md · U и S по очереди не крутят квилт и при ровно 45°
+- NEXT · straighten-keep-u · ветка claude/gate-straighten-keep-u · gates/straighten-keep-u.md · Straighten Edges не двигает вершины вдоль прямой
