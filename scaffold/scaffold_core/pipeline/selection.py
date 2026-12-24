@@ -14,6 +14,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from itertools import groupby
 
+from scaffold_core.layer_0_source.marks import SourceMarkKind
 from scaffold_core.layer_2_geometry.measures import Vector3, dot
 from scaffold_core.layer_3_relations.model import DihedralKind, PatchAdjacency, RunCornerKind
 from scaffold_core.layer_3_relations.roundoff import angle_kind, classify_dihedral, vector_angle
@@ -28,20 +29,24 @@ def _lean(direction: Vector3, to_scene: Sequence[Vector3]) -> RunCornerKind | No
 
 def seam_corners(
     context: PipelineContext, to_scene: Sequence[Vector3],
-) -> tuple[tuple[DihedralKind, RunCornerKind | None, PatchAdjacency, tuple[int, ...]], ...]:
+) -> tuple[tuple[DihedralKind | None, RunCornerKind | None, PatchAdjacency, tuple[int, ...]], ...]:
     """The rows of edges with one answer at every seam of two patches, in the order of Layer 1: (fold, lean, seam, the
     segment indices of its Chain).
 
     fold, in the space of the mesh: CONVEX is an outer corner, CONCAVE an inner one, COPLANAR a flat seam, UNDEFINED not
-    measured. lean, in the scene (`to_scene`: the three rows that turn a direction of the mesh into one of the scene,
-    z up): STRAIGHT is upright, RIGHT level, OTHER inclined, None an edge without length. A closed seam has no first
-    edge: its last row goes on in its first.
+    measured, None no seam of the user: a border the program laid around a bevel. lean, in the scene (`to_scene`: the
+    three rows that turn a direction of the mesh into one of the scene, z up): STRAIGHT is upright, RIGHT level, OTHER
+    inclined, None an edge without length. A closed seam has no first edge: its last row goes on in its first.
     """
+    seams = {mark.target_id for mark in context.source_snapshot.marks if mark.value and mark.kind is SourceMarkKind.SEAM}
     found = []
     for seam in context.relation_snapshot.patch_adjacencies.values():
         chain = context.geometry_facts.chain_facts[seam.chain_id]
         answers = []
         for fold, segment in zip(seam.segment_dihedrals or (None,) * len(chain.segments), chain.segments, strict=True):
+            if segment.source_edge_id not in seams:
+                answers.append((None, None))
+                continue
             angle = fold and fold.signed_angle_radians  # an UNPAIRED seam has no folds, a face without area no angle
             answers.append((DihedralKind.UNDEFINED if angle is None
                             else classify_dihedral(angle, fold.angle_error_radians), _lean(segment.direction, to_scene)))

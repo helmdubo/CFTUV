@@ -21,10 +21,11 @@
 
 ## Срезы
 
-- [ ] **S1 Чтение фасок в Edit Mode.** `cftuv/bevel_native.py`, `cftuv/scaffold_uv_operator.py` (`_relations`), `cftuv/scaffold_corners.py`; `tests/test_scaffold_role_scope.py`, `tests/blender/test_bevel_scaffold_source.py`.
+- [x] **S1 Чтение фасок в Edit Mode.** `cftuv/bevel_native.py`, `cftuv/scaffold_uv_operator.py` (`_relations`), `cftuv/scaffold_corners.py`; `tests/test_scaffold_role_scope.py`, `tests/blender/test_bevel_scaffold_source.py`.
       Весь меш, без вопроса о сшивке; чтение `_read` из гейта `select-corners` (без решётки) заменяется одним общим путём, второго рядом не оставлять. Нужна ли решётка привязке фасок — проверить: на `Main_wall.001` она треть секунды. Выборка не отказывает:
       замкнутая часть без швов и отказ размеченной фаски оставляют острые углы и причину в статусе.
       Приёмка: прочитано полос `2.002` 84, `Main_wall.001` 63, `ext_up_01` 60, `lod00` 25, `sagging_wall.001` 3, при выделенной части граней тоже; `prepare_inferred_joins` и `prepare_quilts` не вызваны; U и S побитово как main.
+      Итог: числа те же, и с выделенной частью граней; решётка не нужна. Второй круг чтения нужен, когда отвергнута часть фасок: без него на `Main_wall.001` 83 внутренних горизонтальных вместо 61.
 - [ ] **S2 Правило.** `pipeline/selection.py`, `tests/test_selection.py`.
       Приёмка: `a_cube_s1`, `a_cube_s3` — 4 вертикальных и 8 горизонтальных; `b_ring_s1` — 2 и 2, а не всё кольцо; `f_rect_inarc` — 2 и 2; вывернутый куб внутренние; меш с отвергнутой фаской — столько же острых, сколько без неё.
       Поломки: снято условие про шов художника; угол взят у одного края полосы; вся полоса вместо колонок.

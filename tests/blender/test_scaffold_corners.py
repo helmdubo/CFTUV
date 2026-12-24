@@ -125,7 +125,8 @@ def what_is_left_out():
         (shape(turned), "2 outer vertical corners, 2 edges" + left + "4 not measured", {(2, 6), (3, 7)}),
         (shape(FACES[2:], lambda a, b: (a, b) == (0, 4)), nothing + left + "1 inside one patch", set()),
         (shape(floor, lambda a, b: (a, b) in ((3, 7), (2, 3))), nothing + left + "2 inside one patch", set()),
-        (shape(two, lambda a, b: a < 8, apart), "4 outer vertical corners, 4 edges", UPRIGHT),
+        (shape(two, lambda a, b: a < 8, apart), "4 outer vertical corners, 4 edges | shape: closed parts without seams: 1",
+         UPRIGHT),
         (shape([(0, 1, 5, 4), (1, 3, 7, 5), (1, 2, 6, 5)], points=TEE), nothing + left + "1 not measured", set()),
         (shape(CUBE_FACES, points=CUBES), "6 outer vertical corners, 6 edges" + left + "1 not measured",
          {(0, 7), (1, 8), (3, 10), (4, 11), (5, 12), (6, 13)}),
@@ -134,7 +135,7 @@ def what_is_left_out():
         (shape(CUBE_FACES, lambda a, b: (a, b) in ((1, 2), (1, 8), (8, 9)), CUBES), "1 outer vertical corner, 1 edge", {(1, 8)}),
     ):
         edit(obj, [])
-        assert button() == said and picked(obj) == edges
+        assert button() == said.replace("shape", obj.name) and picked(obj) == edges
         leave()
 
 

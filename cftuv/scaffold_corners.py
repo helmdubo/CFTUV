@@ -11,28 +11,45 @@ import bmesh
 import bpy
 
 from . import envelope_wall_cut as bridge
+from .scaffold_bevel import RoleReview
+from .scaffold_uv_operator import _relations, with_bevel_roles
 
 _FOLDS = {"OUTER": "CONVEX", "INNER": "CONCAVE"}
 _LEANS = {"VERTICAL": "STRAIGHT", "HORIZONTAL": "RIGHT"}
 
 
 def _read(api, obj):
-    """The rows of edges with one answer at the seams of the mesh: (fold, lean, the indices of the edges).
+    """The rows of edges with one answer at the seams of the mesh, (fold, lean, the indices of the edges), and the notes.
 
     Hidden faces belong to their patches. A closed part without seams blocks Unwrap, not this: the seams of the other parts
-    still answer.
+    still answer. The bevels are read as Unwrap reads them, before it asks what can be sewn. The seams of the user answer
+    where a bevel is refused.
     """
     to_scene = obj.matrix_world.to_3x3()
     if not to_scene.determinant():
         raise ValueError("SCAFFOLD_UV_INVALID_TRANSFORM zero scale: the object has no vertical")
     source = api.read(SimpleNamespace(object=obj), include_face_strength=False)
-    # In Edit Mode the reader takes the selected faces alone.
-    context = api.passes.run_pass_0(replace(source, selected_face_ids=tuple(source.faces)))
-    # Pass 1 without the source, so without the lattice of the mesh: a third of the time, and nobody reads it here.
-    context = replace(context, relation_snapshot=api.relations(context.topology_snapshot, context.geometry_facts))
+    source = replace(source, selected_face_ids=tuple(source.faces))  # In Edit Mode the reader takes the selected faces alone.
+    owner, notes = SimpleNamespace(active_object=obj), []
+
+    def read(roles, _inferred, warnings):
+        review = roles and RoleReview(obj.data, roles)
+        context, _, binding = _relations(owner, api, roles, warnings, review, source, joins=False)
+        if review:
+            review.finish()  # read again without the borders laid around the refused bevels
+        return context, binding
+
+    try:
+        context, _ = with_bevel_roles(owner, read)
+    except ValueError as exc:  # a bevel the user marked is refused with all the others
+        context, _ = read(None, False, [])
+        notes.append(f"{obj.name}: no bevel is read, {exc}")
+    borders = [bool(patch.loop_ids) for patch in context.topology_snapshot.patches.values()]
+    if any(borders) and not all(borders):
+        notes.append(f"{obj.name}: closed parts without seams: {borders.count(False)}")
     facts = context.geometry_facts.chain_facts
     return [(fold, lean, [int(facts[seam.chain_id].segments[i].source_edge_id[1:]) for i in row])
-            for fold, lean, seam, row in api.corners(context, to_scene)]
+            for fold, lean, seam, row in api.corners(context, to_scene)], notes
 
 
 def _select(context, side, direction, extend):
@@ -44,9 +61,12 @@ def _select(context, side, direction, extend):
     read, notes, inclined = [], [], f"inclined {side.lower()}"
     for obj in context.objects_in_mode_unique_data:
         try:
-            read.append((obj, _read(api, obj)))
+            rows, said = _read(api, obj)
         except Exception as exc:
             notes.append(f"{obj.name} keeps its selected edges: {exc}")
+        else:
+            read.append((obj, rows))
+            notes += said
     if not read:
         raise ValueError(" | ".join(notes))
     bpy.ops.mesh.select_mode(type="EDGE")  # in every object of this Edit Mode, the setting alone reaches the active one

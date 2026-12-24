@@ -190,8 +190,6 @@ class WholeMeshRoles:
 
 def whole_mesh_roles(obj) -> WholeMeshRoles:
     """Select without seeds, then evaluate Seam Bevel on that selection without writing to Blender."""
-    if obj.mode != "OBJECT":
-        raise ValueError("BEVEL_OBJECT_MODE_REQUIRED")
     native, data, flags, seams, _, _ = _columns(obj, ())
     width = bf.BEVEL_SELECT_MAX_WIDTH
     proposal = native(data, "SELECT", width, None, seams)

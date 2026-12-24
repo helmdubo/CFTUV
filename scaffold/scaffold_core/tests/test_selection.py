@@ -177,6 +177,16 @@ def test_a_flat_seam_is_no_corner():
     assert _count(replace(grid, marks=(SourceMark(SourceMarkKind.SEAM, seam.id),))) == {(FLAT, LEVEL): 1}
 
 
+def test_a_border_the_program_laid_around_a_bevel_is_no_corner():
+    cube = _cube()
+    laid = replace(cube, marks=tuple(SourceMark(SourceMarkKind.USER, m.target_id, "CFTUV_BEVEL") if i < 3 else m
+                                     for i, m in enumerate(cube.marks)))
+    assert len(_read(laid).topology_snapshot.patches) == 6
+    known = {(*answer, e) for *answer, row in _answers(cube) for e in row}
+    assert {(*answer, e) for *answer, row in _answers(laid) for e in row} == {
+        (None, None, e) if e in {m.target_id for m in cube.marks[:3]} else (fold, lean, e) for fold, lean, e in known}
+
+
 def _tube(caps):
     """The walls of the cube with one upright seam, one patch with itself, and the two caps on request."""
     level = {e for e in _seams(FACES) if e[0][2] == e[1][2]} if caps else ()

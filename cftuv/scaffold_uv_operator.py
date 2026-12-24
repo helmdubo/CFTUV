@@ -76,20 +76,28 @@ def _checked(pipeline):
     return pipeline
 
 
-def _relations(context, api, roles, warnings, review=None, source=None):
+def _relations(context, api, roles, warnings, review=None, source=None, joins=True):
     # Exactly one source of bevel evidence. Never interpret the same Blender
     # attribute a second time as an instruction to join UV islands.
+    # Without joins the reader sews nothing (G0 DD-59): the bevels are bound all the same, a mesh that Unwrap refuses answers.
     if source is None:
         source = api.read(context, include_face_strength=False)
-    if not source.faces or len(source.selected_face_ids) != len(source.faces):
+    if joins and (not source.faces or len(source.selected_face_ids) != len(source.faces)):
         raise ValueError("SCAFFOLD_UV_EXPECTED_WHOLE_MESH")
     if roles is not None:
         from . import scaffold_bevel
         if review and (existing := review.existing_network(api, source)):
             return existing
         source, added = scaffold_bevel.prepare(api, source, roles)
-    first = _checked(review.prepare(api, source) if review else api.passes.run_pass_0(source))
-    base = _checked(api.passes.run_pass_1_relations(first))
+    if joins:
+        first = _checked(review.prepare(api, source) if review else api.passes.run_pass_0(source))
+        base = _checked(api.passes.run_pass_1_relations(first))
+    else:
+        first = api.passes.run_pass_0(source)
+        # Pass 1 without the lattice of the mesh, a third of the time: no bevel is bound by it.
+        relations = api.relations(first.topology_snapshot, first.geometry_facts)
+        ladders = api.ladders(first.topology_snapshot, source)
+        base = replace(first, relation_snapshot=replace(relations, patch_quad_ladder_relations=ladders))
     if roles is None:
         return base, "", None
     binding = review.bind(api, base) if review else scaffold_bevel.bind(api, base, roles)

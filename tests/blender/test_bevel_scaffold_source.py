@@ -1,9 +1,10 @@
-"""Object Mode must agree with Select Bevel then Seam Bevel without touching the mesh."""
+"""Object and Edit Mode must agree with Select Bevel then Seam Bevel without touching the mesh."""
 
 import sys
 from pathlib import Path
 from unittest.mock import patch
 
+import bmesh
 import bpy
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -40,7 +41,10 @@ def _compare(strength, expected):
     changed = _state(obj)
     assert native.whole_mesh_roles(obj) == result and _state(obj) == changed
 
-    _enter_face_selection(obj, set())
+    for faces in ({0, 7}, set()):  # Edit Mode answers the same, whatever part of the mesh is selected.
+        _enter_face_selection(obj, faces)
+        assert native.whole_mesh_roles(obj) == result
+        assert obj.mode == "EDIT" and {f.index for f in bmesh.from_edit_mesh(obj.data).faces if f.select} == faces
     assert bpy.ops.hotspotuv.select_bevel_faces() == {"FINISHED"}
     split, selected, boundary, cuts, *_ = native.roles(obj)
     assert (split, boundary, cuts) == (result.split, result.boundary, result.cuts)
