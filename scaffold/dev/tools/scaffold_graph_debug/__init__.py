@@ -4,7 +4,7 @@ bl_info = {
     "name": "Scaffold Graph Debug",
     "author": "Scaffold",
     "version": (0, 1, 0),
-    "blender": (4, 0, 0),
+    "blender": (4, 5, 0),
     "category": "UV",
     "description": "Dev ScaffoldGraph Grease Pencil overlay",
     "location": "View3D > Sidebar > Scaffold",

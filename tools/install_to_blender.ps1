@@ -7,7 +7,7 @@
 #
 # Запуск (двойной клик по install_to_blender.bat либо):
 #   powershell -ExecutionPolicy Bypass -File tools\install_to_blender.ps1
-#   ... -BlenderVersion 4.3        # если версий несколько
+#   ... -BlenderVersion 4.5        # если версий несколько
 #   ... -WhatIf                    # показать, что будет сделано, и выйти
 
 [CmdletBinding()]

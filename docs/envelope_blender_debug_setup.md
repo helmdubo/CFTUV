@@ -1,17 +1,17 @@
 # Blender Envelope Debug setup
 
-## Installed Blender 4.3 layout
+## Installed Blender 4.5 layout
 
 The tested add-on package location is:
 
 ```text
-C:\Users\helmd\AppData\Roaming\Blender Foundation\Blender\4.3\scripts\addons\cftuv
+C:\Users\helmd\AppData\Roaming\Blender Foundation\Blender\4.5\scripts\addons\cftuv
 ```
 
 Standalone Python dependencies are installed under:
 
 ```text
-C:\Users\helmd\AppData\Roaming\Blender Foundation\Blender\4.3\scripts\addons\modules
+C:\Users\helmd\AppData\Roaming\Blender Foundation\Blender\4.5\scripts\addons\modules
 ```
 
 V0-B requires `sympy==1.14.0` and `cftuv-envelope-core==0.5.0`.
@@ -39,7 +39,7 @@ PowerShell example:
 
 ```powershell
 $Repo = "C:\path\to\CFTUV"
-$Addon = "$env:APPDATA\Blender Foundation\Blender\4.3\scripts\addons\cftuv"
+$Addon = "$env:APPDATA\Blender Foundation\Blender\4.5\scripts\addons\cftuv"
 
 Copy-Item "$Repo\cftuv\envelope_host_adapter.py" $Addon -Force
 Copy-Item "$Repo\cftuv\envelope_topology_export.py" $Addon -Force
@@ -60,8 +60,8 @@ wheel into the `addons\modules` directory.
 
 ```powershell
 $Repo = "C:\path\to\CFTUV"
-$BlenderPython = "C:\Program Files\Blender Foundation\Blender 4.3\4.3\python\bin\python.exe"
-$Modules = "$env:APPDATA\Blender Foundation\Blender\4.3\scripts\addons\modules"
+$BlenderPython = "C:\Program Files\Blender Foundation\Blender 4.5\4.5\python\bin\python.exe"
+$Modules = "$env:APPDATA\Blender Foundation\Blender\4.5\scripts\addons\modules"
 
 py -m pip install build
 py -m build --wheel "$Repo\kernel"
@@ -89,7 +89,7 @@ py -m pip download --only-binary=:all: --dest $Deps "sympy==1.14.0"
 
 ## Runtime use
 
-In Blender 4.3:
+In Blender 4.5:
 
 1. Open `View3D > Sidebar > Hotspot UV`.
 2. Select a mesh and enter Edit Mode. The whole mesh may contain several
@@ -152,7 +152,7 @@ coordinates themselves remain unchanged.
 ## Preflight and smoke
 
 ```powershell
-$Blender = "C:\Program Files\Blender Foundation\Blender 4.3\blender.exe"
+$Blender = "C:\Program Files\Blender Foundation\Blender 4.5\blender.exe"
 
 & $Blender --background --factory-startup --python-expr `
   "import addon_utils, sympy, cftuv_envelope; addon_utils.enable('cftuv'); assert sympy.__version__ == '1.14.0'; assert cftuv_envelope.__version__ == '0.5.0'"
