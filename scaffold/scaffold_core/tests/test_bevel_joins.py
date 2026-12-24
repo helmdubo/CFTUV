@@ -8,7 +8,7 @@ Rules:
 
 from collections import Counter
 from dataclasses import replace
-from itertools import product
+from itertools import combinations, product
 from math import cos, sin, sqrt
 from random import Random
 
@@ -890,10 +890,13 @@ def test_a_full_turn_of_corners_is_room_enough():
         assert not any(decisions[k].reason == STITCH_NO_ROOM_REASON for k in contacts)
 
 
-def test_only_what_ends_at_a_junction_of_the_cut_strip_may_lie_apart():
-    """The plan of one cut on the cube, with one strip or junction unsewn by hand. A junction sewn twice is refused."""
+@pytest.mark.parametrize("at_contact", [False, True], ids=("rail", "contact"))
+def test_only_what_ends_at_a_junction_of_the_cut_strip_may_lie_apart(at_contact):
+    """The plan of one cut on the cube, with one strip or junction unsewn by hand. A junction sewn twice is refused.
+    Beside a cut contact only its junction may."""
     ctx, binding = _cubed()
-    plan, _ = _planned(ctx, binding, _rails(binding.strips[0])[0])
+    end = binding.strips[0].start[0]
+    plan, _ = _planned(ctx, binding, {end.use.chain_id} if at_contact else _rails(binding.strips[0])[0])
     sewn = plan.topology.stitched_chain_ids
     joined = {d.chain_id for d in plan.context.filter_snapshot.directives if d.kind is SeamDirectiveKind.JOIN}
     nodes = {s.patch.id: {end[0].opposite.patch_id for end in (s.start, s.end)} for s in binding.strips}
@@ -901,7 +904,7 @@ def test_only_what_ends_at_a_junction_of_the_cut_strip_may_lie_apart():
     seams = {s.patch.id: set().union(*_rails(s)) for s in binding.strips}
     contacts = {p.id: {c.sides[0].use.chain_id for c in binding.contacts if c.sides[0].opposite.patch_id == p.id}
                 for p in binding.junctions}
-    near = nodes[cut] | {p for p, at in nodes.items() if at & nodes[cut]}
+    near = {end.opposite.patch_id} if at_contact else nodes[cut] | {p for p, at in nodes.items() if at & nodes[cut]}
     seen = Counter()
     for patch, chains in (*seams.items(), *contacts.items()):
         unsewn = replace(plan.topology, stitched_chain_ids=sewn - chains)
@@ -915,7 +918,8 @@ def test_only_what_ends_at_a_junction_of_the_cut_strip_may_lie_apart():
             with pytest.raises(ValueError, match=f"^{error}"):
                 check_bevel_joins(unsewn, binding, notes=notes)
         seen[patch in seams, patch in near] += 1
-    assert seen == {(True, True): 5, (True, False): 7, (False, True): 2, (False, False): 6}
+    strips, corners = (0, 1) if at_contact else (5, 2)
+    assert seen == Counter({(True, True): strips, (True, False): 12 - strips, (False, True): corners, (False, False): 8 - corners})
     for chains in contacts.values():
         assert len(chains) == 3 and len(chains & sewn) == 1
         twice = replace(plan.topology, stitched_chain_ids=sewn | {min(chains - sewn)})
@@ -1021,22 +1025,42 @@ def test_a_cut_at_every_upright_strip_is_planned(mesh):
             assert others <= _sewn(decisions) and not _apart(plan)
 
 
-def test_a_cut_of_a_free_end_is_kept_and_a_cut_of_a_contact_or_by_another_rule_is_refused():
+def test_a_cut_of_a_free_end_or_a_contact_is_kept_and_a_cut_by_another_rule_is_refused():
     ctx, cross = _cross()
     binding = BevelBinding((cross.strips[0],), (), ())
     own, asked = (plan_bevel_joins(c, binding).filter_snapshot for c in (ctx, _asked(ctx, ["chain:e6"])))
     assert [d.chain_id for d in asked.directives if d.by_user] == ["chain:e6"]
     assert {d.seam: d.kind for d in asked.directives} == {d.seam: d.kind for d in own.directives}
     assert {d for d in own.directives if d.chain_id != "chain:e6"} < set(asked.directives)
-    refused = Counter()
+    refused = 0
     for ctx, binding in ((ctx, cross), _cubed()):
         contacts = [c.sides[0].use.chain_id for c in binding.contacts]
         rails = [k for strip in binding.strips for rail in _rails(strip) for k in rail]
-        for rule, k in [*product([RULE_USER_CUT], contacts), *product(["user"], contacts + rails)]:
+        for k in contacts + rails:
             with pytest.raises(ValueError, match=f"^BEVEL_JOIN_CONFLICT {k}$"):
-                plan_bevel_joins(_asked(ctx, [k], rule), binding)
-            refused[rule] += 1
-    assert refused == {RULE_USER_CUT: 4 + 24, "user": 12 + 48}
+                plan_bevel_joins(_asked(ctx, [k], "user"), binding)
+            refused += 1
+    assert refused == 12 + 48
+
+
+@pytest.mark.parametrize("make", [_cross, _cubed], ids=("one junction", "cube"))
+def test_a_junction_leaves_by_the_contacts_the_user_cut(make):
+    """With one of its contacts cut, or all but one, it lies at another one. With all cut it lies apart, and only then
+    is it named, with no outcome: the plan joins nothing of it. No other seam changes, and no strip is named."""
+    ctx, binding = make()
+    own = _sewn(_planned(ctx, binding)[1])
+    contacts = {c.sides[0].use.chain_id for c in binding.contacts}
+    for i, junction in enumerate(binding.junctions):
+        row = [c.sides[0].use.chain_id for c in binding.contacts if c.junction_index == i]
+        for n in (1, len(row) - 1, len(row)):
+            for cut in combinations(row, n):
+                plan, decisions = _planned(ctx, binding, cut)
+                assert _sewn(decisions) - contacts == own - contacts
+                assert _sewn(decisions) & contacts - {*row} == own & contacts - {*row}
+                assert len(_sewn(decisions) & {*row}) == (n < len(row))
+                assert _apart(plan) == [f"BEVEL_JOIN_APART_BY_USER {junction.id}"] * (n == len(row))
+        with pytest.raises(ValueError, match="^BEVEL_JOIN_JUNCTION"):
+            check_bevel_joins(_without_the_word(plan.topology, row), binding, notes=[])
 
 
 def _orders(source):

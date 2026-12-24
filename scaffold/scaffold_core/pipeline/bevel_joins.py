@@ -5,8 +5,9 @@ Rules:
 - Propose support preferences on whole bound seams after pass 3.
 - Keep DD-55 classes and all unrelated directives. G5 decides actual stitches.
 - A junction is a leaf. Only a strip with compatible rail owners may bridge.
-- A user's cut of a rail goes before the support preference: the strip is sewn on its other rail. A junction beside it
-  is sewn last: the plan names its other contacts too, in the order to try.
+- A user's cut goes before the support preference: with one rail cut the strip is sewn on its other rail, and a contact
+  that is cut leaves the choice of its junction. A junction beside a cut is sewn last: the plan names its other
+  contacts too, in the order to try.
 """
 
 from collections import Counter, defaultdict
@@ -203,9 +204,7 @@ def bevel_proposals(context: PipelineContext, binding: BevelBinding, rigidity, *
     else:
         # An isolated inferred component needs the same evidence, without rebuilding every spine.
         transitions = bevel_transitions(context, binding)
-    # The user's cut of a contact is not read: it meets the junction's own directive and is refused.
-    contacts = {s.use.chain_id for c in binding.contacts for s in c.sides}
-    asked = {d.chain_id: d for d in filters.directives if d.by_user and d.chain_id not in contacts}
+    asked = {d.chain_id: d for d in filters.directives if d.by_user}
     decisions, choices, reasons = {}, defaultdict(list), {}
     surfaces, changed = defaultdict(dict), set()
     beside, tries = set(), {}  # the junctions beside a cut of the user, and the contacts of each in the order to try
@@ -245,21 +244,23 @@ def bevel_proposals(context: PipelineContext, binding: BevelBinding, rigidity, *
             decisions[seam.chain_id] = False
             contact, = pair
             owner = contact.use.patch_id
+            if any(cut) or seam.chain_id in asked:
+                beside.add(owner)
+            if joined != preferences:
+                changed.add(owner)
+            if seam.chain_id in asked:
+                continue
             # Prefer a checkable hinge within a support class before comparing length.
             rigid = is_rigid_seam(rigidity, seam.chain_id, strip.patch.id, owner)
             choices[owner].append((not all(preferences), not rigid, -seam.shared_length, seam.chain_id))
             surfaces[owner][seam.chain_id] = {p for patches, join in zip(owners, joined) if join for p in patches}
-            if any(cut):
-                beside.add(owner)
-            if joined != preferences:
-                changed.add(owner)
             for rail_sides, join in zip(sides, joined):
                 rail, _ = rail_sides[0 if end == "START" else -1]
                 neighbor = rail.opposite.patch_id
                 # When both rails may join, the stitch tree can keep either.
                 if join and not all(joined):
                     supports[owner][neighbor].append((strip.patch.id, rail.opposite, contact.use))
-    incomplete = choices.keys() != junctions
+    incomplete = choices.keys() | beside != junctions  # the user may have cut every contact of one
     if error := _coverage_error(adjacent.keys(), decisions.keys(), missing_contacts=incomplete):
         raise error
     geometry = context.geometry_facts
@@ -298,7 +299,8 @@ def check_bevel_joins(result: QuiltTopology, binding: BevelBinding, *, notes=Non
     """Require actual rail attachments and exactly one stitch per junction.
 
     What the assembly did not sew because of the user's cut lies apart. It is noted by name, with the outcome of each
-    seam the plan joins. That is a strip with a cut rail, a junction where one ends, or another strip that ends there.
+    seam the plan joins. That is a strip with a cut rail, a junction where one ends, or another strip that ends there,
+    and a junction with a cut contact.
     """
     def note(message):
         if notes is None:
@@ -309,12 +311,12 @@ def check_bevel_joins(result: QuiltTopology, binding: BevelBinding, *, notes=Non
     asked = {d.chain_id for d in result.assembly.decisions if d.directive and d.directive.by_user}
     islands = result.assembly.island_by_patch_id
     seams = {s.patch.id: {r.use.chain_id for r in s.rail_a + s.rail_b} for s in binding.strips}
-    cut = {p for p, rails in seams.items() if rails & asked}
     ends = defaultdict(set)  # the strips at each junction
     for c in binding.contacts:
         junction = binding.junctions[c.junction_index].id
         ends[junction].add(binding.strips[c.strip_index].patch.id)
         seams.setdefault(junction, set()).update(s.use.chain_id for s in c.sides)
+    cut = {p for p, chains in seams.items() if chains & asked}
     beside = cut.union(*({junction} | strips for junction, strips in ends.items() if strips & cut))
 
     def apart(patch, error):

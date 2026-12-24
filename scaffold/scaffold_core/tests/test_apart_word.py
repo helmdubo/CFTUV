@@ -172,7 +172,7 @@ def test_two_patches_lie_together_only_with_one_number(make, groups, quilts):
         for up in (turned(UP, degrees), None):  # without an up axis there is no filter, and the word still cuts
             context, _ = _filtered(mesh, up)
             assert _walls(_quilts(_planned(context), was)) == quilts
-            assert not _found(context, "APART_MIXED") and not _found(context, "APART_BEVEL_CONTACT")
+            assert not _found(context, "APART_MIXED")
             seen += 1
     assert seen == 2 * 9 * 2
 
@@ -330,34 +330,38 @@ def _attached(plan):
     return {face_of[s.patch.id]: len(set.union(*_rails(s)) & sewn) for s in binding.strips}, nodes, apart
 
 
-@pytest.mark.parametrize("make", [_bevelled_room, lambda: _cube(transform=_inner)[0].source_snapshot], ids=("room", "inner corner"))
-def test_every_other_bevel_stays_sewn_beside_a_detached_patch(make):
+@pytest.mark.parametrize("make, fallen", [(_bevelled_room, {0: 12}), (lambda: _cube(transform=_inner)[0].source_snapshot, {0: 11, 2: 1})],
+                         ids=("room", "inner corner"))
+def test_the_detached_patch_lies_alone_and_every_other_bevel_stays_sewn(make, fallen):
     """The bevels are read from the seams around them. Each strip, junction and wall is detached by itself."""
     source = make()
     own = _planned(*_filtered(source, infer=True))
     before, nodes, apart = _attached(own)
     # Four strips are upright: three of them hold a wall on each side, the fourth is the opening of the ring.
     assert (len(before), sum(before.values()), len(nodes), set(nodes.values()), apart) == (12, 15, 8, {1}, [])
-    seen = Counter()
+    seen, fell = Counter(), {}
     for face in source.faces:
         context, binding = _filtered(_word(source, {face: 1}), infer=True)
         plan = _planned(context, binding)
         rails, contacts, apart = _attached(plan)
-        named = {context.topology_snapshot.patches[p].source_face_ids[0] for p in _found(context, "APART_BEVEL_CONTACT")}
-        home, = (quilt for quilt in _quilts(plan) if face in quilt)
-        assert all(count > 0 for strip, count in rails.items() if strip != face) and set(contacts.values()) == {1}
-        if face in nodes:  # every seam of it is a contact: the word cuts nothing, and says so
+        assert frozenset((face,)) in _quilts(plan)
+        loose = {node for node, count in contacts.items() if count != 1}
+        assert all(count > 0 for strip, count in rails.items() if strip != face) and not any(contacts[n] for n in loose)
+        if face in nodes:
             kind = "junction"
-            assert plan.topology == own.topology and face in named and len(named) == 4 and not apart
+            assert loose == {face} and apart == [face] and rails == before
         elif face in rails:
             kind = "strip"
-            assert rails[face] == 0 and home <= {face, *nodes} and face in named and len(named) == 3 and apart == [face]
+            assert rails[face] == 0 and set(apart) == {face} | loose
+            fell[face] = len(loose)
         else:
             kind = "roof" if face.startswith("base2") else "wall"
-            assert home == {face} and not named and not apart
+            assert not loose and not apart
         seen[kind, sum(rails.values())] += 1
     # A strip gives up its rails and the opening of the ring is sewn for it; a roof hands its strips to the walls.
     assert seen == {("junction", 15): 8, ("strip", 14): 12, ("wall", 14): 4, ("roof", 15): 2}
+    # Without the upright strip at an inner corner its two junctions have no contact with room.
+    assert Counter(fell.values()) == fallen
 
 
 FROM_SEAMS = dict(strips=(), junctions=(), rails=(), contacts=(), infer_from_seams=True)
@@ -433,38 +437,51 @@ def _at_contact(plan, junction, contact):
     return [f for f, ring in sheet.items() if f not in own and any(holds([*ring.values()], p) for p in inner)]
 
 
-@pytest.mark.parametrize("make, count, later", [
-    (lambda: (_cube(transform=_inner)[0].source_snapshot, FROM_SEAMS), 6, 2),
-    (lambda: (_bent_corner(_inner)[0].source_snapshot, FROM_SEAMS), 6, 2),
-    (lambda: _bent_window("1"), 6, 8),
-    (lambda: _bent_window("13"), 7, 10),
+INNER = {("plain", "first"): 46, ("plain", "later"): 2, ("strip", "first"): 94, ("strip", "apart"): 2, ("node", "first"): 56}
+
+
+@pytest.mark.parametrize("make, count", [
+    (lambda: (_cube(transform=_inner)[0].source_snapshot, FROM_SEAMS), INNER),
+    (lambda: (_bent_corner(_inner)[0].source_snapshot, FROM_SEAMS), INNER),
+    (lambda: _bent_window("1"), {("plain", "first"): 40, ("plain", "later"): 8}),
+    (lambda: _bent_window("13"), {("plain", "first"): 46, ("plain", "later"): 10}),
 ], ids=("inner corner", "bent inner corner", "slit to a corner", "wall in two"))
-def test_a_junction_beside_a_detached_patch_lies_where_there_is_room(make, count, later):
-    """Every patch that is no bevel by itself. The junction goes to the first of its contacts where it covers nothing."""
+def test_a_junction_beside_a_detached_patch_lies_where_there_is_room(make, count):
+    """Every patch by itself, about the opening only those that are no bevel. It lies alone. A junction goes to the first
+    of its contacts where it covers nothing, and lies apart, by name, only where there is none."""
     (source, roles), seen = make(), Counter()
     top = _filtered(source)[0].topology_snapshot
     for degrees, offset in (*PLACES, (-71., -60.)):
         for patch in top.patches.values():
-            if patch.source_face_ids[0].startswith(("strip", "node")):
+            kind = next((k for k in ("strip", "node") if patch.source_face_ids[0].startswith(k)), "plain")
+            if kind != "plain" and roles is not FROM_SEAMS:
                 continue
             mesh = moved(_word(source, dict.fromkeys(patch.source_face_ids, 1)), degrees, offset)
             plan = _planned(*_bevelled(mesh, turned(UP, degrees), roles))
-            decisions = {d.chain_id: d for d in plan.topology.assembly.decisions}
             assert frozenset(patch.source_face_ids) in _quilts(plan)
+            decisions = {d.chain_id: d for d in plan.topology.assembly.decisions}
+            named = {note.split()[1] for note in plan.notes if note.startswith("BEVEL_JOIN_APART_BY_USER ")}
             for i, junction in enumerate(plan.binding.junctions):
-                sewn, = (d for c in plan.binding.contacts if c.junction_index == i
-                         if (d := decisions[c.sides[0].use.chain_id]).accepted)
-                assert not _at_contact(plan, junction.id, sewn.chain_id)
-                promised = sewn.directive.kind is JOIN
-                seen["promised" if promised else "later"] += 1
-                if not promised:  # the contact the plan names first was tried, and there the junction covers a face
-                    first, = (d for c in plan.binding.contacts if c.junction_index == i
-                              if (d := decisions[c.sides[0].use.chain_id]).directive.kind is JOIN)
-                    assert first.outcome is StitchOutcome.OVERLAP and _at_contact(plan, junction.id, first.chain_id)
-    assert seen == {"later": 3 * later, "promised": 3 * (8 * count - later)}
+                if junction.source_face_ids == patch.source_face_ids:
+                    continue
+                contacts = [decisions[c.sides[0].use.chain_id] for c in plan.binding.contacts if c.junction_index == i]
+                sewn = [d for d in contacts if d.accepted]
+                assert len(sewn) == (junction.id not in named)
+                assert not any(_at_contact(plan, junction.id, d.chain_id) for d in sewn)
+                where = "apart" if not sewn else "first" if sewn[0].directive.kind is JOIN else "later"
+                if where != "first":  # the contact the plan names first was tried, and there the junction covers a face
+                    first, = (d for d in contacts if d.directive.kind is JOIN)
+                    assert first.outcome is StitchOutcome.OVERLAP
+                    assert _at_contact(plan, junction.id, first.chain_id)
+                if where == "apart":
+                    assert all(d.directive.by_user or _at_contact(plan, junction.id, d.chain_id) for d in contacts)
+                seen[kind, where] += 1
+            assert len(named) == (kind != "plain") + sum(junction.id in named for junction in plan.binding.junctions
+                                                         if junction.source_face_ids != patch.source_face_ids)
+    assert seen == {key: 3 * n for key, n in count.items()}
 
 
-def test_a_wall_comes_off_with_its_bevels_and_every_strip_alone():
+def test_a_wall_comes_off_with_its_bevels_and_all_the_strips_leave_the_junctions():
     source = _bevelled_room()
     own = _planned(*_filtered(source, infer=True))
     strips, nodes, _ = _attached(own)
@@ -474,13 +491,18 @@ def test_a_wall_comes_off_with_its_bevels_and_every_strip_alone():
         plan = _planned(*_filtered(_word(source, dict.fromkeys(group, 1)), infer=True))
         rails, contacts, apart = _attached(plan)
         assert len(group) == 5 and all(rails.values()) and set(contacts.values()) == {1} and not apart
-        # No patch of another group lies with them but a corner, whose contact the word does not cut.
-        assert all(quilt <= group | nodes.keys() or not quilt & group for quilt in _quilts(plan))
+        assert frozenset(group) in _quilts(plan)
+    # Every strip, in one group or each in its own: no contact is left.
     for numbers in (dict.fromkeys(strips, 1), {face: i for i, face in enumerate(source.faces, 1)}):
         context, binding = _filtered(_word(source, numbers), infer=True)
-        rails, contacts, apart = _attached(_planned(context, binding))
-        assert not any(rails.values()) and set(contacts.values()) == {1} and set(apart) == strips.keys()
-        assert len(_found(context, "APART_BEVEL_CONTACT")) == 20
+        plan = _planned(context, binding)
+        rails, contacts, apart = _attached(plan)
+        assert not any(rails.values()) and not any(contacts.values()) and sorted(apart) == sorted(rails.keys() | contacts.keys())
+        assert {frozenset((node,)) for node in nodes} <= set(_quilts(plan))
+    # The junctions in one group and the strips in none: only the junctions leave.
+    plan = _planned(*_filtered(_word(source, dict.fromkeys(nodes, 1)), infer=True))
+    rails, contacts, apart = _attached(plan)
+    assert rails == strips and not any(contacts.values()) and sorted(apart) == sorted(nodes)
 
 
 # --------------------------------------------------------------------------- beside the other words and the other button
