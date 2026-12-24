@@ -135,6 +135,8 @@ def what_is_left_out():
     ):
         edit(obj, [])
         assert button() == said and picked(obj) == edges
+        if "inclined" in said:  # they are the corners of the side asked, no more
+            assert button(side="INNER") == "0 inner vertical corners, 0 edges"
         leave()
 
 
