@@ -1,4 +1,4 @@
-"""Run in an empty background Blender. A quilt with a line of the user (G0 DD-57) stands while U and S go in turns.
+"""Run in an empty background Blender. A quilt stands while U and S go in turns, with a line of the user (G0 DD-57) or without.
 
 Under S the bent strip in the middle leaves the quilt, so the two buttons cut it otherwise. The corners of a line are silent
 only at a press on a line; if they were silent under U and S too, each would ask other corners and every round would move it."""
@@ -99,6 +99,23 @@ def the_line(upright, apart):
     assert far(uv(obj), first) < 1e-5, far(uv(obj), first)
 
 
+def floor():
+    """Nobody's word. A floor has no upright, and here S lays it about half a quarter turn from U."""
+    rows, rough = 5, (0, 1.2, -.7, -1.2, 0, 0)
+    points = [((1. + .5 * k) * cos(t), (1. + .5 * k) * sin(t), 0.) for i in range(5) for k in range(rows + 1)
+              for t in (radians(22.5 * i + (rough[k] if i == 4 else 0)),)]
+    at = lambda i, k: i * (rows + 1) + k
+    mesh = bpy.data.meshes.new("floor")
+    mesh.from_pydata(points, [], [(at(i, k), at(i, k + 1), at(i + 1, k + 1), at(i + 1, k)) for i in range(4) for k in range(rows)])
+    for edge in mesh.edges:
+        a, b = (v % (rows + 1) for v in edge.vertices)
+        edge.use_seam = a == b in (2, 3)
+    obj = bpy.data.objects.new("floor", mesh)
+    bpy.context.collection.objects.link(obj)
+    word.press(obj)
+    turns(obj)
+
+
 def refused(upright):
     """Edges that got the word by an edit of the mesh and that no line can take: they lie inside a patch."""
     obj = ring(upright)
@@ -113,6 +130,7 @@ def run():
     assert bpy.app.background
     cftuv.register()
     try:
+        floor()
         for upright in (True, False):
             for apart in (None, 0, 2):
                 the_line(upright, apart)

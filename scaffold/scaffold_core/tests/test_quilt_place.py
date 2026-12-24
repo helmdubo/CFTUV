@@ -532,6 +532,25 @@ def test_two_answers_in_turns_do_not_turn_the_pose_of_the_word(seed):
     assert all(abs(p - q) < 1e-5 for f in ("f1", "f2") for a, b in zip(m.rows[f], lay[f]) for p, q in zip(a, b))
 
 
+@pytest.mark.parametrize("aligned", (False, True), ids=("a floor", "a wall the user turned"))
+@pytest.mark.parametrize("seed", range(50))
+def test_two_answers_near_half_a_quarter_apart_do_not_turn_the_quilt_on_every_round(seed, aligned):
+    # Without a word. The sides disagree about the turn between the answers, and the two buttons must round it the same way.
+    rnd = Random(seed)
+    other = {p: (p[0] + rnd.uniform(-.8, .8), p[1] + rnd.uniform(-.8, .8)) for row in WALLS.values() for p in row}
+    bent = _moved({f: tuple(map(other.get, row)) for f, row in WALLS.items()}, angle=rnd.uniform(30, 60))
+    areas, m = {f: _area(row) for f, row in WALLS.items()}, _Map(_loops(3), ONE, WALLS, aligned=aligned)
+    if aligned:
+        m.rows = _moved(m.rows, angle=37, shift=2 - 1j)
+    seen = []
+    for _ in range(5):
+        for rows in (bent, WALLS):
+            m.press(ONE, rows, areas=areas, aligned=aligned)
+            seen.append(m.rows)
+    for early, late in zip(seen[-4:-2], seen[-2:]):  # after one round every button gives its own map again
+        assert all(abs(p - q) < 1e-5 for f in WALLS for a, b in zip(early[f], late[f]) for p, q in zip(a, b))
+
+
 @pytest.mark.parametrize("off,mark", ((0, 1), (5e-5, 1), (5e-4, -1)))
 def test_the_word_that_turns_nothing_leaves_no_mark(off, mark):
     # Alone the walls stand as they stood, or so near that Blender sees no difference: no pose of the word is left.
