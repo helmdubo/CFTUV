@@ -92,27 +92,22 @@ def _strip_seconds(value):
 
 
 def _gp_digest(gp_obj):
-    """Штрихи слоёв очереди (позиция, радиус, материал, замкнутость): GPENCIL и GREASEPENCIL v3."""
+    """Штрихи слоёв очереди (позиция, радиус, материал, замкнутость)."""
 
     rows = []
     for layer in gp_obj.data.layers:
-        name = getattr(layer, "name", getattr(layer, "info", ""))
+        name = layer.name
         if not name.startswith("ENV_9"):
             continue
         for frame in layer.frames:
-            drawing = getattr(frame, "drawing", None)
-            strokes = drawing.strokes if drawing is not None else frame.strokes
-            for stroke in strokes:
+            for stroke in frame.drawing.strokes:
                 rows.append(
                     (
                         name,
-                        int(getattr(stroke, "material_index", 0)),
-                        bool(getattr(stroke, "cyclic", getattr(stroke, "use_cyclic", False))),
+                        int(stroke.material_index),
+                        bool(stroke.cyclic),
                         [
-                            (
-                                tuple(getattr(point, "position", None) or point.co),
-                                round(float(point.radius), 9),
-                            )
+                            (tuple(point.position), round(float(point.radius), 9))
                             for point in stroke.points
                         ],
                     )
@@ -197,8 +192,7 @@ def _pump(*, stop_when=None, timeout=60.0):
 def _datablock_counts():
     return {
         name: len(getattr(bpy.data, name))
-        for name in ("objects", "meshes", "materials", "texts", "grease_pencils", "collections")
-        if hasattr(bpy.data, name)
+        for name in ("objects", "meshes", "materials", "texts", "grease_pencils_v3", "collections")
     }
 
 

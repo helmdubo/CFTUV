@@ -35,7 +35,6 @@ _LABEL_COLLECTION_NAME = GP_DEBUG_PREFIX + 'Labels'
 _LABEL_PREFIX = GP_DEBUG_PREFIX + 'L_'
 _LABEL_SCALE = 0.20
 _LABEL_LIFT = 0.025
-_GP_OBJECT_TYPES = {'GPENCIL', 'GREASEPENCIL'}
 _GP_V3_RADIUS_PER_PIXEL = 0.00075
 
 ENVELOPE_DEBUG_GP_PREFIX = 'CFTUV_DEBUG_Envelope_'
@@ -51,53 +50,24 @@ def _get_gp_debug_name(source_obj):
 
 
 def is_gp_debug_object(obj):
-    return obj is not None and getattr(obj, 'type', None) in _GP_OBJECT_TYPES
-
-
-def _grease_pencil_collections():
-    collections = []
-    gp_v3 = getattr(bpy.data, 'grease_pencils_v3', None)
-    if gp_v3 is not None:
-        collections.append(gp_v3)
-    gp_legacy = getattr(bpy.data, 'grease_pencils', None)
-    if gp_legacy is not None and gp_legacy not in collections:
-        collections.append(gp_legacy)
-    return collections
-
-
-def _grease_pencil_object_collection():
-    collections = _grease_pencil_collections()
-    return collections[0] if collections else None
+    return obj is not None and obj.type == 'GREASEPENCIL'
 
 
 def gp_layer_name(layer):
-    return getattr(layer, 'info', getattr(layer, 'name', ''))
+    return layer.name
 
 
 def get_gp_layer(gp_data, layer_name):
-    layers = getattr(gp_data, 'layers', None)
-    if layers is None:
-        return None
-    for layer in layers:
+    for layer in gp_data.layers:
         if gp_layer_name(layer) == layer_name:
             return layer
     return None
 
 
 def _clear_gp_layer(layer):
-    if hasattr(layer, 'clear'):
-        layer.clear()
-        return
-
-    frames = getattr(layer, 'frames', None)
-    if frames is None:
-        return
+    frames = layer.frames
     while len(frames) > 0:
-        frame = frames[-1]
-        frame_number = getattr(frame, 'frame_number', None)
-        if frame_number is None:
-            break
-        frames.remove(frame_number)
+        frames.remove(frames[-1].frame_number)
 
 
 def _lift_point(point, normal, offset=0.01):
@@ -131,18 +101,11 @@ def _get_or_create_gp_object(source_obj):
             return gp_obj
         bpy.data.objects.remove(gp_obj, do_unlink=True)
 
-    gp_collection = _grease_pencil_object_collection()
-    if gp_collection is None:
-        raise RuntimeError("Grease Pencil data-block collection is unavailable in this Blender version")
-
-    gp_data = gp_collection.new(gp_name)
+    gp_data = bpy.data.grease_pencils_v3.new(gp_name)
     gp_obj = bpy.data.objects.new(gp_name, gp_data)
     bpy.context.scene.collection.objects.link(gp_obj)
     gp_obj.matrix_world = source_obj.matrix_world.copy()
-    if hasattr(gp_data, 'stroke_depth_order'):
-        gp_data.stroke_depth_order = '3D'
-    if hasattr(gp_data, 'stroke_thickness_space'):
-        gp_data.stroke_thickness_space = 'SCREENSPACE'
+    gp_data.stroke_depth_order = '3D'
     return gp_obj
 
 
@@ -176,12 +139,11 @@ def _ensure_gp_layer(gp_data, layer_name, color_rgba):
     return frame, mat_idx
 
 
-def _gp_frame_strokes(frame):
-    strokes = getattr(frame, 'strokes', None)
-    if strokes is not None:
-        return strokes
-    drawing = getattr(frame, 'drawing', None)
-    return getattr(drawing, 'strokes', ()) if drawing is not None else ()
+def _gp_frame_drawing(frame):
+    drawing = frame.drawing
+    if drawing is None:
+        raise RuntimeError("Grease Pencil frame has no drawing")
+    return drawing
 
 
 def _gp_coordinates(points):
@@ -191,20 +153,6 @@ def _gp_coordinates(points):
     return coordinates
 
 
-def _write_gp_v2_strokes(frame, specs):
-    """GPENCIL (4.1): штрих за штрихом, значения точек — массивом на поле."""
-    for points, material_index, line_width, cyclic in specs:
-        count = len(points)
-        stroke = frame.strokes.new()
-        stroke.points.add(count)
-        stroke.points.foreach_set('co', _gp_coordinates(points))
-        stroke.points.foreach_set('strength', [1.0] * count)
-        stroke.points.foreach_set('pressure', [1.0] * count)
-        stroke.material_index = material_index
-        stroke.line_width = line_width
-        stroke.use_cyclic = cyclic
-
-
 def _set_gp_v3_attribute(attributes, name, data_type, domain, field, values):
     attribute = attributes.get(name)
     if attribute is None:
@@ -212,8 +160,14 @@ def _set_gp_v3_attribute(attributes, name, data_type, domain, field, values):
     attribute.data.foreach_set(field, values)
 
 
-def _write_gp_v3_strokes(drawing, specs):
-    """GREASEPENCIL v3 (4.3+): один `add_strokes`, значения — массивами атрибутов."""
+def _write_gp_strokes(frame, specs):
+    """Все штрихи кадра одним `add_strokes`, значения — массивами атрибутов.
+
+    `specs` — (points, material, width, cyclic).
+    """
+    if not specs:
+        return
+    drawing = _gp_frame_drawing(frame)
     if len(drawing.strokes) != 0:
         raise RuntimeError("Grease Pencil bulk write needs an empty drawing")
     positions, radii, materials, cyclics = [], [], [], []
@@ -233,19 +187,6 @@ def _write_gp_v3_strokes(drawing, specs):
     drawing.tag_positions_changed()
 
 
-def _write_gp_strokes(frame, specs):
-    """Все штрихи кадра одной записью; `specs` — (points, material, width, cyclic)."""
-    if not specs:
-        return
-    drawing = getattr(frame, 'drawing', None)
-    if drawing is not None:
-        _write_gp_v3_strokes(drawing, specs)
-    elif hasattr(getattr(frame, 'strokes', None), 'new'):
-        _write_gp_v2_strokes(frame, specs)
-    else:
-        raise RuntimeError("Grease Pencil frame has no drawing/strokes API")
-
-
 class _GpStrokeBatch:
     """Штрихи кадров, собранные до ОДНОЙ записи в Blender.
 
@@ -253,7 +194,7 @@ class _GpStrokeBatch:
     `building` (8 768 штрихов, 20 627 точек) это 0.85 с из 4.6 с отрисовки.
     Индекс штриха, нужный sidecar'у, выдаётся при добавлении и равен числу
     штрихов кадра к этому моменту — так же, как при записи по одному.
-    Кадр v3 принимает запись только пустым: `flush` на drawing со штрихами —
+    Кадр принимает запись только пустым: `flush` на drawing со штрихами —
     именованный отказ, а не молча перемешанные атрибуты.
     """
 
@@ -265,7 +206,7 @@ class _GpStrokeBatch:
             return None
         entry = self._entries.get(id(frame))
         if entry is None:
-            base = len(_gp_frame_strokes(frame))
+            base = len(_gp_frame_drawing(frame).strokes)
             entry = self._entries[id(frame)] = (frame, base, [])
         entry[2].append((points, material_index, line_width, cyclic))
         return entry[1] + len(entry[2]) - 1
@@ -298,7 +239,7 @@ def _ensure_gp_material(gp_data, mat_name, color_rgba):
 
 
 class GreasePencilDebugWriter:
-    """Единая version-aware запись произвольных diagnostic GP paths."""
+    """Единая запись произвольных diagnostic GP paths."""
 
     def __init__(
         self,
@@ -311,23 +252,13 @@ class GreasePencilDebugWriter:
         self.material_prefix = str(material_prefix)
         self.clear_object(self.object_name, material_prefix=self.material_prefix)
 
-        gp_collection = _grease_pencil_object_collection()
-        if gp_collection is None:
-            raise RuntimeError(
-                "Grease Pencil data-block collection is unavailable "
-                "in this Blender version"
-            )
-        gp_data = gp_collection.new(self.object_name)
+        gp_data = bpy.data.grease_pencils_v3.new(self.object_name)
         gp_obj = bpy.data.objects.new(self.object_name, gp_data)
         bpy.context.scene.collection.objects.link(gp_obj)
         gp_obj.matrix_world = source_obj.matrix_world.copy()
-        if hasattr(gp_obj, 'show_in_front'):
-            gp_obj.show_in_front = True
+        gp_obj.show_in_front = True
         gp_obj.hide_render = True
-        if hasattr(gp_data, 'stroke_depth_order'):
-            gp_data.stroke_depth_order = '3D'
-        if hasattr(gp_data, 'stroke_thickness_space'):
-            gp_data.stroke_thickness_space = 'SCREENSPACE'
+        gp_data.stroke_depth_order = '3D'
 
         self.object = gp_obj
         self.data = gp_data
@@ -340,15 +271,12 @@ class GreasePencilDebugWriter:
         gp_obj = bpy.data.objects.get(str(object_name))
         gp_data = None
         if gp_obj is not None:
-            gp_data = getattr(gp_obj, 'data', None)
+            # Имя может занять чужой объект: сам он удаляется, его данные — нет.
+            if is_gp_debug_object(gp_obj):
+                gp_data = gp_obj.data
             bpy.data.objects.remove(gp_obj, do_unlink=True)
-        if gp_data is not None and getattr(gp_data, 'users', 0) == 0:
-            for collection in _grease_pencil_collections():
-                try:
-                    collection.remove(gp_data)
-                    break
-                except (KeyError, RuntimeError, TypeError):
-                    continue
+        if gp_data is not None and gp_data.users == 0:
+            bpy.data.grease_pencils_v3.remove(gp_data)
         if material_prefix:
             for material in list(bpy.data.materials):
                 if (
@@ -440,7 +368,7 @@ class GreasePencilDebugWriter:
         self._batch.flush()
 
     def stroke_count(self):
-        written = sum(len(_gp_frame_strokes(frame)) for frame in self._frames.values())
+        written = sum(len(_gp_frame_drawing(frame).strokes) for frame in self._frames.values())
         return written + self._batch.pending()
 
 
@@ -568,9 +496,9 @@ def clear_visualization(source_obj):
     if gp_name in bpy.data.objects:
         obj = bpy.data.objects[gp_name]
         bpy.data.objects.remove(obj, do_unlink=True)
-    for collection in _grease_pencil_collections():
-        if gp_name in collection:
-            collection.remove(collection[gp_name])
+    grease_pencils = bpy.data.grease_pencils_v3
+    if gp_name in grease_pencils:
+        grease_pencils.remove(grease_pencils[gp_name])
 
     mesh_name = GP_DEBUG_PREFIX + 'Mesh_' + source_obj.name
     if mesh_name in bpy.data.objects:
