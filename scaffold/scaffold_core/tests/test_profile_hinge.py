@@ -14,6 +14,7 @@ from scaffold_core.layer_5_runtime.islands import (
     STITCH_PAIRED_LINE_REASON, StitchOutcome, build_islands,
 )
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
+from scaffold_core.tests.fixtures.planning import measured
 from scaffold_core.tests.fixtures.strip_patches import _mesh
 
 
@@ -33,7 +34,7 @@ def _corner(origin, gap):
 ])
 def test_both_bounds_are_required_and_a_rigid_frame_can_still_refuse(origin, gap, passed):
     context = _corner(origin, gap)
-    decision, = build_islands(context).decisions
+    decision, = build_islands(context, *measured(context)).decisions
     assert decision.gate_accepted == passed
     assert (decision.gate_reason == STITCH_PAIRED_LINE_REASON) == passed
     assert decision.outcome is (StitchOutcome.FRAME_BARRIER if passed else StitchOutcome.GATE)
@@ -48,5 +49,5 @@ def test_no_transfer_when_one_occurrence_lacks_a_station():
     uid = adjacency.second_patch_chain_id
     spans[uid] = (replace(spans[uid][0], measured_turns=()),)
     partial = replace(context, relation_snapshot=replace(relations, patch_chain_spans=spans))
-    decision, = build_islands(partial).decisions
+    decision, = build_islands(partial, *measured(partial)).decisions
     assert not decision.gate_accepted and decision.outcome is StitchOutcome.GATE

@@ -29,6 +29,7 @@ import bpy  # noqa: E402 - executed by Blender only
 
 from scaffold_core.layer_0_source.blender_io import read_source_mesh_from_blender  # noqa: E402
 from scaffold_core.layer_4_features.model import FeatureOptions  # noqa: E402
+from scaffold_core.layer_5_runtime.islands import seam_rigidity  # noqa: E402
 from scaffold_core.layer_5_runtime.pins import run_skeleton_solve  # noqa: E402
 from scaffold_core.pipeline.passes import (  # noqa: E402
     run_pass_0,
@@ -118,7 +119,7 @@ def _run_object(obj, args: argparse.Namespace) -> dict:
                 context = run_pass_2_features(context)
             context = run_pass_3_filters(context, FilterOptions(world_up=world_up))
         record.update(_pipeline_metrics(source, context))
-        solve = run_skeleton_solve(context)
+        solve = run_skeleton_solve(context, seam_rigidity(context))
         if world_up is not None:
             # the user filter (absent without --world-up): its directives and the quilts they make
             for kind in ("SPLIT", "JOIN"):

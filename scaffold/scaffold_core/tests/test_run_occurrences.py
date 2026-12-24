@@ -10,10 +10,10 @@ from collections import Counter
 from dataclasses import replace
 
 from scaffold_core.ids import SourceVertexId
-from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.layer_5_runtime.skeleton import _run_path
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.cylinder_tube import make_segmented_cylinder_tube_without_caps_with_one_seam_source
+from scaffold_core.tests.fixtures.planning import run_skeleton_solve
 from scaffold_core.tests.test_layer_5_runtime import _grid_wall_source, _solve
 
 

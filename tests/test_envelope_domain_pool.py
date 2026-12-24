@@ -528,7 +528,7 @@ def test_a_worker_that_dies_during_start_names_its_stderr(monkeypatch):
 
 
 def test_the_worker_starts_under_a_foreign_package_name(monkeypatch):
-    """Blender 4.2+ грузит аддон как `bl_ext.<репозиторий>.<id>`.
+    """Blender грузит расширение как `bl_ext.<репозиторий>.<id>`.
 
     Такого имени нет ни в каком `sys.path`, а родителей `bl_ext` и
     `bl_ext.user_default` в `sys.modules` воркера нет вовсе, поэтому он

@@ -18,6 +18,7 @@ from scaffold_core.layer_3_relations.model import DihedralKind
 from scaffold_core.layer_3_relations.roundoff import structural_match
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
+from scaffold_core.tests.fixtures.planning import measured
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.test_lattice_invariance import clear_of_tau, envelope_ratio
 from scaffold_core.user_filters.model import FilterOptions, PatchClass
@@ -86,7 +87,7 @@ def test_midpoint_subdivision_preserves_intrinsic_sides_and_physical_hinges(offs
     assert (counts["CONTINUES"], counts["ORTHOGONAL"], counts["TURN"]) == (20, 28, 0)  # LAT-6a: one status
     assert _straight_hinges(ctx) == 10
     solved = run_pass_3_filters(run_pass_2_features(ctx), FilterOptions((0., 0., 1.)))
-    assert Counter(d.outcome.value for d in build_islands(solved).decisions) == {"TREE": 7, "CLOSURE": 3}
+    assert Counter(d.outcome.value for d in build_islands(solved, *measured(solved)).decisions) == {"TREE": 7, "CLOSURE": 3}
     graph = inspect_chain_structure(_panels(.15, box=True, offset=offset, midpoint=0.))
     assert [(b.closed, len(b.rows)) for b in graph.belts] == [(True, 8)]
 

@@ -4,7 +4,8 @@ Layer: tests
 Rules:
 - Layer 4 bevel strip and bevel junction tests: the bevel cases of
   tests/data/bevel_cases with their Face Strength marks (Rule A) and with
-  the marks stripped, the non-bevel captures, synthetic rule edges.
+  the marks stripped, the non-bevel captures, synthetic rule edges; the
+  frame transfer over a bevel by mark.
 - The rule reads marks, incidence, ladders and PatchAdjacency only; nothing
   in Layer 5 reads the records.
 - No production logic here.
@@ -17,6 +18,7 @@ import json
 import random
 import re
 from dataclasses import replace
+from math import cos, radians, sin
 from pathlib import Path
 
 import pytest
@@ -41,6 +43,7 @@ from scaffold_core.tests.fixtures.bevel_patches import (
     WEAK,
     _mesh,
     make_corner_bevel_source,
+    make_marked_ladder_strip_source,
     make_quad_with_bevel_faces_on_both_readings_rails_source,
     make_single_quad_source,
 )
@@ -272,6 +275,16 @@ def test_bevel_faces_not_isolated_by_seams_are_suppressed() -> None:
     assert record.reading_index is None
 
 
+@pytest.mark.parametrize("mark, kind", ((MEDIUM, FeatureKind.BEVEL_STRIP), (WEAK, FeatureKind.BEVEL_JUNCTION)))
+def test_bevel_faces_in_one_patch_with_unmarked_faces_are_suppressed(mark, kind) -> None:
+    """The first of the two faces of the patch keeps its mark, the second has it or none."""
+    records = [_run(make_corner_bevel_source(rows=2, strip_strengths=(mark, other))).feature_snapshot.bevels
+               for other in (mark, None)]
+    assert [[(r.kind, r.status, r.suppression_reason) for r in found] for found in records] == [
+        [(kind, FeatureInstanceStatus.ACCEPTED, None)],
+        [(kind, FeatureInstanceStatus.SUPPRESSED, FeatureSuppressionReason.BEVEL_NOT_ISOLATED)]]
+
+
 def test_strip_and_junction_faces_in_one_patch_are_suppressed() -> None:
     context = _run(make_corner_bevel_source(rows=2, strip_strengths=(MEDIUM, WEAK)))
     (record,) = context.feature_snapshot.bevels
@@ -319,6 +332,28 @@ def test_a_marked_strip_with_two_fitting_readings_is_accepted_unresolved() -> No
     # Without a chosen reading the strip has no rails, so no form either.
     straight = run_pass_2_features(context, FeatureOptions(straighten_strips=True)).feature_snapshot
     assert straight.bevels == (record,) and straight.forms == ()
+
+
+@pytest.mark.parametrize("strip, sides, ends, reading, origin", (
+    (None, None, None, None, "GEOMETRY"),
+    (MEDIUM, STRONG, WEAK, 0, "BEVEL"),
+    (MEDIUM, WEAK, STRONG, 1, None),  # the junctions lie at its straight sides: the record reads it the other way
+    (WEAK, STRONG, STRONG, None, None),
+))
+def test_a_transition_over_a_bevel_by_mark_is_the_one_of_its_record(strip, sides, ends, reading, origin) -> None:
+    """3 x 3 quads bent a quarter turn across: only the reading along their straight sides carries a frame."""
+    bend = [(0., sin(radians(turn)), 1. - cos(radians(turn))) for turn in (30., 60.)]
+    source = make_marked_ladder_strip_source([(float(i), 0., 0.) for i in range(4)],
+                                             [(float(i), 1., 1.) for i in range(4)], bend)
+    marks = {MEDIUM: strip, STRONG: sides, WEAK: ends}
+    context = _run(replace(source, faces={
+        key: replace(face, face_strength=marks[face.face_strength]) for key, face in source.faces.items()}))
+    ladder, = (r for r in context.relation_snapshot.patch_quad_ladder_relations if r.patch_id == "patch:seed:f0")
+    records = [b for b in context.feature_snapshot.bevels if b.patch_id == ladder.patch_id]
+    assert len(ladder.readings) == 2 and [b.reading_index for b in records] == ([reading] if strip else [])
+    instance = records[0].id if records else ladder.id
+    assert [(t.patch_id, t.origin, t.instance_id, t.reading) for t in context.feature_snapshot.transitions] == (
+        [(ladder.patch_id, origin, instance, ladder.readings[0])] if origin else [])
 
 
 def _permuted(source, seed: int):
@@ -523,3 +558,14 @@ def test_each_rail_lists_the_patches_across_its_own_edges(name) -> None:
             assert [str(p) for p in neighbours] == across
         rails_differ |= set(record.rail_a_neighbour_patch_ids) != set(record.rail_b_neighbour_patch_ids)
     assert rails_differ
+
+
+def test_across_names_only_the_border_and_one_other_patch() -> None:
+    mesh = object.__new__(feature_bevels._BevelMesh)  # the incidence alone, no model
+    mesh.patch_of_face = {"a": "p", "b": "p", "c": "q", "d": "r"}
+    faces = {"border": "a", "patch": "ac", "seam": "ab", "two": "acd", "own_two": "abc"}
+    mesh.faces_of_edge = {edge: list(row) for edge, row in faces.items()}
+    other = (feature_bevels.ACROSS_OTHER, None)
+    assert {edge: mesh.across("p", edge) for edge in faces} == {
+        "border": (feature_bevels.ACROSS_BORDER, None), "patch": (feature_bevels.ACROSS_PATCH, "q"),
+        "seam": other, "two": other, "own_two": other}

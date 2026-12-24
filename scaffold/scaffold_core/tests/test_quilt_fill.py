@@ -8,6 +8,7 @@ Rules:
 
 from collections import Counter
 from dataclasses import replace
+from math import cos, pi, sin
 from types import SimpleNamespace as Record
 
 import pytest
@@ -68,6 +69,25 @@ def test_failed_solve_uses_the_unmodified_fill(monkeypatch):
     monkeypatch.setattr(fill, "solve_conformal", lambda *a, **k: Record(reason="NO_CONVERGENCE"))
     args = _case()
     assert fill.refine_quilts(*args, None) == (args[-1], {}, {"i": "NO_CONVERGENCE"})
+
+
+@pytest.mark.parametrize("mirrored", [False, True])
+def test_the_fit_lays_every_station_of_a_rail_between_its_ends(mirrored):
+    """The fill laid the middle station half an edge beyond the end of its rail: the fit puts it back. Over a mirrored
+    fill the solve finds a chart without one bad triangle and with the station beyond the end: refused."""
+    result, *_ = _case()
+    xyz = ((0., 0., 0.), (1., 0., 0.), (2., 0., 0.), (2., 1., 0.), (0., 1., 0.))
+    faces, tris = {"f0": tuple(range(5))}, {"f0": ((0, 1, 4), (1, 3, 4), (1, 2, 3))}
+    result.vertex_by_face_corner = {("f0", f"v{i}"): str(i) for i in range(5)}
+    flat = [(x, y) for x, y, _ in xyz]
+    seed = {"f0": tuple((-u, v) for u, v in flat) if mirrored else (flat[0], (2.5, 0.), *flat[2:])}
+    out, _, notes = fill.refine_quilts(result, faces, xyz, tris, seed, None)
+    if mirrored:
+        loose = fill.solve_conformal(xyz, tris["f0"], seed["f0"], equal_v=[(0, 1, 2)], density=1.).uv
+        assert fill._score(xyz, tris["f0"], loose).valid and loose[2][0] < loose[0][0] < loose[1][0]
+        assert out == seed and notes == {"i": "ORDER_CHANGED"}
+    else:
+        assert out["f0"][0][0] < out["f0"][1][0] < out["f0"][2][0] and notes == {"i": "SLIDING"}
 
 
 def test_nonmanifold_sites_not_refined():
@@ -453,6 +473,27 @@ def test_recover_valid_stations_next_to_a_degenerate_source_triangle(rotate):
     assert fill._score(xyz, tris["f0"], out["f0"]).valid
 
 
+@pytest.mark.parametrize("climbs", [False, True])
+def test_a_repair_may_not_move_a_station_of_the_relief(climbs):
+    """The repair sets the flat middle station .2 beside its rail. A level rail loses its height by that, a rail that
+    climbs keeps every height."""
+    result, _, xyz, _, seed = _case()
+    faces = {"f0": (0, 1, 2), "f1": (2, 3, 0)}
+    uv = [(-v, u) for u, v in seed["f0"]] if climbs else seed["f0"]
+    seed = {f: tuple(uv[i] for i in ring) for f, ring in faces.items()}
+    result.patch_by_source_face["f1"] = "p"
+    result.vertex_by_face_corner = {(f, f"v{i}"): str(i) for f, ring in faces.items() for i in ring}
+    result.constraints[0].runs, result.constraints[0].station_axis = (), (0., 1., 0.)
+    result.vertices = tuple(Record(island_id="i", pinned=True, patch_id="p", vertex_id=str(i), source="RELIEF_LEVEL")
+                            for i in range(4))
+    out, _, notes = fill.refine_quilts(result, faces, xyz, dict.fromkeys(faces, ((0, 1, 2),)), seed, None)
+    if climbs:
+        assert notes == {"i": "LOCAL_ORIENTATION RELIEF_STATIONS COLLAPSED_UV"}
+        assert out == {"f0": ((0., 0.), fill._stored((.2, 1.)), (0., 2.)), "f1": seed["f1"]}
+    else:
+        assert out == seed and notes == {"i": "RELIEF_STATION_MOVED"}
+
+
 def _side_by_side(cases):
     """The charts as the quilts of one mesh, named as given, each on a level of its own."""
     joint = Record(assembly=Record(island_by_patch_id={}), patch_by_source_face={}, vertices=(), constraints=(),
@@ -794,7 +835,8 @@ def test_release_requires_a_proven_reversal_on_the_same_surface_line():
     assert not conflicts(second)
 
 
-def test_full_strip_corrects_an_interior_fold_only_with_a_complete_grid():
+def _strip():
+    """Three by two unit quads between two rails."""
     xyz = tuple((float(i % 4), float(i // 4), 0.) for i in range(12))
     points = [Record(patch_id="p", vertex_id=i) for i in range(12)]
     sites = {("p", i): i for i in range(12)}
@@ -806,6 +848,11 @@ def test_full_strip_corrects_an_interior_fold_only_with_a_complete_grid():
     snap = Record(runs=(run("SHARED_B", 0, 1, 2, 3), run("SHARED_A", 3, 7, 11),
                         run("SHARED_B", 11, 10, 9, 8), run("SHARED_A", 8, 4, 0)),
                   rows_a=(), rows_b=())
+    return snap, xyz, tris, sites, faces
+
+
+def test_full_strip_corrects_an_interior_fold_only_with_a_complete_grid():
+    snap, xyz, tris, sites, faces = _strip()
     uv = [p[:2] for p in xyz]
     assert fill._profile(snap, xyz, tris, uv, sites, faces) == (None, "UNCHANGED")
     uv[5] = (2.2, .8)
@@ -815,6 +862,33 @@ def test_full_strip_corrects_an_interior_fold_only_with_a_complete_grid():
     assert reason == "SLIDING_GRID 3 rows, 4 guides"
     assert fill._score(xyz, tris, after).valid
     assert all(after[i][0] == after[i + 4][0] for i in range(8))
+
+
+@pytest.mark.parametrize("fault, line, axis", [("mirrored", (0, 4, 8), 1), ("rail_backwards", (8, 9, 10, 11), 0)])
+def test_a_grid_never_lays_a_column_or_a_rail_of_the_fill_end_for_end(fault, line, axis):
+    """Without the order the solve finds a sound grid over both fills, with one line the other way round."""
+    snap, xyz, tris, sites, faces = _strip()
+    uv = [(-u, v) if fault == "mirrored" else (3. - u if v == 2. else u, v) for u, v, _ in xyz]
+    rows = [tuple(range(k, k + 4)) for k in (0, 4, 8)]
+    loose = fill.solve_conformal(xyz, tris, uv, equal_u=list(zip(*rows)), equal_v=rows, density=1.).uv
+    assert fill._score(xyz, tris, loose).valid
+    assert (loose[line[-1]][axis] - loose[line[0]][axis]) * (uv[line[-1]][axis] - uv[line[0]][axis]) < 0
+    assert fill._profile(snap, xyz, tris, uv, sites, faces) == (None, "ORDER_CHANGED")
+
+
+def test_a_grid_takes_the_place_of_a_worse_fill_only():
+    """A quarter of a flat ring. No straight grid is better than the ring itself, any is better than the ring squeezed
+    to a quarter of its height."""
+    snap, xyz, tris, sites, faces = _strip()
+    for end in snap.runs[1::2]:
+        end.kind = "FREE"
+    ring = [((3. - y) * sin(x * pi / 6), (y - 3.) * cos(x * pi / 6), 0.) for x, y, _ in xyz]
+    exact, squeezed = [(u, v) for u, v, _ in ring], [(u, v / 4) for u, v, _ in ring]
+    assert fill._score(ring, tris, exact).valid and fill._score(ring, tris, squeezed).valid
+    assert fill._profile(snap, ring, tris, exact, sites, faces) == (None, "QUALITY")
+    after, reason = fill._profile(snap, ring, tris, squeezed, sites, faces)
+    assert reason == "SLIDING_GRID 3 rows, 2 guides"
+    assert fill._score(ring, tris, after).stretch_max < fill._score(ring, tris, squeezed).stretch_max
 
 
 def _touching_slivers(width, scale=1.):

@@ -42,7 +42,6 @@ from scaffold_core.layer_3_relations.patch_chain_shape import (
     UNRESOLVED_OCCURRENCE_CODE,
     build_patch_chain_shape_relations,
 )
-from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.beveled_wall_corner import make_beveled_wall_corner_source
 from scaffold_core.tests.fixtures.capped_prism import make_capped_decagon_prism_odd_strips_source
@@ -58,6 +57,7 @@ from scaffold_core.tests.fixtures.cylinder_tube import (
 )
 from scaffold_core.tests.fixtures.extruded_cross import make_extruded_cross_source
 from scaffold_core.tests.fixtures.l_corridor_tunnel import make_l_corridor_tunnel_seamed_folds_source
+from scaffold_core.tests.fixtures.planning import run_skeleton_solve
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.fixtures.l_shape import make_two_quad_l_source_with_seam_on_shared_edge
 from scaffold_core.tests.fixtures.single_patch import make_single_quad_source

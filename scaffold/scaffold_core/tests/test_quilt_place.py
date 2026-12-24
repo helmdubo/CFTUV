@@ -629,6 +629,30 @@ def test_the_axes_of_the_sides_decide_nothing_where_one_quarter_is_nearer():
     assert cmath.phase(_mean_turn(row, m.rows, {f: 1 for f in row})) == pytest.approx(radians(10), abs=1e-5)
 
 
+def test_of_sides_equally_long_the_order_of_the_mesh_decides_and_not_their_last_bit():
+    # The chords of a sector are equal, look at other axes, and each asks for a quarter of its own.
+    for seed in range(40):
+        rnd = Random(seed)
+        count, step, inner = rnd.randint(3, 8), radians(rnd.uniform(8, 40)), rnd.uniform(.5, 3)
+        rays = [cmath.rect(1, k * step) for k in range(count + 1)]
+        row = {f"f{k}": tuple((z.real, z.imag) for z in (inner * a, inner * b, (inner + 1) * b, (inner + 1) * a))
+               for k, (a, b) in enumerate(zip(rays, rays[1:]))}
+        other, quilt = _framed_by(row, cmath.rect(1, radians(45))), {"q": tuple(row)}
+        areas = {f: _area(r) for f, r in row.items()}
+        m = _Map(_loops(count), quilt, row, aligned=False)
+        lay = m.rows
+        for _ in range(3):
+            m.press(quilt, other, areas=areas, aligned=False)
+            m.press(quilt, row, areas=areas, aligned=False)
+            assert all(abs(x - y) < 1e-5 for f in lay for a, b in zip(lay[f], m.rows[f]) for x, y in zip(a, b)), seed
+
+
+def test_an_answer_drawn_to_a_point_turns_nothing():
+    m = _Map(_loops(3), ONE, WALLS, aligned=False)
+    m.press(ONE, {f: ((0., 0.),) * 4 for f in WALLS}, areas=dict.fromkeys(WALLS, 1.), aligned=False)
+    assert len({p for row in m.rows.values() for p in row}) == 1
+
+
 @pytest.mark.parametrize("off,mark", ((0, 1), (5e-5, 1), (5e-4, -1)))
 def test_the_word_that_turns_nothing_leaves_no_mark(off, mark):
     # Alone the walls stand as they stood, or so near that Blender sees no difference: no pose of the word is left.

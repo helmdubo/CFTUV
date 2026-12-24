@@ -12,7 +12,7 @@ from math import acos, cos, dist, pi, radians, sin
 import pytest
 
 from scaffold_core.layer_3_relations.line_lattice import walks
-from scaffold_core.layer_5_runtime.islands import StitchOutcome, build_islands
+from scaffold_core.layer_5_runtime.islands import StitchOutcome, build_islands, seam_rigidity
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.bevel_binding import bind_bevels
 from scaffold_core.pipeline.bevel_joins import bevel_proposals
@@ -21,7 +21,7 @@ from scaffold_core.pipeline.display.uv_graph import build_uv_graph
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.seam_plan import _wall_rings, resolve_seams
 from scaffold_core.pipeline.slope_bands import slope_proposals
-from scaffold_core.tests.fixtures.planning import cycle_openings, plan_quilts
+from scaffold_core.tests.fixtures.planning import cycle_openings, measured, plan_quilts
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.fixtures.capped_prism import make_capped_square_prism_all_seams_source
 from scaffold_core.tests.fixtures.strip_patches import _mesh as _named_mesh
@@ -168,7 +168,7 @@ def test_of_equal_seams_those_of_a_wall_with_a_window_are_sewn_last():
     plain = [(f"b{i}", f"b{(i+1) % 4}", f"t{(i+1) % 4}", f"t{i}") for i in range(4)]
     faces = plain[:2] + [(rim[k], rim[(k+1) % 4], hole[(k+1) % 4], hole[k]) for k in range(4)] + plain[3:]
     context = relations(_mesh("room", points, faces, [(f"b{i}", f"t{i}") for i in range(4)]))
-    decisions = build_islands(context).decisions
+    decisions = build_islands(context, *measured(context)).decisions
     assert all(d.priority_tie for d in decisions)
     runs = [set(context.geometry_facts.chain_facts[d.chain_id].source_vertex_run) for d in decisions]
     assert runs == [{"b0", "t0"}, {"b1", "t1"}, {"b3", "t3"}, {"b2", "t2"}]
@@ -351,7 +351,7 @@ def test_a_ring_that_another_opening_has_cut_keeps_its_own_seam_sewn(lean):
 
 def test_same_seam_conflict_refused_in_both_submission_orders():
     context, binding = _corner()
-    proposal, = bevel_proposals(context, binding)
+    proposal, = bevel_proposals(context, binding, seam_rigidity(context))
     assert {d.rule for d in proposal.directives} == {RULE_PREFER_HORIZONTAL}
     directive, = (d for d in proposal.directives if d.kind is SeamDirectiveKind.JOIN)
     contrary = replace(proposal, directives=(replace(directive, kind=SeamDirectiveKind.SPLIT),))
@@ -364,7 +364,7 @@ def test_same_seam_conflict_refused_in_both_submission_orders():
 @pytest.mark.parametrize("kind, conflict", [("JOIN_BEVELS", "BEVEL_JOIN_CONFLICT"), ("BELT_CUT", "SEAM_DIRECTIVE_CONFLICT")])
 def test_a_proposal_that_repeats_the_directive_already_there_is_no_conflict(kind, conflict):
     context, binding = _corner()
-    proposal, = bevel_proposals(context, binding)
+    proposal, = bevel_proposals(context, binding, seam_rigidity(context))
     proposal = replace(proposal, scope=replace(proposal.scope, kind=kind))
     assert {d.kind for d in proposal.directives} == set(SeamDirectiveKind)
     for i, said in enumerate(proposal.directives):
@@ -396,7 +396,7 @@ def test_bound_request_and_slope_claiming_a_panel_have_one_named_outcome_in_eith
     context = _pitch()
     binding = bind_bevels(context, strips=(frozenset(("f3",)),), junctions=(), contacts=(),
                           rails=(("OPEN", ("e4",), ("e9",), ("e10",), ("e8",)),))
-    bevel, = bevel_proposals(context, binding)
+    bevel, = bevel_proposals(context, binding, seam_rigidity(context))
     slope, = slope_proposals(context)
     assert bevel.scope.patch_ids & slope.scope.patch_ids
     first, accepted = resolve_seams(context, (slope, bevel))

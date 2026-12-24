@@ -38,6 +38,8 @@ file when a gate closes. A test holds it to 60 lines.
 - Not decided for rings of panels: a box of rigid panels, a ring with windows; building_walls cannot be rebuilt from its capture (BEVEL_JOIN_INVALID_DATA).
 - Button S, open: a hinge of two forms (`_stack(0,0,30,30)`) is refused NOT_TIED (xfail): a rail run there has two runs before it, against G0 DD-56; following across a form / non-form boundary has no test.
 - Slits: the mouth of a slit is two variables of the solve, so the banks part by vertex noise; `pins._open_slits` hides it (without it 70 of 80 walls off by 1-10 µm get SLIT_CROSSED). A slit in a sewn quilt gets it at 1 µm 11 times of 20, at 10 µm 20 of 20: BROKEN.
+- A flat strip of 3 x 2 with closed ends: the fill lays a rail end for end; a sound grid (stretch 1.0005) is refused ORDER_CHANGED and the folded fill stays (PR #95, `quilt_fill.py`, `_profile`).
+- `tests/blender/test_scaffold_panel.py` is red where Blender sees the package `cftuv_native`: the last press of S does not hide the native finder.
 - Limits of quilts: G0 DD-55 ("stated limits"); of strips and bevels: `docs/phases/G4a_strip_feature.md`; open questions: G0 OQ-11.
 
 ## Traps
@@ -53,8 +55,6 @@ file when a gate closes. A test holds it to 60 lines.
 ```text
 git show df98f354:scaffold/docs/plans/uv_tracer_revision_plan.md
 git show df98f354:scaffold/docs/agent_handoff.md
-git show df98f354:scaffold/AGENTS.md          # what Layer 3 held, entry by entry
 git show df98f354:scaffold/G0.md              # the changelog before v1.42
-git show a47b8568:docs/architecture/G0_full.md   # the G0 v1.2 draft
 git log --diff-filter=D --name-only -- scaffold/docs/gates   # closed gate specs
 ```

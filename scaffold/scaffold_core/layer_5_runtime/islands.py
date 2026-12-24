@@ -45,7 +45,6 @@ from scaffold_core.layer_3_relations.roundoff import (
     angle_match, is_same_direction, relative_match, roundoff_match, straight_chord_error, vector_angle,
 )
 from scaffold_core.layer_3_relations.run_corners import turns
-from scaffold_core.layer_4_features.form import form_relations
 from scaffold_core.layer_4_features.model import WindowProfile
 from scaffold_core.layer_5_runtime.transition_frame import TransportFrame, develop_fold, develop_transition
 from scaffold_core.user_filters.model import SeamDirective, SeamDirectiveChange, SeamDirectiveKind
@@ -244,10 +243,10 @@ def find_root(parents, item):
     return item
 
 
-def build_islands(context: Any, relations=None, rigidity=None, *, transitions=(), openings=(), held=()) -> IslandAssembly:
+def build_islands(context: Any, relations, rigidity, *, transitions=(), openings=(), held=()) -> IslandAssembly:
     """Choose a transport tree, then prove its compatible closures without UVs.
 
-    relations, rigidity: form_relations(context), seam_rigidity(context), each read here unless given.
+    relations, rigidity: form_relations(context), seam_rigidity(context).
     openings: the seams where the plan would open a ring. They are sewn last, so a ring cut elsewhere keeps them.
     held: the seams that stay cut unless a directive decides them.
     """
@@ -262,7 +261,6 @@ def build_islands(context: Any, relations=None, rigidity=None, *, transitions=()
     parents = {str(patch_id): str(patch_id) for patch_id in topology.patches}
 
     decisions: list[StitchDecision] = []
-    rigidity = seam_rigidity(context) if rigidity is None else rigidity
     placements, invalid_transitions, refusals = _initial_placements(context, rigidity, transitions)
     directive_by_adjacency = _directives_by_adjacency(context, measured.patch_adjacencies.values())
     adjacencies, ties = _ordered_contacts(context, rigidity, directive_by_adjacency)
@@ -272,7 +270,7 @@ def build_islands(context: Any, relations=None, rigidity=None, *, transitions=()
         history[(change.before or change.after).seam].append(change)
     gate_by_adjacency = {}
     ordinary = set()
-    leaving = _leaving_ends(context, form_relations(context) if relations is None else relations)
+    leaving = _leaving_ends(context, relations)
     lines = {uid: spans[0] for uid, spans in measured.patch_chain_spans.items()
              if len(spans) == 1 and spans[0].kind is PatchChainShapeKind.SURFACE_LINE
              and not spans[0].one_sided}

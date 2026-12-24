@@ -20,11 +20,11 @@ from dev.tools.scaffold_graph_debug.overlay_v2 import (
 )
 from dev.tools.scaffold_graph_debug.snapshot_io import load_source_snapshot
 from scaffold_core.layer_4_features.model import FeatureOptions
-from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features
 from scaffold_core.tests.fixtures.beveled_wall_corner import make_beveled_wall_corner_source
 from scaffold_core.tests.fixtures.cylinder_tube import make_cylinder_tube_without_caps_with_two_seams_source
 from scaffold_core.tests.fixtures.extruded_cross import make_extruded_cross_source
+from scaffold_core.tests.fixtures.planning import run_skeleton_solve
 from scaffold_core.tests.fixtures.run_corner_sheets import make_notched_sheet_source
 from scaffold_core.tests.fixtures.tube_with_cap import make_tube_with_cap_source
 

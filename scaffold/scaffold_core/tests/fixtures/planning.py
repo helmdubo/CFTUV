@@ -8,8 +8,9 @@ Rules:
 
 from dataclasses import replace
 
-from scaffold_core.layer_5_runtime.islands import build_islands, compile_quilt_topology
-from scaffold_core.layer_5_runtime.pins import solve_quilt_topology
+from scaffold_core.layer_4_features.form import form_relations
+from scaffold_core.layer_5_runtime import pins
+from scaffold_core.layer_5_runtime.islands import build_islands, compile_quilt_topology, seam_rigidity
 from scaffold_core.pipeline import quilt_plan
 from scaffold_core.pipeline.bevel_joins import belt_proposal, bevel_proposals
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
@@ -18,13 +19,23 @@ from scaffold_core.pipeline.slope_bands import slope_proposals
 from scaffold_core.pipeline.wall_belts import wall_proposals
 
 
+def measured(context):
+    """What the assembly and the solve of a context are handed: its relations and the rigidity of its seams."""
+    return form_relations(context), seam_rigidity(context)
+
+
+def run_skeleton_solve(context, **options):
+    """The local entry of the solve with the rigidity of the same context."""
+    return pins.run_skeleton_solve(context, seam_rigidity(context), **options)
+
+
 def plan_quilts(context, binding=None):
     return quilt_plan.assemble_quilts(quilt_plan.prepare_quilts(context, binding))
 
 
 def plan_bevel_joins(context, binding):
     """The attachment decisions, without an assembly."""
-    return resolve_seams(context, bevel_proposals(context, binding))[0]
+    return resolve_seams(context, bevel_proposals(context, binding, seam_rigidity(context)))[0]
 
 
 def ring_openings(context, binding):
@@ -35,8 +46,9 @@ def ring_openings(context, binding):
 
 def solve_opened(context, openings):
     """The solve of one context whose rings open at the given seams."""
-    assembly = build_islands(context, openings=openings)
-    return solve_quilt_topology(context, compile_quilt_topology(context.topology_snapshot, assembly))
+    given = measured(context)
+    assembly = build_islands(context, *given, openings=openings)
+    return pins.solve_quilt_topology(context, compile_quilt_topology(context.topology_snapshot, assembly), *given)
 
 
 def plan_belt_cut(context, binding):
@@ -54,7 +66,7 @@ def plan_slope_bands(context):
 
 
 def plan_wall_belts(context):
-    return _resolved(context, wall_proposals(context))
+    return _resolved(context, wall_proposals(context, inspect_chain_structure(context)))
 
 
 def _resolved(context, proposals):

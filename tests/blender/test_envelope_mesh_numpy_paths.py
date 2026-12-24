@@ -10,7 +10,7 @@ WIDTH_REFRESH_LEAN_V1 пересобирает меш декали на мест
 3. швы помечены теми же рёбрами, а число помеченных совпадает с эталоном; дайджест квитанции (`mesh_content_digest`, чтение `foreach_get`) равен дайджесту прежнего обхода по элементам;
 4. то же для граней из 3, 4, 5 и 6 вершин и для нескольких доменов.
 
-Прогон (в Blender 4.1 и выше): blender --background --factory-startup --python-exit-code 1 --python <этот файл>
+Прогон: blender --background --factory-startup --python-exit-code 1 --python <этот файл>
 Последняя строка при успехе: ENVELOPE_MESH_NUMPY_PATHS_BLENDER_SMOKE_OK
 """
 

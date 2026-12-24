@@ -30,7 +30,7 @@ from scaffold_core.layer_2_geometry.measures import dot
 from scaffold_core.layer_4_features.form import form_relations
 from scaffold_core.layer_5_runtime.constraints import IslandConstraints, ProfileOutcome, Station, island_constraints
 from scaffold_core.layer_5_runtime.islands import (
-    IslandAssembly, QuiltTopology, _plane_basis, build_islands, compile_quilt_topology, seam_rigidity,
+    IslandAssembly, QuiltTopology, _plane_basis, build_islands, compile_quilt_topology,
 )
 from scaffold_core.layer_5_runtime.lines import LineOutcome, lay_lines
 from scaffold_core.layer_5_runtime.self_seams import SelfSeamEdge, measure_self_seams, self_seam_edges
@@ -123,10 +123,10 @@ class SolveResult:
         return bool(issues)
 
 
-def run_skeleton_solve(context: Any, *, structural_rows: bool = False, developable_cut: str | None = None) -> SolveResult:
-    """G5a entry point: islands -> selection-wide skeleton -> pinned UVs."""
+def run_skeleton_solve(context: Any, rigidity, *, structural_rows: bool = False, developable_cut: str | None = None) -> SolveResult:
+    """G5a entry point: islands -> selection-wide skeleton -> pinned UVs. rigidity: as in build_islands."""
 
-    relations, rigidity = form_relations(context), seam_rigidity(context)
+    relations = form_relations(context)
     assembly = build_islands(context, relations, rigidity)
     if developable_cut is not None and not structural_rows:
         proof = develop_strip(context, assembly, developable_cut)
@@ -140,12 +140,9 @@ def run_skeleton_solve(context: Any, *, structural_rows: bool = False, developab
     return solve_quilt_topology(context, topology, relations, rigidity, structural_rows=structural_rows)
 
 
-def solve_quilt_topology(
-    context: Any, topology: QuiltTopology, relations=None, rigidity=None, *, structural_rows: bool = False,
-) -> SolveResult:
+def solve_quilt_topology(context: Any, topology: QuiltTopology, relations, rigidity, *, structural_rows: bool = False) -> SolveResult:
     """Lay out exactly the selected quilts, retaining their assembly and cut sets. relations, rigidity: as in build_islands."""
-    return _solve_assembly(context, topology, form_relations(context) if relations is None else relations,
-                           seam_rigidity(context) if rigidity is None else rigidity, structural_rows)
+    return _solve_assembly(context, topology, relations, rigidity, structural_rows)
 
 
 def _solve_assembly(context, topology: QuiltTopology, relations, rigidity, structural_rows, *, development=None):

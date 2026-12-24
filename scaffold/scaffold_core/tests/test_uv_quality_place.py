@@ -54,8 +54,8 @@ def pentagon(height, place, flatten):
     uv[EAR] = stored_uv((side + (storage_step(side) if flatten == "step" else 0.), uv[EAR][1]))
     # A mild distortion of the base triangle gives the chart one definite peak.
     uv[0] = stored_uv((uv[0][0] + scale, uv[0][1]))
-    return xyz, uv, [(0, name, tuple(xyz[i] for i in tri), tuple(uv[i] for i in tri), k, tri)
-                     for k, (name, tri) in enumerate(TRIANGLES)]
+    return xyz, uv, [(0, name, tuple(xyz[i] for i in tri), tuple(uv[i] for i in tri))
+                     for name, tri in TRIANGLES]
 
 
 def quality(height, place, flatten):

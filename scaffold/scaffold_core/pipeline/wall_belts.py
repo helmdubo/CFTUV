@@ -19,11 +19,9 @@ from scaffold_core.layer_2_geometry.measures import RESIDUAL_TOLERANCE_PER_SPAN,
 from scaffold_core.layer_3_relations.belts import Panels
 from scaffold_core.layer_3_relations.line_lattice import walks
 from scaffold_core.layer_3_relations.model import DihedralKind
-from scaffold_core.layer_5_runtime.islands import seam_rigidity
 from scaffold_core.pipeline.context import PipelineContext
 from scaffold_core.pipeline.loop_outline import projected_winding
 from scaffold_core.pipeline.seam_plan import SeamProposal, framed_patch_ids, proposal_scope
-from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.user_filters.model import PatchClass, SeamDirective, SeamDirectiveKind
 
 
@@ -105,7 +103,7 @@ def _reveals(top, seams, winding, members, inner):
             for p in inner.intersection(neighbours) for k in neighbours[p]}
 
 
-def wall_proposals(context: PipelineContext, *, structure=None, rigidity=None):
+def wall_proposals(context: PipelineContext, structure):
     """Pair convex and concave rings independently at their opening contacts."""
     fs, top = context.filter_snapshot, context.topology_snapshot
     if not fs or not fs.patch_classes:
@@ -130,8 +128,6 @@ def wall_proposals(context: PipelineContext, *, structure=None, rigidity=None):
         return
     unique = {p for p in vertical if sum(winding[k] == "POSITIVE" for k in top.patches[p].loop_ids) == 1}
     outer, inner = [], []
-    if structure is None:
-        structure = inspect_chain_structure(context)
     for ps, ks in _cycles(context, unique, winding, structure):
         if not ks <= defects.keys() or ks & taken:
             continue
@@ -166,9 +162,8 @@ def wall_proposals(context: PipelineContext, *, structure=None, rigidity=None):
         # whether a flexible neighbour has already acquired a frame. A fully
         # flexible wall still requires the post-fill wall-belt verification.
         failed = tuple(sorted(joins & noisy))
-        if failed:
-            if len(members & framed_patch_ids(seam_rigidity(context) if rigidity is None else rigidity, structure)) < 2:
-                failed = ()
+        if failed and len(members & framed_patch_ids(structure)) < 2:
+            failed = ()
         refusal = Diagnostic(
             "WALL_BELT_ANGLE_DEFECT", DiagnosticSeverity.INFO,
             "The proposed opening leaves an angular defect on a required stitch.",

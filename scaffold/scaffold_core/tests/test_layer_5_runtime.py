@@ -30,7 +30,7 @@ from scaffold_core.layer_0_source.snapshot import (
 from scaffold_core.layer_3_relations.model import PatchChainEndpointRole, RunCornerKind
 from scaffold_core.layer_4_features.model import FeatureOptions
 from scaffold_core.layer_5_runtime.islands import Island, IslandAssembly
-from scaffold_core.layer_5_runtime.pins import PinnedVertex, SolveResult, _station_pins, run_skeleton_solve
+from scaffold_core.layer_5_runtime.pins import PinnedVertex, SolveResult, _station_pins
 from scaffold_core.layer_5_runtime.uv_transfer import write_pinned_uvs, write_quilt_uvs
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features
 from scaffold_core.tests.fixtures.bent_hinge import make_bent_hinge_panels_source
@@ -50,6 +50,7 @@ from scaffold_core.tests.fixtures.extruded_cross import make_extruded_cross_sour
 from scaffold_core.tests.fixtures.l_corridor_tunnel import (
     make_l_corridor_tunnel_seamed_folds_source,
 )
+from scaffold_core.tests.fixtures.planning import run_skeleton_solve
 from scaffold_core.tests.fixtures.reflex_corner import make_reflex_corner_walls_source
 from scaffold_core.tests.fixtures.run_corner_sheets import (
     NOTCHED_SHEET_UNFOLDED,

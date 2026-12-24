@@ -14,7 +14,6 @@ from random import Random
 import pytest
 
 from scaffold_core.layer_5_runtime.islands import StitchOutcome, build_islands, is_rigid_seam, seam_rigidity
-from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.pipeline import bevel_binding, bevel_joins
 from scaffold_core.pipeline.bevel_binding import BevelBinding, BevelChainKind, bevel_chain_roles, bind_bevels
 from scaffold_core.pipeline.bevel_joins import check_bevel_joins
@@ -24,7 +23,7 @@ from scaffold_core.pipeline.passes import run_pass_2_features, run_pass_3_filter
 from scaffold_core.pipeline.quilt_plan import solve_quilts
 from scaffold_core.tests.fixtures.bevel_patches import make_corner_bevel_source
 from scaffold_core.tests.fixtures.planning import (
-    cycle_openings, plan_belt_cut, plan_bevel_joins, plan_quilts, ring_openings, solve_opened,
+    cycle_openings, measured, plan_belt_cut, plan_bevel_joins, plan_quilts, ring_openings, run_skeleton_solve, solve_opened,
 )
 from scaffold_core.tests.fixtures.quad_ladders import make_quad_grid_source
 from scaffold_core.tests.test_bevel_binding import _context
@@ -782,7 +781,8 @@ def test_at_an_inner_corner_the_choice_without_the_user_would_overlap(cuts, conv
     kinds = {contact: SeamDirectiveKind.SPLIT, UP: SeamDirectiveKind.JOIN}
     filters = plan.context.filter_snapshot
     directives = tuple(replace(d, kind=kinds.get(d.chain_id, d.kind)) for d in filters.directives)
-    turned = build_islands(replace(plan.context, filter_snapshot=replace(filters, directives=directives)))
+    turned = build_islands(replace(plan.context, filter_snapshot=replace(filters, directives=directives)),
+                           *measured(plan.context))
     stitch, = (d for d in turned.decisions if d.chain_id == UP)
     assert decisions[contact].overlap_checked and decisions[contact].accepted and stitch.overlap_checked
     assert stitch.outcome is (StitchOutcome.TREE if contact == UP else StitchOutcome.OVERLAP)

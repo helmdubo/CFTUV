@@ -43,6 +43,7 @@ import bpy  # noqa: E402 - executed by Blender only
 
 from scaffold_core.layer_0_source.blender_io import read_source_mesh_from_blender  # noqa: E402
 from scaffold_core.layer_4_features.model import FeatureOptions  # noqa: E402
+from scaffold_core.layer_5_runtime.islands import seam_rigidity  # noqa: E402
 from scaffold_core.layer_5_runtime.pins import run_skeleton_solve  # noqa: E402
 from scaffold_core.layer_5_runtime.uv_transfer import (  # noqa: E402
     chart_rescale_factor,
@@ -110,7 +111,7 @@ def _write_object(obj, straighten_strips: bool, args) -> str:
 
         world_up = tuple(float(value) for value in obj.matrix_world.to_3x3().inverted_safe() @ Vector(world_up))
     context = run_pass_3_filters(context, FilterOptions(world_up=world_up, horizontal_angle_degrees=args.angle))
-    solve = run_skeleton_solve(context)
+    solve = run_skeleton_solve(context, seam_rigidity(context))
 
     mesh = obj.data
     existing = mesh.uv_layers.get(LAYER_NAME)

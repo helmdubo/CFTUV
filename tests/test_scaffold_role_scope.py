@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 from types import SimpleNamespace as NS
-from unittest.mock import Mock
+from unittest.mock import Mock, call, create_autospec
 
 import pytest
 
@@ -60,7 +60,7 @@ def test_reject_only_the_bad_inferred_network_before_planning(host, confirmed, r
             raise ValueError(reason)
         return NS(strips=strips)
 
-    def join(pipeline, binding):
+    def join(pipeline, binding, rigidity=None):
         if reason.startswith("BEVEL_JOIN") and frozenset({"f0"}) in binding.strips:
             raise ValueError(reason)
         return pipeline
@@ -71,7 +71,7 @@ def test_reject_only_the_bad_inferred_network_before_planning(host, confirmed, r
         review = scaffold_bevel.RoleReview(ctx.active_object.data, part)
         passes = NS(run_pass_0=lambda source: source, prepare_inferred_joins=lambda source, parts: (source, ()))
         api = NS(passes=passes, bevel_index=lambda snapshot: snapshot, bind_bevels=bind,
-                 prepare_quilts=join, check_bevel_scope=join)
+                 prepare_quilts=join, check_bevel_scope=join, rigidity=lambda pipeline: pipeline)
         assert review.prepare(api, snapshots[-1]) is snapshots[-1]
         bound = review.bind(api, snapshots[-1])
         review.prepare_quilts(api, snapshots[-1], bound)
@@ -87,6 +87,34 @@ def test_reject_only_the_bad_inferred_network_before_planning(host, confirmed, r
     assert kept.split.topology.rails == roles.split.topology.rails[1:]
     read.assert_called_once_with(ctx.active_object)
     assert len(snapshots) == 2
+
+
+@pytest.mark.parametrize("stage, parts", [("PLAN", 3), ("BIND", 2), ("NO STRIPS", 0)])
+def test_a_refusal_reads_the_rigidity_of_the_seams_once_for_all_the_parts_it_checks(host, stage, parts):
+    """PLAN refuses three networks together. BIND loses one of them before the plan, NO STRIPS leaves none to check."""
+    uv, ctx, roles, _ = host
+    t = roles.split.topology
+    t = replace(t, chains=(*t.chains, frozenset({4})), rails=(*t.rails, ("OPEN", (12,), (13,), (14,), ())))
+    roles = replace(roles, split=replace(roles.split, strip=frozenset({0, 2, 4}), topology=t),
+                    boundary=roles.boundary | {12, 13, 14})
+
+    def bind(snapshot, *, strips, **kwargs):
+        if stage != "PLAN" and frozenset({"f0"}) in strips:
+            raise ValueError("BEVEL_BIND_PATCH_SPLIT")
+        return NS(strips=() if stage == "NO STRIPS" else strips)
+
+    refusal = ValueError("BEVEL_JOIN_OWNER")
+    api = uv.bridge._scaffold(bevels=True)  # the names and the signatures are those of the core
+    vars(api).update(bevel_index=Mock(), bind_bevels=bind, prepare_quilts=Mock(side_effect=refusal),
+                     rigidity=create_autospec(api.rigidity),
+                     check_bevel_scope=create_autospec(api.check_bevel_scope, side_effect=[refusal, None, None]))
+    review = scaffold_bevel.RoleReview(ctx.active_object.data, roles)
+    bound = review.bind(api, "base")
+    api.rigidity.assert_not_called()  # without a pipeline no part is checked
+    with pytest.raises(scaffold_bevel.LocalRefusals):
+        review.prepare_quilts(api, "pipeline", bound)
+    assert api.rigidity.call_args_list == [call("pipeline")] * bool(parts)
+    assert [c.args[::2] for c in api.check_bevel_scope.call_args_list] == [("pipeline", api.rigidity.return_value)] * parts
 
 
 @pytest.mark.parametrize("reason", ["BEVEL_JOIN_CONFLICT chain:e69", "BEVEL_JOIN_DETACHED patch:seed:f17"])

@@ -180,7 +180,7 @@ def host(monkeypatch):
         info["quilts"] = len(result.assembly.islands)
         def report(keys):
             xyz = ((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
-            sample = measure([(0, "f0", xyz, ((0., 0.), (1., 0.), (0., 1.)), 0, (0, 1, 2))])[0]
+            sample = measure([(0, "f0", xyz, ((0., 0.), (1., 0.), (0., 1.)))], stretch_report=True)[0]
             return {key: NS(valid=True, source_degenerate=0, stretch_max=2., stretch_p95=1.25,
                             worst_face=sample.worst_face, stretch_report=sample.stretch_report,
                             triangle_count=2, flipped=0, collapsed=0, unresolved=0, overlaps=0, overlap_pairs=(),
@@ -290,9 +290,9 @@ def test_final_stretch_warns_on_the_owning_quilt_without_undoing_the_map(host, c
     h = host(case)
     xyz = ((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
     q = h.measure([
-        (key, "f0", xyz, ((0., 0.), (1., 0.), (0., 1.)), 1, (5, 6, 7)),
-        (key, "f0", (*xyz[:2], (0., height, 0.)), ((2., 0.), (3., 0.), (2., .25)), 3, (8, 9, 11)),
-    ])[key]
+        (key, "f0", xyz, ((0., 0.), (1., 0.), (0., 1.))),
+        (key, "f0", (*xyz[:2], (0., height, 0.)), ((2., 0.), (3., 0.), (2., .25))),
+    ], stretch_report=True)[key]
     (h.api.check_walls.return_value[1] if case == "wall" else h.quality)[key] = q
     capture = {}
     message, level = h.build(False, capture)
@@ -531,6 +531,38 @@ def test_a_quilt_tied_only_by_its_station_axis_never_takes_its_old_chart(host):
     h.api.retain.assert_not_called()
 
 
+@pytest.mark.parametrize("tied", [False, True])
+def test_a_quilt_tied_only_as_a_belt_never_takes_its_old_chart(host, tied):
+    h = host("profile")
+    assert h.plan.binding is None and "plain" not in h.plan.checked
+    if tied:
+        h.plan.belt_islands, h.charts["plain"] = ("plain",), {"aligned": True}
+    _spoil(h, "plain", "flipped")
+    capture = {}
+    h.build(True, capture)
+    assert _verdicts(capture) == dict(plain="BROKEN", profile="ACCEPTED")
+    assert h.api.retain.call_count == int(not tied)
+
+
+@pytest.mark.parametrize("stray", [None, "measured", "checked", "crossed"])
+def test_a_quilt_outside_the_plan_refuses_the_whole_object(host, stray):
+    h = host("plain")
+    assert [q.id for q in h.result.assembly.islands] == list(h.quality) == ["plain"]
+    if stray == "measured":
+        h.quality["stray"] = NS(**vars(h.quality["plain"]))
+    elif stray == "checked":
+        h.plan.checked |= {"stray"}
+    elif stray == "crossed":
+        h.api.measure.return_value = h.quality, {"stray": "SLIT_CROSSED e7 v3"}
+    with pytest.raises(ValueError, match=r"\['stray'\]$") if stray else nullcontext() as refused:
+        h.build(True, {})
+    if stray:
+        assert {key for key, row in refused.value.quality.items() if "reason" in row} == {"stray"}
+        assert h.layers.events == ["new", "write", "remove"] and h.layers.snapshot() == h.before
+    else:
+        assert h.info["quality"]["plain"]["verdict"] == "ACCEPTED" and h.layers.events == ["new", "write"]
+
+
 @pytest.mark.parametrize("invalid, worst, face", [
     (("f12", "f7"), "f0", "f7"),  # the most stretched face is a sound one: the first bad face of the mesh
     (("f12", "f7"), "f12", "f12"),
@@ -594,7 +626,7 @@ def test_a_quilt_of_flat_source_triangles_alone_is_bad_and_says_so(host):
     h.result.assembly.island_by_patch_id = dict(p="plain")
     line = ((0., 0., 0.), (1., 0., 0.), (2., 0., 0.))
     uv = ((0., 0.), (1., 0.), (0., 1.))
-    q = h.quality["plain"] = h.measure([("plain", "f0", line, uv, k, (3*k, 3*k+1, 3*k+2)) for k in (0, 1)])["plain"]
+    q = h.quality["plain"] = h.measure([("plain", "f0", line, uv) for _ in (0, 1)], stretch_report=True)["plain"]
     assert q.valid and not (q.flipped or q.collapsed or q.overlaps)  # nothing else speaks against it
     capture = {}
     message, _ = h.build(False, capture)
@@ -607,10 +639,10 @@ def test_a_broken_quilt_without_one_sound_triangle_has_no_stretch_to_add_up(host
     h = host("profile")
     xyz = ((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
     h.quality.update(h.measure([
-        ("plain", "f0", xyz, ((0., 0.),) * 3, 0, (0, 1, 2)),
-        ("profile", "f0", xyz, ((0., 0.), (1., 0.), (0., 1.)), 1, (3, 4, 5)),
-        ("profile", "f0", xyz, ((2., 0.), (3., 0.), (2., .25)), 2, (6, 7, 8)),
-    ]))
+        ("plain", "f0", xyz, ((0., 0.),) * 3),
+        ("profile", "f0", xyz, ((0., 0.), (1., 0.), (0., 1.))),
+        ("profile", "f0", xyz, ((2., 0.), (3., 0.), (2., .25))),
+    ], stretch_report=True))
     assert h.quality["plain"].stretch_report is None and h.quality["profile"].stretch_report.stretch_warning
     capture = {}
     message, _ = h.build(False, capture)
