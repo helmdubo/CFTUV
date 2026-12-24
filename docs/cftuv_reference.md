@@ -332,11 +332,8 @@ Frontier thresholds:
 - Analyze `Patches_WALL/FLOOR/SLOPE` data must be generated regardless of current
   patch visibility toggles; UI toggles control only GP layer visibility. Empty
   patch layers caused by hidden scene props are a bug.
-- GP compatibility is helper-owned in `debug.py`; operators/panels must not
-  hardcode `GPENCIL` vs `GREASEPENCIL` object checks.
-- Do not hardcode Blender-version-specific GP fields outside helpers:
-  `layer.info/name`, `layer.clear()`, `stroke.line_width/use_cyclic`,
-  `point.co/strength` vs `point.position/opacity/radius`.
+- The Grease Pencil API is helper-owned in `debug.py`; operators/panels must not
+  check the `GREASEPENCIL` object type or write strokes themselves.
 
 ### Snapshot / Telemetry Output Contract
 

@@ -15,7 +15,7 @@ Split:
 overlay_v2.py   pure Python payload builder (no bpy), tested headless
 overlay_ladders.py  its Ladders and Bevels layers and their report lines
 draw_v2.py      thin bpy drawing: one GP layer per payload layer
-debug.py        Grease Pencil / text-label primitives (legacy GPENCIL and GP v3)
+debug.py        Grease Pencil / text-label primitives (GP v3)
 rail_offsets.py per-use display offset (inward + lift along the patch normal)
 session.py      Analyze / Rebuild / close, report Text datablock
 operators.py    panel, settings, operators
@@ -34,8 +34,7 @@ scaffold_graph_debug.register()
 
 Then use `View3D > Sidebar > Scaffold > Scaffold Graph`.
 
-Works with legacy Grease Pencil (Blender 4.1 / 4.2) and Grease Pencil v3
-(Blender 4.3+).
+Works with Blender 4.5 (Grease Pencil v3).
 
 ## Panel
 
@@ -92,21 +91,15 @@ meshes again. A rebuild touches only its own object's overlay (exact names).
 stroke of the overlay: 1.0 = as built, 2.0 = twice as thick. It acts at once
 through a live layer property, never rebuilds, and is re-applied after each
 Rebuild. Fill layers (Patches, Islands, Types) are not touched. Per layer:
+strokes are world-space radii (width x 0.00075, times max(1, median edge length
+/ 0.2) on large meshes). The layer's `radius_offset` is added to every point
+radius, so it is set to `(multiplier - 1) x` the radius of the layer's thinnest
+stroke. That stroke becomes exactly `multiplier` times as thick; thicker strokes
+in the same layer (Chains with an axis role) grow by the same amount.
 
-- Grease Pencil v3 (Blender 4.3+): strokes are world-space radii (width x
-  0.00075, times max(1, median edge length / 0.2) on large meshes). The layer's
-  `radius_offset` is added to every point radius, so it is set to
-  `(multiplier - 1) x` the radius of the layer's thinnest stroke. That stroke
-  becomes exactly `multiplier` times as thick; thicker strokes in the same layer
-  (Chains with an axis role) grow by the same amount.
-- Legacy Grease Pencil (Blender 4.1 / 4.2): strokes are screen-space pixels.
-  The layer's `line_change` (pixels) is added to every line width, so it is set
-  to `round((multiplier - 1) x` the layer's thinnest width`)`, never below 1 px.
-
-In GP v3 a stroke keeps its world thickness when you zoom out, so at
-whole-building zoom raise the slider (3 to 5 makes chains and lines clearly
-visible); in legacy GP 1.0 is usually right. Changing Straighten Strips does not rebuild by itself:
-press Rebuild.
+A stroke keeps its world thickness when you zoom out, so at whole-building zoom
+raise the slider (3 to 5 makes chains and lines clearly visible). Changing
+Straighten Strips does not rebuild by itself: press Rebuild.
 
 After each rebuild a compact report is printed to the system console and
 written to the Text datablock `Scaffold_Debug_Report__<object>`: per island its
