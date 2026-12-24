@@ -5,7 +5,7 @@ Rules:
 - G0 DD-56, slice LAT-2: the lattice of a mesh. Every pair of run ends at a node (a corner of a
   loop, or a bend of a Chain) has a relation: a corner of a patch, the two sides of one source edge (≡, of a Chain or of a
   slit), a pair read across straight hinge runs, or a pair at the node only. Which run a line goes on into
-  (following) is the straight pairs of the lattice; an odd cycle is named inside a patch, not cut.
+  (following) is the straight pairs of the lattice; a contradiction inside a patch leaves a line without a group.
 - Rule C (LAT-3): a tolerance decides each relation; its measurement error only marks it UNCERTAIN.
 - Every component of carrying relations in a patch is a support, a contradictory one too; its seed is its
   strongest line (the longest tier, a tie by source order, never float noise). Parallels are measured in the patch.
@@ -23,7 +23,7 @@ import pytest
 from dev.tools.scaffold_graph_debug.snapshot_io import load_source_snapshot
 from scaffold_core.layer_2_geometry.measures import angle_between, subtract
 from scaffold_core.layer_3_relations import line_lattice
-from scaffold_core.layer_3_relations.roundoff import ANGLE_TOLERANCE
+from scaffold_core.layer_3_relations.roundoff import ANGLE_TOLERANCE, STRUCTURAL_TOLERANCE
 from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind as Kind
 from scaffold_core.layer_3_relations.line_lattice import boundary_normals, carries_a_direction
 from scaffold_core.layer_3_relations.model import DihedralKind, RunCornerKind
@@ -44,7 +44,7 @@ from scaffold_core.tests.fixtures.lattice_meshes import (
     make_window_reveal_source,
 )
 from scaffold_core.tests.test_lattice_invariance import (
-    _exact_ring, damaged, lattice_of, moved, relation_signature,
+    _exact_ring, lattice_of, moved, relation_signature,
 )
 from scaffold_core.tests.test_mesh_lines import mesh_lines, step_relations
 from scaffold_core.tests.test_surface_precision import _panels
@@ -147,16 +147,14 @@ def _rotate_face(source, face, k):
 
 
 @pytest.mark.parametrize("size", ((1., 2., 3.), (1., 1., 1.)))
-def test_three_perpendicular_lines_in_one_patch_are_one_support_with_a_named_odd_cycle(size):
+def test_three_perpendicular_lines_in_one_patch_are_one_support_that_leaves_a_line_without_a_group(size):
     mesh = _Mesh(make_box_corner_source(*size, seams=False))
     patch, = mesh.lattice.patches
     support, = patch.supports
     assert len(support.line_ids) == 3 and patch.lines[[line.id for line in patch.lines].index(
         support.seed_line_id)].group == 0
-    # The witness: three lines, each pair of them a right corner; one line at least has no group.
-    cycle = support.odd_cycle
-    assert len(cycle.line_ids) == 3 and set(cycle.line_ids) == set(support.line_ids)
-    assert [r.kind for r in cycle.relations] == [Kind.CORNER] * 3 and sum(r.parity for r in cycle.relations) == 3
+    # Each pair of the three lines is a right corner, so two groups cannot hold them: one line at least has none.
+    assert [r.kind for r in patch.relations] == [Kind.CORNER] * 3
     assert any(line.group is None for line in patch.lines)
     # The strongest line is the seed: the longest, a tie by source order.
     longest = max(mesh.length(line) for line in patch.lines)
@@ -217,34 +215,11 @@ def test_a_slit_is_two_sides_of_one_edge_inside_one_patch():
         Kind.SAME_CHAIN, True, 0, DihedralKind.CONVEX)
     assert isclose(tip.angle, pi / 2, abs_tol=1e-6)
     assert mesh.relation("a", down, up).kind is Kind.SAME_CHAIN
-    # In the patch the two sides meet at a right corner (270 degrees), so their groups differ: an odd cycle.
+    # In the patch the two sides meet at a right corner (270 degrees), so their groups differ: a contradiction.
     assert mesh.line(*down) != mesh.line(*up)
     # Where the slit opens, b-a is at a right angle to 0-a across it, yet one group holds both.
     before = ("X", "b", "a")
     assert mesh.relation("a", before, up).parity == 1 and mesh.line(*before).group == mesh.line(*up).group
-
-
-def test_the_witness_of_an_odd_cycle_does_not_depend_on_the_order_of_the_records():
-    context = run_pass_1_relations(run_pass_0(make_box_corner_source(seams=False)))
-    rel = context.relation_snapshot
-    again = damaged(context, run_corner_relations=rel.run_corner_relations[::-1],
-                    run_endpoint_junctions=rel.run_endpoint_junctions[::-1])
-    cycles = [[support.odd_cycle for patch in lattice.patches for support in patch.supports if support.odd_cycle]
-              for lattice in (rel.line_lattice, again.relation_snapshot.line_lattice)]
-    assert [len(found) for found in cycles] == [1, 1]
-    first, second = (found[0] for found in cycles)
-    assert first.line_ids == second.line_ids
-    assert [(r.first_run_id, r.second_run_id, r.kind) for r in first.relations] == [
-        (r.first_run_id, r.second_run_id, r.kind) for r in second.relations]
-
-
-@pytest.mark.parametrize("edge,corner", (("e_b_c", "cba"), ("e_a_f", "afe"), ("e_d_e", "edc")))
-def test_the_witness_of_an_odd_cycle_starts_at_the_first_corner_in_source_order_and_never_by_an_id(edge, corner):
-    source = make_box_corner_source(1., 1., 1., seams=False)
-    mesh = _Mesh(replace(source, edges={edge: source.edges[edge], **source.edges}))
-    support, = mesh.lattice.patches[0].supports
-    first = support.odd_cycle.relations[0]
-    assert [mesh.name(run)[1:] for run in (first.first_run_id, first.second_run_id)] == [tuple(corner[:2]), tuple(corner[1:])]
 
 
 # ------------------------------------------------------------------ the capped cylinder
@@ -383,7 +358,7 @@ def test_a_slab_with_a_hole_is_one_support_without_rejected_corners(turn):
     mesh = _Mesh(make_slab_with_hole_source(turn))
     patch, = mesh.lattice.patches
     support, = patch.supports
-    assert all(line.group is not None for line in patch.lines) and support.odd_cycle is None
+    assert all(line.group is not None for line in patch.lines)
     assert len(support.line_ids) == 8
     # Lines in source order (LAT-4: the smallest Layer 0 edge index), named by their runs: the outline from g00
     # (the seed, group 0) and the hole; opposite sides share a group.
@@ -405,7 +380,7 @@ def test_parallels_are_measured_in_their_patch_alone(far_quad):
     mesh = _Mesh(make_turned_hole_slab_source(4., far_quad))
     slab = _patch(mesh, "patch:seed:f0")
     support, = slab.supports
-    assert len(support.line_ids) == 8 and support.odd_cycle is None
+    assert len(support.line_ids) == 8 and all(line.group is not None for line in slab.lines)
     outline = {mesh.line("f0", f"o{i}", f"o{(i + 1) % 4}").id for i in range(4)}
     hole = {line.id for line in slab.lines if line.id not in outline}
     assert hole and _kinds_between(mesh, slab, hole, outline) == {Kind.PARALLEL}
@@ -566,6 +541,25 @@ def test_rule_c_marks_a_parallel_within_its_error_of_the_corner_tolerance(turn, 
     own = [r for r in parallels if r not in across and mesh.name(r.first_run_id)[1][0] == "i"]
     assert len(own) == (0 if joined else 2) and all(r.uncertain for r in own)
     assert not any(r.uncertain for r in slab.relations if r not in across and r not in own)
+
+
+@pytest.mark.parametrize("share,seed,marked", ((-2., "ab", False), (-.5, "ab", True), (.5, "bc", True), (2., "bc", False)))
+def test_rule_c_marks_a_support_whose_seed_is_chosen_within_the_error_of_the_lengths(share, seed, marked):
+    # A 1 m rectangle whose side bc is longer than ab, the first in the source, by the line tolerance and `share` of
+    # the measured error of the two lengths. The tolerance alone chooses the seed: within it the sides tie and the
+    # source order decides, beyond it the longer one. The error marks the choice at half of it, not at twice.
+    def sheet(height):
+        x, y = .5, height / 2
+        points = {"a": (-x, -y, 0.), "b": (x, -y, 0.), "c": (x, y, 0.), "d": (-x, y, 0.)}
+        return _Mesh(_mesh("sheet", points, {"f": tuple("abcd")}, ()))
+
+    at_tolerance = 1. / (1. - STRUCTURAL_TOLERANCE)  # relative to the longer side
+    errors = [segment.length_error for chain in sheet(at_tolerance).context.geometry_facts.chain_facts.values()
+              for segment in chain.segments]
+    assert len(errors) == 4 and min(errors) > 0.
+    mesh = sheet(at_tolerance + share * 2 * max(errors))
+    support, = _patch(mesh, "patch:seed:f").supports
+    assert (mesh.names([support.seed_line_id]), support.uncertain) == ([("f", *seed)], marked)
 
 
 def test_rule_c_marks_the_parallels_of_a_patch_at_the_edge_of_flat():

@@ -220,4 +220,4 @@ def test_the_lattice_keeps_a_parallel_class_whose_longest_side_its_corners_contr
     record = line_lattice._patch_record("P", view, ((("p", "p"), ("a", "a"), ("b", "b")),), None, {})
     assert {line.id: line.group for line in record.lines} == dict(r=0, s=1, p=None, a=1, b=1)
     assert [(r.first_run_id, r.second_run_id) for r in record.relations if r.parity == 0] == [("p", "a"), ("p", "b")]
-    assert record.supports[0].seed_line_id == "r" and record.supports[0].odd_cycle is not None
+    assert record.supports[0].seed_line_id == "r"

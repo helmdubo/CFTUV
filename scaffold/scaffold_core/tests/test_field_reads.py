@@ -10,14 +10,16 @@ Rules:
 - The meshes below read what all 206 runs of the button without Blender read (CUT-0); what only a Tier 3 mesh
   reads is listed with that remark.
 - The same for the records above Layer 4 (pipeline, layer_5_runtime, user_filters): there the display is a reader
-  too, and the field a reader outside this run reads (the add-on, the Blender write, a plan the run does not make,
-  a getattr or a key) is held in KEPT with the line of the reader. UNREAD_TOP names the rest under the slice that
-  removes it.
+  too, and the field a reader outside this run reads (the add-on, the Blender write, a plan the run does not make)
+  is held in KEPT under the function that reads it. UNREAD_TOP names the rest under the slice that removes it.
+- Limit of the check of those readers: it matches the name of a field in the function, not the type of the object.
 """
 
+import ast
 import sys
 from dataclasses import fields, is_dataclass, replace
 from importlib import import_module
+from pathlib import Path
 from pkgutil import iter_modules
 
 from dev.tools.scaffold_graph_debug.snapshot_io import load_source_snapshot
@@ -63,12 +65,11 @@ UNREAD = {
         "RunBridgedCornerRelation": "id patch_id",
         "SurfaceLink": "goes_on plane relation",
     },
-    # The lattice the plan does not read yet; the odd cycle and the seed of a support are read by tests alone.
+    # The lattice the plan does not read yet; the seed of a support is read by tests alone.
     "CUT-8": {
         "LatticeClosure": "angle residual",
-        "LatticeOddCycle": "line_ids relations",
         "LatticeRelation": "dihedral_kind node_id",
-        "LatticeSupport": "line_ids odd_cycle seed_line_id",
+        "LatticeSupport": "line_ids seed_line_id",
         "PatchLattice": "relations",
     },
     # Features. The height rules of user_filters read the neighbours of a bevel strip by mark for Move Wall UV Cut;
@@ -109,130 +110,84 @@ UNREAD = {
         "SurfaceModel": "id",
     },
 }
-UNREAD_COUNT = 80  # straighten-chain S2: a line of the user reads two; lattice-display S2: the skeleton, rings and defects gone with 17 fields, six more lose their last reader on the button path; dead-unread S2: five fields of layers 3-4 gone, PatchGeometryFacts.patch_id, VertexGeometryFacts.vertex_id, PatchChainGeometryFacts.patch_chain_id gone, FeatureCandidate.id left to the display; 146 of CUT-5; button-s (v6 end rule); CUT-F removed the ladder layout and the feature constraint, CUT-6 the dump with their fields; CUT-8h: Shell.id
+UNREAD_COUNT = 77  # one-caller S3: the witness of the odd cycle gone; straighten-chain S2: a line of the user reads two; lattice-display S2: the skeleton, rings and defects gone with 17 fields, six more lose their last reader on the button path; dead-unread S2: five fields of layers 3-4 gone, PatchGeometryFacts.patch_id, VertexGeometryFacts.vertex_id, PatchChainGeometryFacts.patch_chain_id gone, FeatureCandidate.id left to the display; 146 of CUT-5; button-s (v6 end rule); CUT-F removed the ladder layout and the feature constraint, CUT-6 the dump with their fields; CUT-8h: Shell.id
 
 TOP = ("pipeline", "layer_5_runtime", "user_filters")
 
-# Read by code this run does not reach: the host (cftuv/), the Blender write, a plan the cases do not make, a
-# getattr or the key of a copied record. Each line names where; a reader that is gone must take the field off.
+# Read by code this run does not reach: the host (cftuv/), the Blender write, a plan the cases do not make. Under each
+# record its readers, a file and a function, and the fields each reads: a path is relative to scaffold_core, or to the
+# repository for cftuv/ and tools/. "asdict": the function copies the whole record into the JSON of the UV graph
+# (decision of the coordinator).
 KEPT = {
-    # asked layer_5_runtime/axis_solve.py solve_axis
-    "AxisFit": "asked",
-    # already_aligned pipeline/display/uv_graph.py _constraints; edge_id pipeline/display/uv_graph.py _constraints;
-    # extension_edge_id layer_5_runtime/structural_rows.py align_rows; face_id layer_5_runtime/structural_rows.py
-    # align_rows; left pipeline/display/uv_graph.py _constraints; patch_id pipeline/display/uv_graph.py
-    # _constraints; right pipeline/display/uv_graph.py _constraints; run_id layer_5_runtime/structural_rows.py
-    # align_rows; source_vertex_id pipeline/display/uv_graph.py _constraints; vertex_id pipeline/display/uv_graph.py
-    # _constraints
-    "AxisRow": "already_aligned edge_id extension_edge_id face_id left patch_id right run_id "
-        "source_vertex_id vertex_id",
-    # unconstrained_components layer_5_runtime/axis_solve.py align_axis_rows
-    "AxisSolve": "unconstrained_components",
-    # feature_roles cftuv/scaffold_bevel.py existing_network
-    "BevelBinding": "feature_roles",
-    # context pipeline/bevel_binding.py bind_bevels
-    "BevelIndex": "context",
-    # reason layer_5_runtime/quilt_fill.py _local; uv layer_5_runtime/quilt_fill.py _local
-    "ConformalResult": "reason uv",
-    # normal_error rotation_error tree_path: the JSON of the UV graph, pipeline/display/uv_graph.py _seams (asdict of
-    # the closure, shown by Inspect UV Graph), decision of the coordinator
-    "FrameClosure": "normal_error rotation_error tree_path",
-    # axis_edges layer_5_runtime/quilt_fill.py rows; measure layer_5_runtime/quilt_fill.py place; mesh_scale
-    # layer_5_runtime/quilt_fill.py rows getattr; place pipeline/height_layout.py __call__
-    "HeightLayout": "axis_edges measure mesh_scale place",
-    # level_anchors layer_5_runtime/quilt_fill.py _fit getattr; reference_rows pipeline/height_layout.py
-    # _profile_levels; station_origin pipeline/height_layout.py uphill
-    "IslandConstraints": "level_anchors reference_rows station_origin",
-    # cell_stretch layer_5_runtime/quilt_fill.py _stable_slide; collapsed layer_5_runtime/quilt_fill.py _improved;
-    # flipped layer_5_runtime/quilt_fill.py _improved; invalid_faces layer_5_runtime/uv_quality.py valid;
-    # overlap_pairs layer_5_runtime/quilt_fill.py _improved; overlaps layer_5_runtime/quilt_fill.py _improved;
-    # source_degenerate layer_5_runtime/quilt_fill.py _source_domain; stretch_max layer_5_runtime/uv_quality.py
-    # exceeds_guide_budget; stretch_p95 layer_5_runtime/uv_quality.py improves_wall; stretch_report
-    # cftuv/scaffold_uv_operator.py _verify; stretches layer_5_runtime/quilt_fill.py _precision_target;
-    # triangle_count layer_5_runtime/uv_quality.py improves_wall; unresolved cftuv/scaffold_uv_operator.py _verify;
-    # worst_face layer_5_runtime/quilt_fill.py _fit
-    "IslandQuality": "cell_stretch collapsed flipped invalid_faces overlap_pairs overlaps "
-        "source_degenerate stretch_max stretch_p95 stretch_report stretches triangle_count "
-        "unresolved worst_face",
-    # height layer_5_runtime/relief_fill.py seed_levels; patch_id layer_5_runtime/relief_fill.py seed_levels; source
-    # layer_5_runtime/quilt_fill.py _fit p.source; vertex_id layer_5_runtime/relief_fill.py seed_levels
-    "LevelAnchor": "height patch_id source vertex_id",
-    # corner_vertex_ids cftuv/scaffold_uv_operator.py _lines; island_id layer_5_runtime/uv_transfer.py read_lines;
-    # joint_change_percent cftuv/scaffold_uv_operator.py _lines; reason layer_5_runtime/lines.py standing_lines; run_ids
-    # layer_5_runtime/lines.py held_sites; source_edge_ids cftuv/scaffold_uv_operator.py _lines
-    "LineOutcome": "corner_vertex_ids island_id joint_change_percent reason run_ids source_edge_ids",
-    # openings pipeline/seam_plan.py cycle_proposals
-    "PanelRing": "openings",
-    # reason: the JSON of the UV graph, pipeline/display/uv_graph.py build_uv_graph (asdict), decision of
-    # the coordinator
-    "PinChange": "reason",
-    # source layer_5_runtime/slit_fill.py slit_targets; source_vertex_id layer_5_runtime/strip_development.py
-    # certified_pins
-    "PinnedVertex": "source source_vertex_id",
-    # island_id pipeline/profile_rails.py apply_profile_rails; reason cftuv/scaffold_uv_operator.py _unwrap
-    "ProfileOutcome": "island_id reason",
-    # measures pipeline/profile_rails.py apply_profile_rails
-    "ProfileRailPlan": "measures",
-    # end_chains pipeline/profile_rails.py apply_profile_rails; island_id pipeline/profile_rails.py
-    # apply_profile_rails; patch_id pipeline/profile_rails.py apply_profile_rails; profile_steps
-    # pipeline/profile_rails.py apply_profile_rails; rail_steps pipeline/profile_rails.py apply_profile_rails; rows
-    # pipeline/profile_rails.py apply_profile_rails; shell_id pipeline/profile_rails.py apply_profile_rails;
-    # strongest_rail pipeline/profile_rails.py apply_profile_rails
-    "ProfileRailProposal": "end_chains island_id patch_id profile_steps rail_steps rows shell_id strongest_rail",
-    # axes cftuv/scaffold_uv_operator.py _unwrap; belt_islands cftuv/scaffold_uv_operator.py _verify; checked
-    # cftuv/scaffold_uv_operator.py _verify
-    "QuiltPlan": "axes belt_islands checked",
-    # parent_chain_id layer_5_runtime/slit_fill.py slit_targets
-    "RunConstraint": "parent_chain_id",
-    # source_vertex_id pipeline/height_layout.py _reverse_tied_supports
-    "RunEnd": "source_vertex_id",
-    # stage: the JSON of the UV graph, pipeline/display/uv_graph.py _seams (asdict), decision of the coordinator
-    "SeamDirectiveChange": "stage",
-    # chain_id layer_5_runtime/self_seams.py uv; faces layer_5_runtime/self_seams.py uv; patch_id
-    # layer_5_runtime/self_seams.py uv; slit layer_5_runtime/slit_fill.py slit_targets; source_edge_id
-    # layer_5_runtime/self_seams.py uv; vertices layer_5_runtime/self_seams.py uv
-    "SelfSeamEdge": "chain_id faces patch_id slit source_edge_id vertices",
-    # chain_id layer_5_runtime/uv_transfer.py read_self_seams; first_length layer_5_runtime/pins.py
-    # _check_self_seam_pins; second_length layer_5_runtime/pins.py _check_self_seam_pins; source_edge_id
-    # layer_5_runtime/uv_transfer.py read_self_seams; status layer_5_runtime/pins.py _check_self_seam_pins
-    "SelfSeamMeasurement": "chain_id first_length second_length source_edge_id status",
-    # axis_source_edge_ids pipeline/slope_bands.py slope_axes; centre_patch_id pipeline/slope_bands.py
-    # slope_proposals; patch_ids pipeline/slope_bands.py slope_proposals; rail_paths pipeline/seam_plan.py
-    # resolve_seams; released_chain_ids pipeline/slope_bands.py slope_proposals; split_chain_ids
-    # pipeline/slope_bands.py slope_proposals; split_source_edge_ids pipeline/slope_bands.py slope_axes;
-    # stitch_chain_ids pipeline/slope_bands.py slope_proposals; stitch_source_edge_ids pipeline/slope_bands.py
-    # slope_axes
-    "SlopeBand": "axis_source_edge_ids centre_patch_id patch_ids rail_paths released_chain_ids "
-        "split_chain_ids split_source_edge_ids stitch_chain_ids stitch_source_edge_ids",
-    # diagnostics layer_5_runtime/pins.py _open_slits; line_frame_conflicts layer_5_runtime/strip_development.py
-    # certified_pins; line_outcomes layer_5_runtime/lines.py standing_lines; node_frame_mismatches
-    # layer_5_runtime/strip_development.py certified_pins;
-    # patch_by_source_face pipeline/height_layout.py uphill; residual_max layer_5_runtime/strip_development.py
-    # certified_pins; row_diagnostics cftuv/envelope_wall_cut.py solve_rows; skeleton_issues layer_5_runtime/pins.py
-    # _check_self_seam_pins; skeleton_vertices layer_5_runtime/pins.py _check_self_seam_pins
-    "SolveResult": "diagnostics line_frame_conflicts line_outcomes node_frame_mismatches patch_by_source_face "
-        "residual_max row_diagnostics skeleton_issues skeleton_vertices",
-    # crossings pipeline/relief_stations.py add
-    "StationPlan": "crossings",
-    # source_area cftuv/scaffold_uv_operator.py _quality_warnings key; stretch_area_over_1_3
-    # cftuv/scaffold_uv_operator.py _quality_warnings key; stretch_area_over_2 tools/blender_scaffold_variants.py
-    # _run key; stretch_warning cftuv/scaffold_uv_operator.py _quality_warnings key; worst_source_area
-    # tools/blender_scaffold_variants.py _run key; worst_source_sliver cftuv/scaffold_uv_operator.py
-    # _quality_warnings key
-    "StretchReport": "source_area stretch_area_over_1_3 stretch_area_over_2 stretch_warning worst_source_area "
-        "worst_source_sliver",
-    # chains cftuv/envelope_wall_records.py describe; faces cftuv/envelope_wall_records.py describe; mesh_id
-    # cftuv/envelope_wall_records.py describe; patch_chains cftuv/envelope_wall_records.py describe; patches
-    # cftuv/envelope_wall_records.py describe
-    "StructuralIdentity": "chains faces mesh_id patch_chains patches",
-    # contacts pipeline/wall_belts.py wall_belt_islands; cut pipeline/wall_belts.py wall_belt_islands; inner_members
-    # pipeline/wall_belts.py wall_belt_islands; inner_rails pipeline/wall_belts.py wall_belt_islands; members
-    # pipeline/wall_belts.py wall_belt_islands; rails pipeline/wall_belts.py wall_belt_islands
-    "WallBelt": "contacts cut inner_members inner_rails members rails",
-    # chain_id cftuv/envelope_wall_records.py describe; context cftuv/envelope_wall_records.py describe; result
-    # cftuv/envelope_wall_cut.py _plan; wall_chain_ids cftuv/envelope_wall_records.py describe; wall_patch_ids
-    # cftuv/envelope_wall_records.py describe
-    "WallCutPlan": "chain_id context result wall_chain_ids wall_patch_ids",
+    "AxisFit": {"layer_5_runtime/axis_solve.py solve_axis": "asked"},
+    "AxisRow": {"layer_5_runtime/structural_rows.py align_rows": "extension_edge_id face_id run_id",
+                "pipeline/display/uv_graph.py _constraints": "already_aligned edge_id left patch_id right "
+                                                             "source_vertex_id vertex_id"},
+    "AxisSolve": {"layer_5_runtime/axis_solve.py align_axis_rows": "unconstrained_components"},
+    "BevelBinding": {"cftuv/scaffold_bevel.py existing_network": "feature_roles"},
+    "BevelIndex": {"pipeline/bevel_binding.py bind_bevels": "context"},
+    "ConformalResult": {"layer_5_runtime/quilt_fill.py _local": "reason uv"},
+    "FrameClosure": {"pipeline/display/uv_graph.py _seams asdict": "normal_error rotation_error tree_path"},
+    "HeightLayout": {"layer_5_runtime/quilt_fill.py refine_quilts": "axis_edges measure mesh_scale",
+                     "pipeline/height_layout.py __call__": "place"},
+    "IslandConstraints": {"layer_5_runtime/quilt_fill.py _fit": "level_anchors",
+                          "pipeline/height_layout.py _profile_levels": "reference_rows",
+                          "pipeline/height_layout.py make_height_layout": "station_origin"},
+    "IslandQuality": {"cftuv/scaffold_uv_operator.py _verify": "stretch_report unresolved",
+                      "layer_5_runtime/quilt_fill.py _fit": "worst_face",
+                      "layer_5_runtime/quilt_fill.py _improved": "collapsed flipped overlap_pairs overlaps",
+                      "layer_5_runtime/quilt_fill.py _precision_target": "stretches",
+                      "layer_5_runtime/quilt_fill.py _source_domain": "source_degenerate",
+                      "layer_5_runtime/quilt_fill.py _stable_slide": "cell_stretch",
+                      "layer_5_runtime/uv_quality.py exceeds_guide_budget": "stretch_max",
+                      "layer_5_runtime/uv_quality.py improves_wall": "stretch_p95 triangle_count",
+                      "layer_5_runtime/uv_quality.py valid": "invalid_faces"},
+    "LevelAnchor": {"layer_5_runtime/quilt_fill.py _fit": "source",
+                    "layer_5_runtime/relief_fill.py seed_levels": "height patch_id vertex_id"},
+    "LineOutcome": {"cftuv/scaffold_uv_operator.py _lines": "corner_vertex_ids joint_change_percent source_edge_ids",
+                    "layer_5_runtime/lines.py held_sites": "run_ids",
+                    "layer_5_runtime/lines.py standing_lines": "reason",
+                    "layer_5_runtime/uv_transfer.py read_lines": "island_id"},
+    "PanelRing": {"pipeline/seam_plan.py cycle_proposals": "openings"},
+    "PinChange": {"pipeline/display/uv_graph.py build_uv_graph asdict": "reason"},
+    "PinnedVertex": {"layer_5_runtime/slit_fill.py slit_targets": "source",
+                     "layer_5_runtime/strip_development.py certified_pins": "source_vertex_id"},
+    "ProfileOutcome": {"cftuv/scaffold_uv_operator.py _unwrap": "reason",
+                       "pipeline/profile_rails.py apply_profile_rails": "island_id"},
+    "ProfileRailPlan": {"pipeline/profile_rails.py apply_profile_rails": "measures"},
+    "ProfileRailProposal": {"pipeline/profile_rails.py apply_profile_rails": "end_chains island_id patch_id "
+                                                                             "profile_steps rail_steps rows shell_id "
+                                                                             "strongest_rail"},
+    "QuiltPlan": {"cftuv/scaffold_uv_operator.py _unwrap": "axes",
+                  "cftuv/scaffold_uv_operator.py _verify": "belt_islands checked"},
+    "RunConstraint": {"layer_5_runtime/slit_fill.py slit_targets": "parent_chain_id"},
+    "RunEnd": {"pipeline/height_layout.py _reverse_tied_supports": "source_vertex_id"},
+    "SeamDirectiveChange": {"pipeline/quilt_plan.py _unsaid": "stage"},
+    "SelfSeamEdge": {"layer_5_runtime/self_seams.py measure_self_seams": "chain_id faces patch_id source_edge_id "
+                                                                         "vertices",
+                     "layer_5_runtime/slit_fill.py slit_targets": "slit"},
+    "SelfSeamMeasurement": {"layer_5_runtime/pins.py _check_self_seam_pins": "first_length second_length status",
+                            "layer_5_runtime/uv_transfer.py read_self_seams": "chain_id source_edge_id"},
+    "SlopeBand": {"pipeline/seam_plan.py resolve_seams": "rail_paths",
+                  "pipeline/slope_bands.py slope_axes": "axis_source_edge_ids split_source_edge_ids "
+                                                        "stitch_source_edge_ids",
+                  "pipeline/slope_bands.py slope_proposals": "centre_patch_id patch_ids released_chain_ids "
+                                                             "split_chain_ids stitch_chain_ids"},
+    "SolveResult": {"cftuv/envelope_wall_cut.py solve_rows": "row_diagnostics",
+                    "layer_5_runtime/lines.py standing_lines": "line_outcomes",
+                    "layer_5_runtime/pins.py _check_self_seam_pins": "skeleton_issues skeleton_vertices",
+                    "layer_5_runtime/pins.py _open_slits": "diagnostics",
+                    "layer_5_runtime/strip_development.py certified_pins": "line_frame_conflicts "
+                                                                           "node_frame_mismatches residual_max",
+                    "pipeline/height_layout.py make_height_layout": "patch_by_source_face"},
+    "StationPlan": {"pipeline/relief_stations.py _pins": "crossings"},
+    "StretchReport": {"cftuv/scaffold_uv_operator.py _quality_warnings": "source_area stretch_area_over_1_3 "
+                                                                         "stretch_warning worst_source_sliver",
+                      "tools/blender_scaffold_variants.py _run": "stretch_area_over_2 worst_source_area"},
+    "StructuralIdentity": {"cftuv/envelope_wall_records.py describe": "chains faces mesh_id patch_chains patches"},
+    "WallBelt": {"pipeline/wall_belts.py wall_belt_islands": "contacts cut inner_members inner_rails members rails"},
+    "WallCutPlan": {"cftuv/envelope_wall_cut.py _plan": "result",
+                    "cftuv/envelope_wall_records.py describe": "chain_id context wall_chain_ids wall_patch_ids"},
 }
 
 UNREAD_TOP = {
@@ -341,10 +296,42 @@ def test_every_field_above_layer_4_has_a_reader_or_a_slice_that_removes_it(monke
     monkeypatch.undo()
     assert len(records) > 40 and len(reads) > 100  # a list or a run that is empty passes nothing
     unread = {(name, f.name) for name, kind in records.items() for f in fields(kind)} - reads
-    kept = [(name, field) for name, row in KEPT.items() for field in row.split()]
+    kept = [(name, field) for name, readers in KEPT.items() for row in readers.values() for field in row.split()]
     listed = [(name, field) for group in UNREAD_TOP.values() for name, row in group.items() for field in row.split()]
     assert len(kept) == len(set(kept)) == KEPT_COUNT and len(listed) == len(set(listed)) == UNREAD_TOP_COUNT
     assert not set(kept) & set(listed), f"held and unread at once: {sorted(set(kept) & set(listed))}"
     assert not unread - set(kept) - set(listed), f"nobody reads them: {sorted(unread - set(kept) - set(listed))}"
     assert not (set(kept) | set(listed)) - unread, \
         f"read or gone, take them off: {sorted((set(kept) | set(listed)) - unread)}"
+
+
+def _named_reads(function):
+    """What a function reads by name: `.field`, `x["field"]`, `x.get("field")`, `getattr(x, "field")`; or `asdict`."""
+    for node in ast.walk(function):
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
+            yield node.attr
+        elif isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load) and isinstance(node.slice, ast.Constant):
+            yield node.slice.value
+        elif isinstance(node, ast.Call):
+            called = getattr(node.func, "id", getattr(node.func, "attr", None))
+            if called == "asdict":
+                yield called
+            elif called in ("get", "getattr"):
+                yield from (a.value for a in node.args if isinstance(a, ast.Constant))
+
+
+def test_every_kept_field_is_read_by_the_function_named_for_it():
+    core, functions, checked = Path(__file__).resolve().parents[1], {}, 0
+    for record, readers in KEPT.items():
+        for reader, row in readers.items():
+            path, name, *copied = reader.split()
+            if path not in functions:
+                root = core.parents[1] if path.startswith(("cftuv/", "tools/")) else core
+                functions[path] = [f for f in ast.walk(ast.parse((root / path).read_text(encoding="utf-8")))
+                                   if isinstance(f, ast.FunctionDef)]
+            found = [f for f in functions[path] if f.name == name]
+            assert len(found) == 1, f"{record}: {len(found)} functions {name} in {path}"
+            missing = set(copied or row.split()) - set(_named_reads(found[0]))
+            assert not missing, f"{record}: {path} {name} does not read {sorted(missing)}"
+            checked += len(row.split())
+    assert checked == KEPT_COUNT
