@@ -11,36 +11,7 @@ Allowed:
 - Pipeline relation-building integration
 - Diagnostics and G3 synthetic tests
 
-Forbidden in G3:
-
-- Layer 4 Feature Grammar
-- Layer 5 Runtime/Solve
-- FeatureRule / FeatureCandidate / FeatureInstance / FeatureConstraint
-- UV transfer
-- Blender UI package
-
-## G3 package tree
-
-These core implementation directories are allowed in G3:
-
-```text
-scaffold_core/core/
-scaffold_core/layer_0_source/
-scaffold_core/layer_1_topology/
-scaffold_core/layer_2_geometry/
-scaffold_core/layer_3_relations/
-scaffold_core/pipeline/
-scaffold_core/tests/
-```
-
-Forbidden future directories:
-
-```text
-scaffold_core/layer_4_features/
-scaffold_core/layer_5_runtime/
-scaffold_core/api/
-scaffold_core/ui/
-```
+Layer 3 imports neither Layer 4 nor Layer 5 (`docs/agent_rules/import_boundaries.md`).
 
 ## Layer 3 Relations
 
@@ -48,7 +19,6 @@ Implemented:
 
 - G3a - PatchAdjacency / DihedralKind / RelationSnapshot
 - G3b1 - PatchChain incidence queries
-- G3b2 - conservative ChainContinuationRelation
 - G3c0 - ChainDirectionalRun
 - G3c1 - PatchChainDirectionalEvidence
 - G3c6 - LoopCorner v0
@@ -56,11 +26,7 @@ Implemented:
 - RunEndpointJunction (G0 DD-44)
 - MeshLattice (G0 DD-56)
 
-Deferred:
-
-- WorldOrientation
-- Layer 4 Feature Grammar
-- Layer 5 Runtime / Solve
+Deferred: WorldOrientation (G0 DD-11).
 
 The records of G3c2-G3c5 and G3c7-G3c11 (direction classes, endpoint samples,
 the scaffold graph and its continuity evidence) and the direction families were
@@ -91,75 +57,6 @@ These are evidence or derived relation records; they are not Layer 1 topology.
 
 G3b1 implements PatchChain incidence queries as derived views over Vertex.
 It does not implement disk-cycle ordering.
-It does not implement ChainContinuationRelation.
-
-## G3b2 — Conservative ChainContinuationRelation
-
-Scope:
-- Define continuation relations at topology vertices.
-- Use G3b1 PatchChain incidence queries as input.
-- Implement conservative TERMINUS / SPLIT first.
-- SMOOTH / TURN are allowed only for trivial synthetic fixtures in Task E.
-- Do not solve OQ-11.
-- Do not create WorldOrientation.
-- Do not mutate or re-id Layer 1 Chains.
-
-Concept:
-
-```text
-At this Vertex, does this PatchChain continue into another PatchChain?
-```
-
-Conservative kinds for Task E:
-
-```text
-TERMINUS:
-  A PatchChain reaches a Vertex and has no safe continuation candidate.
-
-SPLIT:
-  A PatchChain reaches a Vertex and multiple continuation candidates exist,
-  but G3b2 cannot choose one safely.
-
-SMOOTH:
-  Deferred by default.
-  Task E may support only on trivial synthetic fixtures where geometry is unambiguous.
-
-TURN:
-  Deferred by default.
-  Task E may support only on trivial synthetic fixtures where geometry is unambiguous.
-```
-
-G3b2 conservative implementation must prefer TERMINUS/SPLIT over false
-SMOOTH/TURN.
-
-Proposed future model contract for Task E:
-
-```python
-@dataclass(frozen=True)
-class ChainContinuationRelation:
-    vertex_id: VertexId
-    source_patch_chain_id: PatchChainId
-    target_patch_chain_id: PatchChainId | None
-    kind: ContinuationKind
-    confidence: float
-    evidence: tuple[Evidence, ...] = ()
-```
-
-Notes:
-- `target_patch_chain_id = None` for TERMINUS.
-- SPLIT is represented as one relation from the source use with no selected
-  target. Candidate count is retained in evidence.
-- No ContinuationId is required in the first implementation.
-- RelationSnapshot may store continuations as a tuple.
-
-Acceptance for Task E:
-1. Continuation relations derive from Layer 1 + Layer 2 + G3b1 incidence only.
-2. TERMINUS is produced when no safe target exists.
-3. SPLIT is produced when multiple candidates exist.
-4. SMOOTH / TURN are absent or fixture-only.
-5. No Layer 1 Chain identity changes.
-6. No H/V, WALL/FLOOR/SLOPE, Feature, Runtime, UV, or Solve terms.
-7. Tests cover simple terminus, ambiguous split, non-manifold ambiguity, and skipped full-continuation policy.
 
 ## G3c0 - Chain directional refinement view
 
