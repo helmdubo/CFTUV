@@ -22,7 +22,7 @@ class _Rows(list):
 
 
 class _Child(_Object):
-    mode, library, is_editable = "OBJECT", None, True
+    mode, library, override_library, is_editable = "OBJECT", None, None, True
     material_slots, modifiers = (NS(link="DATA"),), ()
 
     def get(self, key):
@@ -43,7 +43,7 @@ class _Objects(_Registry):
 
 
 class _Data(dict):
-    library, is_editable, use_fake_user, animation_data = None, True, False, None
+    library, override_library, is_editable, use_fake_user, animation_data = None, None, True, False, None
 
     def __init__(self, name):
         self.name = name
@@ -61,7 +61,7 @@ def case(rebind, monkeypatch):
     s.source.data.edges = ()  # The Mesh is stale until the Edit Mode native press.
     s.source.data.users = 1
     for item in (s.source, s.source.data):
-        item.library, item.is_editable = None, True
+        item.library, item.override_library, item.is_editable = None, None, True
     s.panel = NS(offset=0.02, material_name="Wall trim", rim_cleanup="OFF", face_side="BOTH")
     s.context = NS(scene=NS(hotspotuv_settings=s.settings, hotspotuv_decal_mesh=s.panel))
     s.binding = {"domain": "EDGE", "keys": [[11, 12]]}

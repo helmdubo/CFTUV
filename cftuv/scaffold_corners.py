@@ -61,7 +61,7 @@ def _read_mesh(api, obj):
 
 
 def _read(api, obj, up=None):
-    """The corners of the mesh, how many bevels are not among them, and the notes. A corner is (fold, lean, the indices of its
+    """The corners of the mesh, how many bevels are refused, and the notes. A corner is (fold, lean, the indices of its
     edges, the indices of the faces of its bevel): one of the two is empty. up asks where its level side looks. A closed part
     without seams blocks Unwrap, not this: the seams of the other parts still answer.
     """
@@ -76,8 +76,7 @@ def _read(api, obj, up=None):
     beveled = [(fold, lean, (), [int(face[1:]) for face in faces])
                for fold, lean, _, faces in api.bevel_corners(*mesh, up=up)]
     known = {face for *_, faces in beveled for face in faces}
-    unread = sum(not strip <= known for strip in found) + sum(fold == "UNDEFINED" for fold, *_ in beveled)
-    return sharp + beveled, unread, notes
+    return sharp + beveled, sum(not strip <= known for strip in found), notes
 
 
 def _read_faces(api, obj):
@@ -127,10 +126,11 @@ def _meshes(context, kind, extend, read, count, notes):
         bmesh.update_edit_mesh(obj.data, loop_triangles=False, destructive=False)
 
 
-def _report(said, kind, count, left, notes):
-    """What is said of a press, in one line, and the level."""
+def _report(said, kind, count, left, notes, sharp=False):
+    """What is said of a press, in one line, and the level. sharp: the seams of every bevel not read answer as corners."""
     if count["unread"]:
-        said.append(f"{count['unread']} bevel{'s' * (count['unread'] != 1)} not read")
+        s, their = ("", "its") if count["unread"] == 1 else ("s", "their")
+        said.append(f"{count['unread']} bevel{s} not read" + f": {their} seams answer as Sharp" * sharp)
     left = [f"{count[name]} {name}" for name in left if count[name]]
     if left:
         said.append(f"{kind.capitalize()}s not selected: " + ", ".join(left))
@@ -145,6 +145,7 @@ def _select(context, side, direction, facing, edges, extend):
     for obj, bm, corners in _meshes(context, kind, extend, lambda *mesh: _read(*mesh, up), count, notes):
         rest = {edge for edge in bm.edges if edge.seam and len(edge.link_faces) > 1}
         for fold, lean, row, faces in corners:
+            count["without two walls"] += fold == "UNDEFINED" and bool(faces)
             row = [bm.edges[i] for i in row if bm.edges[i].is_manifold]  # of three or more faces no two are the sides
             rest.difference_update(row)
             row += [bm.faces[i] for i in faces]
@@ -167,7 +168,10 @@ def _select(context, side, direction, facing, edges, extend):
             f"{'' if up is None else f' facing {facing.lower()}'}, {count['selected']} {kind}{'s' * (count['selected'] != 1)}"]
     if count["other"]:
         said.append(f"{count['other']} more with Edges: {'Sharp' if beveled else 'Beveled'}")
-    return _report(said, kind, count, (inclined, "neither up nor down", "not measured", "inside one patch", "hidden"), notes)
+    refused = count["unread"]
+    count["unread"] += count["without two walls"]
+    left = (inclined, "neither up nor down", "not measured", "inside one patch", "hidden")
+    return _report(said, kind, count, left, notes, sharp=count["unread"] == refused)
 
 
 def _select_sides(context, kind, read, side, left, extend):
@@ -227,7 +231,7 @@ class HOTSPOTUV_OT_SelectCorners(_Press, bpy.types.Operator):
         ("UP", "Up", "Its level side looks up: the floor at a wall, the top of a ledge"),
         ("DOWN", "Down", "Its level side looks down: the ceiling at a wall, the underside of a ledge")))
     edges: bpy.props.EnumProperty(name="Edges", default="SHARP", items=(
-        ("SHARP", "Sharp", "The two walls meet at one seam. A bevel that was not read answers here, by each of its seams"),
+        ("SHARP", "Sharp", "The two walls meet at one seam. A bevel that was refused or not found answers here, by each of its seams"),
         ("BEVELED", "Beveled", "A bevel stands between the two walls: its faces are selected")))
     extend: _EXTEND
 

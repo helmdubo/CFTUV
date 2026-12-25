@@ -3,8 +3,8 @@ Layer: pipeline
 
 Rules:
 - The answer to a question of the user: which corners at the seams are outer or inner, upright or level, which faces look
-  up, down, aside or are slopes, which free edges are the top or the bottom of a surface. Read from Layers 1-3 and the
-  bound bevels for a command that selects; stored nowhere.
+  up, down, aside or are slopes, which free edges are the top or the bottom of a surface. Read from the seam marks of
+  Layer 0, Layers 1-3 and the bound bevels for a command that selects; stored in no record.
 - No cut, quilt, pin or UV depends on it: no module of the core imports this one.
 - Each edge of a seam answers for itself: what is not measured says so; an edge of three or more faces is the command's
   to name. A corner cut off by a bevel answers by the pairs of opposite edges of the strip, its seams are no corners.
@@ -99,7 +99,8 @@ def bevel_turns(
     context: PipelineContext, transitions: Sequence[BevelTransition],
 ) -> tuple[tuple[tuple[float | None, Vector3], ...], ...]:
     """For every bevel strip, at each pair of its opposite edges: the turn from wall to wall in radians, convex > 0, None
-    where it is not measured, and the direction of the corner. A strip without two walls has no pairs.
+    where it is not measured, and the direction of the corner. A strip without two walls has no pairs. One that cannot be
+    sewn, its wall goes on around its free end, has them.
 
     The turn is walked, wall, bevel, wall: half a turn, the round end of a thin wall, keeps its side.
     """
@@ -112,7 +113,8 @@ def bevel_turns(
     found = []
     for strip in transitions:
         turns = []
-        for a, b in strip.stations if strip.supported else ():
+        pairs = tuple(zip(strip.strip.rail_a, strip.strip.rail_b, strict=True))
+        for a, b in pairs if all(side.neighbor for pair in pairs for side in pair) else ():
             (first, back, start), (last, along, end) = sides[a.use.id, a.edge_id], sides[b.use.id, b.edge_id]
             axis = normalize(subtract(along, back))
             across = signed_dihedral(first, last, axis) if first and last else None
@@ -137,12 +139,12 @@ def bevel_corners(
     for strip, turns in zip(transitions, bevel_turns(context, transitions)):
         reading, answers = strip.strip.reading, [
             _answer(turn, 0., axis, to_scene, up, [walls[side.use.id, side.edge_id] for side in pair])
-            for (turn, axis), pair in zip(turns, strip.stations)]
+            for (turn, axis), *pair in zip(turns, strip.strip.rail_a, strip.strip.rail_b)]
         rows = _rows(answers, reading.is_closed)
         if rows and isinstance(reading, PatchQuadLadderReading):
             columns = {edge: faces for rail in (reading.rail_a_source_edge_ids, reading.rail_b_source_edge_ids)
                        for edge, faces in zip(rail, reading.columns)}
-            found += [(*answer, strip, tuple(f for i in row for f in columns[strip.stations[i][0].edge_id]))
+            found += [(*answer, strip, tuple(f for i in row for f in columns[strip.strip.rail_a[i].edge_id]))
                       for answer, row in rows]
         else:
             answer = rows[0][0] if len(rows) == 1 else (DihedralKind.UNDEFINED, None)

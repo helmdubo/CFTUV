@@ -195,7 +195,7 @@ def test_select_corners_binds_the_bevels_and_asks_nothing_about_joins(host, conf
     vars(api).update(read=Mock(return_value=mesh), bevel_index=Mock(), bind_bevels=bind, prepare_quilts=Mock(),
                      passes=create_autospec(api.passes), corners=create_autospec(api.corners, return_value=()),
                      bevel_corners=create_autospec(api.bevel_corners, return_value=()),
-                     relations=create_autospec(api.relations, return_value=_record(patch_quad_ladder_relations=())),
+                     adjacencies=create_autospec(api.adjacencies, return_value=("adjacencies",)),
                      ladders=create_autospec(api.ladders, return_value=("ladders",)))
     api.passes.run_pass_0.side_effect = topology
     obj = ctx.active_object
@@ -213,7 +213,8 @@ def test_select_corners_binds_the_bevels_and_asks_nothing_about_joins(host, conf
     assert [b.strips for b in api.corners.call_args.args[2:]] == [tuple(
         frozenset({f}) for f in ("f0", "f2") if f not in refused)] * bool(laid[-1])
     assert api.corners.call_args.args[0].source_snapshot is sources[-1]
-    assert api.corners.call_args.args[0].relation_snapshot.patch_quad_ladder_relations == ("ladders",)
+    assert vars(api.corners.call_args.args[0].relation_snapshot) == {  # a reader of another relation fails, it is not empty
+        "patch_adjacencies": ("adjacencies",), "patch_quad_ladder_relations": ("ladders",)}
     for joins in (api.passes.prepare_inferred_joins, api.passes.run_pass_1_relations, api.prepare_quilts):
         joins.assert_not_called()
 

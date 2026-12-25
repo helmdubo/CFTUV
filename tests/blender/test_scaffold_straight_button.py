@@ -286,6 +286,40 @@ def exactly_the_selected_edges():
     assert said(mesh) == sorted(chosen)
 
 
+def clear_after_an_edit():
+    """The mesh does not have an edit of Edit Mode yet, and its edges have other numbers there. Clear means the edges on the screen."""
+    clear = lambda: bpy.ops.hotspotuv.scaffold_straight("EXEC_DEFAULT", False, clear=True)
+    mesh = mesh_of(walls(), sheet()).data
+    pick(TOP)
+    press()
+    bpy.ops.mesh.select_all(action="SELECT")
+    assert bpy.ops.mesh.subdivide() == {"FINISHED"}
+    bpy.ops.mesh.select_all(action="SELECT")
+    bm = bmesh.from_edit_mesh(mesh)
+    assert sum(edge[bm.edges.layers.bool[NAME]] for edge in bm.edges) == 2 * len(TOP) and len(mesh.edges) < len(bm.edges)
+    assert clear() == {"FINISHED"}
+    bpy.ops.object.mode_set(mode="OBJECT")
+    assert said(mesh) == []
+    # A face of another column goes, and with it an edge before the called one.
+    for called in MODES:
+        mesh = mesh_of(walls(), sheet()).data
+        edge, = edges_of(mesh, [TOP[6]])
+        mesh.attributes.new(NAME, "BOOLEAN", "EDGE").data[edge].value = True
+        pick([])
+        bm = bmesh.from_edit_mesh(mesh)
+        bmesh.ops.delete(bm, geom=[face for face in bm.faces if {*TOP[1]} <= {v.index for v in face.verts}], context="FACES")
+        word, = [e for e in bm.edges if e[bm.edges.layers.bool[NAME]]]
+        assert [*bm.edges].index(word) != edge
+        bpy.ops.mesh.select_all(action="SELECT")
+        word.select_set(called)
+        try:
+            assert clear() == {"FINISHED"} and called
+        except RuntimeError as exc:
+            assert not called and "LINE_NO_WORD no selected edge is called straight" in str(exc), exc
+        bpy.ops.object.mode_set(mode="OBJECT")
+        assert len(said(mesh)) == (not called)
+
+
 def the_active_attribute_stays():
     """Edit Mode counts the attributes in another way, and the word comes among them."""
     mine = [("points", "FLOAT", "POINT"), ("edges", "INT", "EDGE"), ("faces", "BOOLEAN", "FACE"), ("corners", "FLOAT_COLOR", "CORNER"), ("late", "FLOAT", "POINT")]
@@ -883,6 +917,7 @@ def run():
     the_move_names_every_line_that_it_did_not_lay()
     the_buttons_of_the_panel()
     exactly_the_selected_edges()
+    clear_after_an_edit()
     the_active_attribute_stays()
     an_edge_without_length()
     one_mesh_at_a_time()

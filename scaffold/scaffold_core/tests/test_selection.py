@@ -404,6 +404,20 @@ def test_a_bevel_without_two_walls_is_not_measured_and_its_seams_are_no_sharp_co
     assert [row[:2] for row in _answers(open_, bound=(context, alone))] == [(OUTER, UPRIGHT)]
 
 
+def test_a_bevel_ends_inside_its_wall():
+    # The wall goes on around the free end, without a seam: a side of the bevel and its end are one Chain.
+    source = _post([(-2., 0.), (0., 0.), (1., 1.), (1., 3.)])[0].source_snapshot
+    points = {k: v.position for k, v in source.vertices.items()}
+    laid = (*((f"p{i}_{j}", f"p{i}_{j + 1}") for i in (1, 2) for j in (0, 1)), ("p1_2", "p2_2"))
+    roofed = _mesh("roofed", points, [*(f.vertex_ids for f in source.faces.values()), ("p0_2", "p1_2", "p2_2", "p3_2")], laid)
+    edge = {frozenset(e.vertex_ids): k for k, e in roofed.edges.items()}
+    context = _read(roofed)
+    binding = bind_bevels(context, strips=(frozenset(("f0", "f1")),), junctions=(), contacts=(), rails=(("OPEN", *(
+        tuple(edge[frozenset(pair)] for pair in side) for side in (laid[:2], laid[2:4], (("p1_0", "p2_0"),), laid[4:]))),))
+    assert not bevel_transitions(context, binding)[0].supported  # it cannot be sewn, and it is a corner all the same
+    assert [row[:2] + row[3:] for row in bevel_corners(context, SCENE, binding)] == [(OUTER, UPRIGHT, ("f0", "f1"))]
+
+
 @pytest.mark.parametrize("laid", (False, True), ids=("a seam", "a border"))
 def test_the_seam_at_the_free_end_of_a_bevel_answers_and_a_border_laid_there_does_not(laid):
     # A chamfered post under a roof: the seam of the roof goes on over the end of the bevel.

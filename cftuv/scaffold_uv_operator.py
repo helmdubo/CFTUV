@@ -5,6 +5,7 @@ import re
 from array import array
 from dataclasses import asdict, replace
 from math import atan2, degrees, fsum, isfinite
+from types import SimpleNamespace
 
 import bpy
 from mathutils import Vector
@@ -94,10 +95,10 @@ def _relations(context, api, roles, warnings, review=None, source=None, joins=Tr
         base = _checked(api.passes.run_pass_1_relations(first))
     else:
         first = api.passes.run_pass_0(source)
-        # Pass 1 without the lattice of the mesh, a third of the time: no bevel is bound by it.
-        relations = api.relations(first.topology_snapshot, first.geometry_facts)
-        ladders = api.ladders(first.topology_snapshot, source)
-        base = replace(first, relation_snapshot=replace(relations, patch_quad_ladder_relations=ladders))
+        # Of Pass 1 what binds a bevel and measures a corner, and nothing empty: a reader of another relation fails here.
+        base = replace(first, relation_snapshot=SimpleNamespace(
+            patch_adjacencies=api.adjacencies(first.topology_snapshot, first.geometry_facts),
+            patch_quad_ladder_relations=api.ladders(first.topology_snapshot, source)))
     if roles is None:
         return base, "", None
     binding = review.bind(api, base) if review else scaffold_bevel.bind(api, base, roles)
