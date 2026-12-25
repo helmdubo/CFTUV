@@ -509,7 +509,7 @@ def test_the_faces_of_a_bevel_are_a_part_of_its_corner_and_no_slopes():
 
 def _looking(source, to_scene=SCENE, bound=None):
     """The number of the corners by fold: those whose level side looks up, those that look down, those with neither. The
-    corners through a bevel are counted too. What is no level corner answers as it does when nobody asks."""
+    corners through a bevel are counted too. What is no level corner or is not measured answers as it does when nobody asks."""
     context, binding = bound or (_read(source), NO_BEVELS)
 
     def rows(up):
@@ -520,7 +520,8 @@ def _looking(source, to_scene=SCENE, bound=None):
              + [Counter(row[:2] for row in rows(True))[fold, None]] for fold in (OUTER, INNER)}
     for up in (True, False):
         asked = Counter(row[:2] for row in rows(up))
-        assert all(asked[kind] == n for kind, n in every.items() if kind[0] and kind[1] in (UPRIGHT, INCLINED))
+        assert all(asked[kind] == n for kind, n in every.items() if kind[0] is DihedralKind.UNDEFINED
+                   or kind[0] and kind[1] in (UPRIGHT, INCLINED))
         assert [asked[fold, None] for fold in found] == [neither for *_, neither in found.values()]
     assert all(sum(found[fold]) == every[fold, LEVEL] for fold in found)
     return found
@@ -550,6 +551,12 @@ def test_a_level_corner_looks_where_its_level_side_does(source, outer, inner):
 def test_a_floor_that_lies_level_in_the_scene_alone_is_a_level_side():
     slope = _sheared(z=30.)
     assert _looking(slope)[OUTER] == [0, 0, 4] and _looking(slope, (*SCENE[:2], (0., 0., .1)))[OUTER] == [4, 4, 0]
+
+
+def test_a_corner_that_is_not_measured_is_named_whichever_way_is_asked():
+    turned_lid = _cube(faces=[FACES[0], FACES[1][::-1], *FACES[2:]])
+    assert Counter(row[:2] for row in _answers(turned_lid))[DihedralKind.UNDEFINED, LEVEL] == 4
+    assert _looking(turned_lid) == {OUTER: [0, 4, 0], INNER: [0, 0, 0]}
 
 
 def test_the_edge_of_a_card_looks_neither_up_nor_down():

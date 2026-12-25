@@ -47,7 +47,7 @@ def _answer(turn: float | None, error: float, direction: Vector3, to_scene: Sequ
     """(fold, lean) of one edge or one pair between two sides with these normals, see `seam_corners`."""
     fold = DihedralKind.UNDEFINED if turn is None else classify_dihedral(turn, error)
     lean = _lean(_turned(direction, to_scene))[0]
-    if up is not None and lean is RunCornerKind.RIGHT:
+    if up is not None and lean is RunCornerKind.RIGHT and fold is not DihedralKind.UNDEFINED:
         rows = _normals_to_scene(to_scene)
         looks = {rises for side, rises in (_lean(_turned(n, rows)) for n in sides if n) if side is RunCornerKind.STRAIGHT}
         if looks != {up}:
