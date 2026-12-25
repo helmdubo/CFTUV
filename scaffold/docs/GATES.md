@@ -42,6 +42,3 @@
 - `tools/blender_scaffold_facade.py` и `blender_scaffold_variants.py`: KeyError на квилте из плоских граней (на самом фасаде первый зелёный).
 
 ## Гейты
-
-- ACTIVE · straighten-keep-u · ветка claude/gate-straighten-keep-u · gates/straighten-keep-u.md · Straighten Edges не двигает вершины вдоль прямой
-- NEXT · select-faces · ветка claude/gate-select-faces · gates/select-faces.md · Select берёт полы, стены, скаты и свободные края; у горизонтальных углов есть верх и низ

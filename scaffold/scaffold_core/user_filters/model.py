@@ -120,6 +120,7 @@ class LineDirective:
 
     patch_chain_id: PatchChainId
     source_edge_ids: tuple[SourceEdgeId, ...]
+    upright_run_ids: tuple[str, ...] = ()  # of the same patch, by the up axis: Layer 5 may ask which side stands, not where up is
 
 
 @dataclass(frozen=True)
