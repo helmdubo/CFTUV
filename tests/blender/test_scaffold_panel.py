@@ -708,7 +708,7 @@ def _buttons(mesh):
     previous = _maps(mesh)[button_maps[0]][2]
     mesh.uv_layers.active_index = 1
     strength = mesh.attributes.new(bf.FACE_STRENGTH_ATTRIBUTE, "INT", "FACE")
-    values = (0,) + (bf.FACE_STRENGTH_STRONG,) * (len(mesh.polygons) - 1)
+    values = (0,) + (16384,) * (len(mesh.polygons) - 1)
     strength.data.foreach_set("value", values)
     with patch.object(api, "read", wraps=api.read) as read, patch.object(bridge, "_scaffold", return_value=api):
         assert bpy.ops.hotspotuv.unwrap_scaffold(straighten_strips=False) == {"FINISHED"}

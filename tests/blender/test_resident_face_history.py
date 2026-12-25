@@ -13,7 +13,7 @@ assert REPO_ROOT == ROOT
 import test_resident_history_blender as history
 import test_bevel_faces_build as bevel
 from cftuv import envelope_resident_history as restore
-from cftuv.bevel_faces import BOTH, FACE_STRENGTH_ATTRIBUTE, FACE_STRENGTH_WEAK, INWARD, OUTWARD, STRIP_BOUNDARIES
+from cftuv.bevel_faces import BOTH, FACE_STRENGTH_ATTRIBUTE, INWARD, OUTWARD, STRIP_BOUNDARIES
 from cftuv.bevel_faces_blender import FaceBuildV1
 from cftuv.bevel_wings import MESH_PROPERTY, SEGMENT_ATTRIBUTE
 
@@ -92,7 +92,7 @@ def _reject_modified_step(controller, side):
             index = min(controller.width_build.analysis_bundle.face.build.plan.selected)
             strength = source.data.attributes[FACE_STRENGTH_ATTRIBUTE].data[index]
             original = strength.value
-            strength.value = 0 if original else FACE_STRENGTH_WEAK
+            strength.value = 0 if original else -16384
             history.live.reconcile_after_history()
             assert "BEVEL_ROLES_CHANGED_REBUILD" in controller.width_live.status_text, controller.width_live.status_text
             strength.value = original

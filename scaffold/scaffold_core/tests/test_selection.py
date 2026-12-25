@@ -479,6 +479,26 @@ def test_the_seam_at_the_free_end_of_a_bevel_answers_and_a_border_laid_there_doe
         (OUTER, LEVEL, edge[f"p{i}_2", f"p{i + 1}_2"]) for i in range(3) if i != 1 or not laid}
 
 
+@pytest.mark.parametrize("parted", (True, False), ids=("two strips", "a strip and a wall"))
+def test_the_seam_of_two_strips_end_to_end_is_a_part_of_the_bevel_and_no_corner(parted):
+    """A post with a seam around it at the height 1, where it bends inwards: a corner on the walls, none on the bevel. Where
+    the upper piece is no bevel, the same edge is the free end of the lower one, and a corner as any other."""
+    source = _post([(-2., 0.), (0., 0.), (1., 1.), (1., 3.)],
+                   at=lambda x, y, z: (x - max(z - 1., 0.), y + max(z - 1., 0.), z))[0].source_snapshot
+    edge = {frozenset(e.vertex_ids): k for k, e in source.edges.items()}
+    level = [edge[frozenset((f"p{i}_1", f"p{i + 1}_1"))] for i in range(3)]
+    source = replace(source, marks=source.marks + tuple(SourceMark(SourceMarkKind.SEAM, e) for e in level))
+    context = _read(source)
+    rails = [("OPEN", *((edge[frozenset(pair)],) for pair in (
+        (f"p1_{j}", f"p1_{j + 1}"), (f"p2_{j}", f"p2_{j + 1}"), (f"p1_{j}", f"p2_{j}"), (f"p1_{j + 1}", f"p2_{j + 1}")))) for j in (0, 1)]
+    count = 1 + parted
+    binding = bind_bevels(context, strips=(frozenset(("f0",)), frozenset(("f1",)))[:count], junctions=(), contacts=(),
+                          rails=tuple(rails[:count]))
+    corners = {e: row[0] for row in _answers(source, bound=(context, binding)) for e in row[2] if e in level}
+    assert corners == {level[0]: OUTER, level[1]: None if parted else OUTER, level[2]: OUTER}
+    assert len(bevel_corners(context, SCENE, binding)) == count
+
+
 # --------------------------------------------------------------------------- where a face looks
 
 UP, DOWN, WALL = (UPRIGHT, True), (UPRIGHT, False), (LEVEL, None)
@@ -1217,6 +1237,46 @@ def test_the_narrow_rim_of_a_belt_is_a_hole_once_the_belt_leans_far(top, tall, r
     assert (len(opening), len(stays)) == (rims, 8 - rims) and all(z == tall for edge in opening for *_, z in edge)
 
 
+def _strips(faces, rails):
+    """The mesh without the strips, with the borders around them, and these bound. rails: the places of (rail, rail, start, end)."""
+    source, names_ = _named(faces)
+    at = {frozenset(source.vertices[v].position for v in edge.vertex_ids): key for key, edge in source.edges.items()}
+    row = lambda places: tuple(at[frozenset(pair)] for pair in zip(places, places[1:]))
+    context, plain = _read(source), _read(_named([(face, "wall" if label in rails else label) for face, label in faces])[0])
+    assert plain.source_snapshot.edges.keys() == source.edges.keys()
+    return plain, context, bind_bevels(
+        context, strips=tuple(frozenset(f for f, label in names_.items() if label == name) for name in rails), junctions=(),
+        contacts=(), rails=tuple(("OPEN", *map(row, sides)) for sides in rails.values()))
+
+
+@pytest.mark.parametrize("lining", ([], _lining(), _lining("ring")), ids=("none", "four sides", "one ring"))
+def test_a_border_laid_around_a_bevel_does_not_hide_the_opening_it_runs_into(lining):
+    """The strip goes from the window to the end of the wall: with its borders no patch goes around the window."""
+    x, y, z = XS[:2], 0., ZS[1:3]
+    cell = {(a, y, b) for a in x for b in z}
+    faces = [(face, "strip" if {*map(tuple, face)} == cell else label) for face, label in FRONT + lining]
+    low, high, end, rim = [(a, y, z[0]) for a in x], [(a, y, z[1]) for a in x], [(x[0], y, b) for b in z], [(x[1], y, b) for b in z]
+    plain, context, binding = _strips(faces, {"strip": (low, high, end, rim)})
+    assert len(binding.strips) == 1 and opening_edges(context, SCENE, binding) == set()
+    edges = opening_edges(context, SCENE, binding, plain)
+    free = {edge for *_, edge in free_borders(context, SCENE)}
+    assert len(edges & free) == 6 and edges == opening_edges(plain, SCENE)
+
+
+def test_an_outline_over_the_bevels_is_no_opening_without_them():
+    """A cornice that leans out, its corners cut by bevels: with the bevels each wall has an outline of its own. Without them
+    the narrow rim is a hole, the limit above, but not one in a flat wall."""
+    ring = lambda side, z: [(x * side, y * side, z) for x, y in (
+        (-.9, -1), (.9, -1), (1, -.9), (1, .9), (.9, 1), (-.9, 1), (-1, .9), (-1, -.9))]
+    low, high = ring(2., 0.), ring(1., 1.)
+    faces = [([low[i], low[(i + 1) % 8], high[(i + 1) % 8], high[i]], f"strip{i}" if i % 2 else f"wall{i}") for i in range(8)]
+    rails = {f"strip{i}": ([low[i], high[i]], [low[(i + 1) % 8], high[(i + 1) % 8]], [low[i], low[(i + 1) % 8]], [high[i], high[(i + 1) % 8]])
+             for i in range(1, 8, 2)}
+    plain, context, binding = _strips([(face, label if label in rails else "wall") for face, label in faces], rails)
+    assert len(binding.strips) == 4 and len(opening_edges(plain, SCENE)) == 8
+    assert opening_edges(context, SCENE, binding) == opening_edges(context, SCENE, binding, plain) == set()
+
+
 def test_the_rims_of_the_walls_around_a_house_are_no_openings():
     for walls, more in ((lambda k: "wall", ()), (lambda k: "wall", CORNER), (lambda k: f"wall{k}", ())):
         rims, stays = _openings(_named([face for face in _house(walls, "gone") if face[1].startswith("wall")], more)[0])
@@ -1297,6 +1357,27 @@ def test_a_bevel_does_not_hide_the_corner_behind_it():
     assert sorted(sum(corners[patch] <= corners[other] for other in corners) for patch in found) == [1, 1, 2, 2]
     plain = patch_corners(_read(_named(FRONT + _lining() + BACK)[0]), SCENE)
     assert {frozenset(corners[patch]) for patch in found} <= {frozenset(kinds) for kinds in plain.values()}
+
+
+@pytest.mark.parametrize("cuts", ((0, 2, 4, 6), tuple(range(8)), (1, 3)), ids=("the corners", "every edge", "two sides"))
+def test_a_bevel_the_artist_parted_answers_around_a_window_as_a_whole_one(cuts):
+    """The seams of the artist part the ring around a window into strips end to end: the reveal, the opening and the kinds of
+    the corners are those of the ring, and no strip has a corner of its own."""
+    whole, ring = _window(0)
+    source = whole.source_snapshot
+    edge = {frozenset(e.vertex_ids): k for k, e in source.edges.items()}
+    across = {i: (edge[frozenset((f"a{i}", f"b{i}"))],) for i in range(8)}
+    context = _read(replace(source, marks=source.marks + tuple(SourceMark(SourceMarkKind.SEAM, *across[i]) for i in cuts)))
+    pieces = [[i % 8 for i in range(a, b)] for a, b in zip(cuts, (*cuts[1:], cuts[0] + 8))]
+    binding = bind_bevels(
+        context, strips=tuple(frozenset(f"f{i}" for i in piece) for piece in pieces), junctions=(), contacts=(), rails=tuple(
+            ("OPEN", *(tuple(edge[frozenset((f"{row}{i}", f"{row}{(i + 1) % 8}"))] for i in piece) for row in "ab"),
+             across[piece[0]], across[(piece[-1] + 1) % 8]) for piece in pieces))
+    assert len(binding.strips) == len(cuts) and not any(fold for fold, *_ in seam_corners(context, SCENE, binding))
+    (patch,), *counts = reveals(context, SCENE, binding)
+    assert ((patch.id,), *counts) == (tuple(p.id for p in reveals(whole, SCENE, ring)[0]), 1, 0, 0)
+    assert opening_edges(context, SCENE, binding) == opening_edges(whole, SCENE, ring).union(*(across[i] for i in cuts))
+    assert patch_corners(context, SCENE, binding) == patch_corners(whole, SCENE, ring)
 
 
 def test_an_inner_corner_is_another_kind_than_an_outer_one():

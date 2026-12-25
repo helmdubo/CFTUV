@@ -3,6 +3,29 @@ use super::*;
 const FLAT: f64 = 0.5;
 const UNEVEN: f64 = 1.75;
 
+// What each chord takes of the two setbacks of its bevel. `turns[i]` stands before it.
+fn setbacks(widths: &[f64], turns: &[f64], corner: f64) -> Vec<[f64; 2]> {
+    let mut dir = 0.0;
+    let part = |w: f64, a: f64| w * a.to_radians().sin() / corner.to_radians().sin();
+    let chords = widths.iter().zip(turns).map(|(&w, &t)| {
+        dir += t;
+        [part(w, corner - dir), part(w, dir)]
+    });
+    chords.collect()
+}
+
+// A bevel lays one symmetric profile on its corner: the first and the last chord take equal
+// shares of their setbacks, however unequal these are. The row without its wide first face
+// is a bevel of its own, with equal setbacks. The reading with the smaller miss holds.
+fn outside(widths: &[f64], turns: &[f64], corner: f64) -> bool {
+    let sum = |rows: &[[f64; 2]], k: usize| rows.iter().map(|r| r[k]).sum::<f64>();
+    let whole = setbacks(widths, turns, corner);
+    let rest = setbacks(&widths[1..], &turns[1..], corner - turns[0]);
+    let mirror = whole[whole.len() - 1][1] / sum(&whole, 1);
+    let (a, b) = (sum(&rest, 0), sum(&rest, 1));
+    (whole[0][0] / sum(&whole, 0) - mirror).abs() > 1.0 - a.min(b) / a.max(b)
+}
+
 impl Geometry<'_> {
     pub(super) fn band(&self, start: usize, eligible: impl Fn(usize) -> bool) -> BTreeSet<usize> {
         let mut band = BTreeSet::from([start]);
@@ -172,8 +195,15 @@ impl Geometry<'_> {
                 }
                 if split.is_none() {
                     for (end, outer, shared) in [(0, 0, 1), (n - 1, n, n - 1)] {
-                        if total * turns[outer] >= total * turns[shared]
-                            && (0..n).all(|i| i == end || w(end) >= UNEVEN * w(i))
+                        // The profile read from its wide end.
+                        let from = |i: usize, len: usize| if end == 0 { i } else { len - i };
+                        if (0..n).all(|i| i == end || w(end) >= UNEVEN * w(i))
+                            && (total * turns[outer] >= total * turns[shared]
+                                || outside(
+                                    &(0..n).map(|i| w(from(i, n - 1))).collect::<Vec<_>>(),
+                                    &(0..n).map(|i| turns[from(i, n)]).collect::<Vec<_>>(),
+                                    total,
+                                ))
                         {
                             split = Some(end);
                             break;

@@ -46,4 +46,5 @@
 - `tools/blender_scaffold_facade.py` и `blender_scaffold_variants.py`: KeyError на квилте из плоских граней (на самом фасаде первый зелёный).
 
 ## Гейты
+- ACTIVE · bevel-whole · ветка claude/gate-bevel-whole · gates/bevel-whole.md · Программа читает фаски целиком: подоконник не фаска, шов режет полосу
 - NEXT · bevel-bridge · ветка claude/gate-bevel-bridge · gates/bevel-bridge.md · Стены через фаску лежат одним куском
