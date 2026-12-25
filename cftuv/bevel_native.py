@@ -189,8 +189,14 @@ class WholeMeshRoles:
 
 
 def whole_mesh_roles(obj) -> WholeMeshRoles:
-    """Select without seeds, then evaluate Seam Bevel on that selection without writing to Blender."""
+    """Select without seeds, then evaluate Seam Bevel on that selection without writing to Blender.
+
+    In Edit Mode it answers the selection (G0 DD-59): what the user hid for a while is still a part of the mesh.
+    """
     native, data, flags, seams, _, _ = _columns(obj, ())
+    if obj.mode == "EDIT":
+        flags[:] = 0
+        data = _with_selection(data, flags, ())
     width = bf.BEVEL_SELECT_MAX_WIDTH
     proposal = native(data, "SELECT", width, None, seams)
     strip, node, unknown, _, _, _, trusted, *_ = proposal

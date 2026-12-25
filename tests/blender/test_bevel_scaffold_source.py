@@ -41,10 +41,18 @@ def _compare(strength, expected):
     changed = _state(obj)
     assert native.whole_mesh_roles(obj) == result and _state(obj) == changed
 
-    for faces in ({0, 7}, set()):  # Edit Mode answers the same, whatever part of the mesh is selected.
+    some = {min(result.split.strip), min(result.split.node)}
+    for faces in (some, set()):  # Edit Mode answers the same, whatever part of the mesh is selected.
         _enter_face_selection(obj, faces)
         assert native.whole_mesh_roles(obj) == result
         assert obj.mode == "EDIT" and {f.index for f in bmesh.from_edit_mesh(obj.data).faces if f.select} == faces
+    _enter_face_selection(obj, some)
+    bpy.ops.mesh.hide()  # or hidden: Object Mode leaves these faces out, as Unwrap does
+    assert native.whole_mesh_roles(obj) == result
+    bpy.ops.object.mode_set(mode="OBJECT")
+    assert not native.whole_mesh_roles(obj).split.strip & some
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.reveal(select=False)
     assert bpy.ops.hotspotuv.select_bevel_faces() == {"FINISHED"}
     split, selected, boundary, cuts, *_ = native.roles(obj)
     assert (split, boundary, cuts) == (result.split, result.boundary, result.cuts)

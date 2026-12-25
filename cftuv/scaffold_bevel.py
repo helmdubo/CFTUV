@@ -36,6 +36,7 @@ class UVTrace:
         self.capture = capture
         self.attempts = []
         self.choice = None
+        self.found = None  # the faces of every strip the detector finds, read or not
 
     def start(self, name):
         self.attempts.append(dict(name=name, status="PENDING"))
@@ -367,6 +368,8 @@ def query(obj, warnings, *, trace=None):
             trace.skip("JOIN_BEVELS", str(exc))
         return None, False
     split = roles.split
+    if trace is not None:
+        trace.found = split.topology.chains
     confirmed = _authored(roles)
     if missing := confirmed - split.strip - split.node:
         raise ValueError(f"BEVEL_BIND_AUTHORED_SCOPE face={min(missing)}")
