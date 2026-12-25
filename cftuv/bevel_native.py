@@ -151,11 +151,16 @@ def select_proposal(obj, grow, max_width, *, selected_profiles=False):
     return bf.BevelSelectionV1(outcome, source, frozenset(strip), frozenset(node), tuple(events), selected if grow else frozenset())
 
 
+def _outdated(name):
+    """The Rust module that Blender loaded at its start is older than this file."""
+    return RuntimeError(f"{name} Restart Blender with the updated Rust module")
+
+
 def _decode_roles(answer, strip_borders=False):
     strip, node, unknown, boundary, cuts, events, trusted, topology, digest = answer
     chains, junctions, contacts, interrupted, rails, *turns = topology
     if strip_borders and not turns:
-        raise RuntimeError("BEVEL_TURNS_NATIVE_REQUIRED Restart Blender with the updated Rust module")
+        raise _outdated("BEVEL_TURNS_NATIVE_REQUIRED")
     opened, bisected = turns or ((), ())
     split = bf.BevelSplitV1(
         frozenset(strip), frozenset(node), frozenset(unknown),
@@ -202,7 +207,11 @@ def whole_mesh_roles(obj) -> WholeMeshRoles:
     strip, node, unknown, _, _, _, trusted, *_ = proposal
     if strip or node:
         data = _with_selection(data, flags, (*strip, *node))
-        answer = native(data, "PATCHES", width, None, seams)
+        try:
+            answer = native(data, "PATCHES", width, None, seams)
+        except ValueError as exc:
+            # The same mesh and width have just passed SELECT: the mode alone can be unknown.
+            raise _outdated("BEVEL_PATCHES_NATIVE_REQUIRED") if str(exc) == "BEVEL_INVALID_REQUEST" else exc
     else:
         # SELECT already has empty topology and cuts. Keep its diagnostics,
         # but unselected candidates belong to review only.
