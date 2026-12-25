@@ -127,10 +127,10 @@ def _meshes(context, kind, extend, read, count, notes):
 
 
 def _report(said, kind, count, left, notes, sharp=False):
-    """What is said of a press, in one line, and the level. sharp: the seams of every bevel not read answer as corners."""
+    """What is said of a press, in one line, and the level. sharp: a seam on a bevel not read answers as a corner."""
     if count["unread"]:
-        s, their = ("", "its") if count["unread"] == 1 else ("s", "their")
-        said.append(f"{count['unread']} bevel{s} not read" + f": {their} seams answer as Sharp" * sharp)
+        s, them = ("", "it") if count["unread"] == 1 else ("s", "them")
+        said.append(f"{count['unread']} bevel{s} not read" + f": a seam on {them} answers as Sharp" * sharp)
     left = [f"{count[name]} {name}" for name in left if count[name]]
     if left:
         said.append(f"{kind.capitalize()}s not selected: " + ", ".join(left))

@@ -117,8 +117,8 @@ def answer(n, side, direction, picked, more="", edges="SHARP"):
 
 def refused(n):
     """What is said of so many bevels that were found and not read."""
-    return "" if not n else (f" | {n} bevels not read: their seams answer as Sharp" if n > 1 else
-                             " | 1 bevel not read: its seams answer as Sharp")
+    return "" if not n else (f" | {n} bevels not read: a seam on them answers as Sharp" if n > 1 else
+                             " | 1 bevel not read: a seam on it answers as Sharp")
 
 
 def button(side="OUTER", direction="VERTICAL", edges="SHARP", **fields):
@@ -370,6 +370,11 @@ def what_is_not_read():
         assert seen[0][0].endswith(" | Bevel detection unavailable") and seen[0][1] == "WARNING"
         assert beveled or picked(obj) == edges
         leave()
+    # A bevel without seams promises none.
+    obj = shape(post, lambda a, b: False, along)
+    edit(obj, [])
+    assert button() == answer(0, "OUTER", "VERTICAL", 0) + refused(4) + f" | {obj.name} has no seams"
+    leave()
 
 
 def a_bevel_without_two_walls():
