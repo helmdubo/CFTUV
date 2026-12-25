@@ -40,7 +40,7 @@ file when a gate closes. A test holds it to 60 lines.
 - Button S, open: a hinge of two forms (`_stack(0,0,30,30)`) is refused NOT_TIED (xfail): a rail run there has two runs before it, against G0 DD-56; following across a form / non-form boundary has no test.
 - Slits: the mouth of a slit is two variables of the solve, so the banks part by vertex noise; `pins._open_slits` hides it (without it 70 of 80 walls off by 1-10 µm get SLIT_CROSSED). A slit in a sewn quilt gets it at 1 µm 11 times of 20, at 10 µm 20 of 20: BROKEN.
 - A flat strip of 3 x 2 with closed ends: the fill lays a rail end for end; a sound grid (stretch 1.0005) is refused ORDER_CHANGED and the folded fill stays (PR #95, `quilt_fill.py`, `_profile`).
-- Limits of quilts: G0 DD-55 ("stated limits"); of strips and bevels: `docs/phases/G4a_strip_feature.md`; open questions: G0 OQ-11.
+- Two strips of a bevel end to end inside an opening lie on each other in the quilt of the wall: `c_arch_s2` and `e_arch_s2_n20` with their marks lay out with one BROKEN quilt (gate bevel-whole; before it both were refused whole). Limits of quilts: G0 DD-55 ("stated limits"); of strips and bevels: `docs/phases/G4a_strip_feature.md`; open questions: G0 OQ-11.
 
 ## Traps
 

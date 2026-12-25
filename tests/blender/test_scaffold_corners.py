@@ -15,6 +15,7 @@ from mathutils import Matrix, Vector
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_bevel_select_faces import _modifier_bevel
 from test_scaffold_apart_word import activate, press, say
+from test_scaffold_bevel_mapping import level_box
 from test_scaffold_detach import edit, leave, same, state
 import cftuv
 from cftuv import bevel_native, scaffold_corners as corners, scaffold_overlay as overlay
@@ -434,6 +435,24 @@ def one_refused_beside_another():
     leave()
 
 
+def a_seam_across_the_bevels():
+    """The artist parts the bevels of a box level at half its height, and its vertices are a millimetre off. The seam bends on
+    the walls and on the bevels: it is a corner there, none here."""
+    obj = level_box(.001)
+    level = {tuple(sorted(e.vertices)) for e in obj.data.edges if all(abs(obj.data.vertices[v].co.z - 1.5) < .01 for v in e.vertices)}
+    around = [set(face.vertices) for face in obj.data.polygons if face.material_index]
+    inside = {edge for edge in level if sum(faces >= set(edge) for faces in around) == 2}
+    assert (len(level), len(inside)) == (12, 8)
+    edit(obj, [])
+    found = set()
+    for kind in HOUSE:
+        assert "not read" not in button(*kind)
+        found |= picked(obj)
+    assert found & level and not found & inside
+    assert button(edges="BEVELED").startswith("8 outer vertical corners, 16 faces")  # an edge parted by a seam is two corners
+    leave()
+
+
 def one_after_the_other():
     """Shift adds faces to edges and edges to faces, and loses nothing. The next press alone starts anew."""
     obj, sharp = house(1, **RAILS), shape(points=[(x + 5., y, z) for x, y, z in BOX])
@@ -627,6 +646,7 @@ def run():
     what_is_not_read()
     a_bevel_without_two_walls()
     a_bevel_with_two_gaps()
+    a_seam_across_the_bevels()
     one_refused_beside_another()
     one_after_the_other()
     the_same_words_in_joints()

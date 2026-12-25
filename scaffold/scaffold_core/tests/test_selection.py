@@ -479,6 +479,26 @@ def test_the_seam_at_the_free_end_of_a_bevel_answers_and_a_border_laid_there_doe
         (OUTER, LEVEL, edge[f"p{i}_2", f"p{i + 1}_2"]) for i in range(3) if i != 1 or not laid}
 
 
+@pytest.mark.parametrize("parted", (True, False), ids=("two strips", "a strip and a wall"))
+def test_the_seam_of_two_strips_end_to_end_is_a_part_of_the_bevel_and_no_corner(parted):
+    """A post with a seam around it at the height 1, where it bends inwards: a corner on the walls, none on the bevel. Where
+    the upper piece is no bevel, the same edge is the free end of the lower one, and a corner as any other."""
+    source = _post([(-2., 0.), (0., 0.), (1., 1.), (1., 3.)],
+                   at=lambda x, y, z: (x - max(z - 1., 0.), y + max(z - 1., 0.), z))[0].source_snapshot
+    edge = {frozenset(e.vertex_ids): k for k, e in source.edges.items()}
+    level = [edge[frozenset((f"p{i}_1", f"p{i + 1}_1"))] for i in range(3)]
+    source = replace(source, marks=source.marks + tuple(SourceMark(SourceMarkKind.SEAM, e) for e in level))
+    context = _read(source)
+    rails = [("OPEN", *((edge[frozenset(pair)],) for pair in (
+        (f"p1_{j}", f"p1_{j + 1}"), (f"p2_{j}", f"p2_{j + 1}"), (f"p1_{j}", f"p2_{j}"), (f"p1_{j + 1}", f"p2_{j + 1}")))) for j in (0, 1)]
+    count = 1 + parted
+    binding = bind_bevels(context, strips=(frozenset(("f0",)), frozenset(("f1",)))[:count], junctions=(), contacts=(),
+                          rails=tuple(rails[:count]))
+    corners = {e: row[0] for row in _answers(source, bound=(context, binding)) for e in row[2] if e in level}
+    assert corners == {level[0]: OUTER, level[1]: None if parted else OUTER, level[2]: OUTER}
+    assert len(bevel_corners(context, SCENE, binding)) == count
+
+
 # --------------------------------------------------------------------------- where a face looks
 
 UP, DOWN, WALL = (UPRIGHT, True), (UPRIGHT, False), (LEVEL, None)
@@ -1297,6 +1317,27 @@ def test_a_bevel_does_not_hide_the_corner_behind_it():
     assert sorted(sum(corners[patch] <= corners[other] for other in corners) for patch in found) == [1, 1, 2, 2]
     plain = patch_corners(_read(_named(FRONT + _lining() + BACK)[0]), SCENE)
     assert {frozenset(corners[patch]) for patch in found} <= {frozenset(kinds) for kinds in plain.values()}
+
+
+@pytest.mark.parametrize("cuts", ((0, 2, 4, 6), tuple(range(8)), (1, 3)), ids=("the corners", "every edge", "two sides"))
+def test_a_bevel_the_artist_parted_answers_around_a_window_as_a_whole_one(cuts):
+    """The seams of the artist part the ring around a window into strips end to end: the reveal, the opening and the kinds of
+    the corners are those of the ring, and no strip has a corner of its own."""
+    whole, ring = _window(0)
+    source = whole.source_snapshot
+    edge = {frozenset(e.vertex_ids): k for k, e in source.edges.items()}
+    across = {i: (edge[frozenset((f"a{i}", f"b{i}"))],) for i in range(8)}
+    context = _read(replace(source, marks=source.marks + tuple(SourceMark(SourceMarkKind.SEAM, *across[i]) for i in cuts)))
+    pieces = [[i % 8 for i in range(a, b)] for a, b in zip(cuts, (*cuts[1:], cuts[0] + 8))]
+    binding = bind_bevels(
+        context, strips=tuple(frozenset(f"f{i}" for i in piece) for piece in pieces), junctions=(), contacts=(), rails=tuple(
+            ("OPEN", *(tuple(edge[frozenset((f"{row}{i}", f"{row}{(i + 1) % 8}"))] for i in piece) for row in "ab"),
+             across[piece[0]], across[(piece[-1] + 1) % 8]) for piece in pieces))
+    assert len(binding.strips) == len(cuts) and not any(fold for fold, *_ in seam_corners(context, SCENE, binding))
+    (patch,), *counts = reveals(context, SCENE, binding)
+    assert ((patch.id,), *counts) == (tuple(p.id for p in reveals(whole, SCENE, ring)[0]), 1, 0, 0)
+    assert opening_edges(context, SCENE, binding) == opening_edges(whole, SCENE, ring).union(*(across[i] for i in cuts))
+    assert patch_corners(context, SCENE, binding) == patch_corners(whole, SCENE, ring)
 
 
 def test_an_inner_corner_is_another_kind_than_an_outer_one():

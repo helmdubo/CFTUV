@@ -84,9 +84,11 @@ def seam_corners(
     other way is no corner here, (None, None), one without a level side, or with two that look apart, has a fold and no lean.
     """
     seams = {mark.target_id for mark in context.source_snapshot.marks if mark.value and mark.kind is SourceMarkKind.SEAM}
-    joined = {contact.junction_index for contact in binding.contacts}
-    for part in bevel_chain_roles(context, binding):  # the free end of a strip is a seam as any other
-        if part.role is not BevelChainKind.FREE_END and (part.strip_index is not None or part.junction_index in joined):
+    bevels, joined = _beveled(binding), {contact.junction_index for contact in binding.contacts}
+    for part in bevel_chain_roles(context, binding):
+        # The free end of a strip is a seam as any other. Where another strip goes on from it, it is a part of the bevels.
+        free = part.role is BevelChainKind.FREE_END and not (part.opposite and part.opposite.patch_id in bevels)
+        if not free and (part.strip_index is not None or part.junction_index in joined):
             seams.difference_update(part.edge_ids)
     _, flat = _without_area(context)
     found = []
