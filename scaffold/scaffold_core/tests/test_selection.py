@@ -1237,16 +1237,18 @@ def test_the_narrow_rim_of_a_belt_is_a_hole_once_the_belt_leans_far(top, tall, r
     assert (len(opening), len(stays)) == (rims, 8 - rims) and all(z == tall for edge in opening for *_, z in edge)
 
 
-def _strips(faces, rails):
-    """The mesh without the strips, with the borders around them, and these bound. rails: the places of (rail, rail, start, end)."""
+def _strips(faces, rails, merged=()):
+    """The mesh without the strips, with the borders around them, and these bound. rails: the places of (rail, rail, start, end).
+    merged: the labels that are one patch without the borders, else a strip is a part of the wall."""
     source, names_ = _named(faces)
     at = {frozenset(source.vertices[v].position for v in edge.vertex_ids): key for key, edge in source.edges.items()}
     row = lambda places: tuple(at[frozenset(pair)] for pair in zip(places, places[1:]))
-    context, plain = _read(source), _read(_named([(face, "wall" if label in rails else label) for face, label in faces])[0])
+    alone = {**dict.fromkeys(rails, "wall"), **dict.fromkeys(merged, "merged")}
+    context, plain = _read(source), _read(_named([(face, alone.get(label, label)) for face, label in faces])[0])
     assert plain.source_snapshot.edges.keys() == source.edges.keys()
     return plain, context, bind_bevels(
         context, strips=tuple(frozenset(f for f, label in names_.items() if label == name) for name in rails), junctions=(),
-        contacts=(), rails=tuple(("OPEN", *map(row, sides)) for sides in rails.values()))
+        contacts=(), rails=tuple(("OPEN" if sides[2] else "RING", *map(row, sides)) for sides in rails.values()))
 
 
 @pytest.mark.parametrize("lining", ([], _lining(), _lining("ring")), ids=("none", "four sides", "one ring"))
@@ -1263,17 +1265,32 @@ def test_a_border_laid_around_a_bevel_does_not_hide_the_opening_it_runs_into(lin
     assert len(edges & free) == 6 and edges == opening_edges(plain, SCENE)
 
 
-def test_an_outline_over_the_bevels_is_no_opening_without_them():
+def test_a_room_behind_a_beveled_edge_is_no_part_of_the_opening():
+    """A window almost as large as the room, a bevel between its reveals and the room, the back of the room open. Without the
+    borders of the bevel the room and the reveals are one patch: a window that is read with them is not read again."""
+    rows = _plane(0.), _plane(.5), _plane(.55, .05), _plane(.55, .2), _plane(3., .2)
+    faces = [face for label, *pair in zip(("ring", "strip", "room", "room"), rows, rows[1:]) for face in _lining(label, pair)]
+    sides = [[put(x, z) for x, z, _ in RIM + RIM[:1]] for put in rows[1:3]]
+    plain, context, binding = _strips(FRONT + faces, {"strip": (*sides, (), ())}, merged=("ring", "strip", "room"))
+    assert [set(patch.source_face_ids) for patch in reveals(context, SCENE, binding)[0]] == [{f"f{i}" for i in range(10, 16)}]
+    edges, free = opening_edges(context, SCENE, binding), {edge for *_, edge in free_borders(context, SCENE)}
+    assert len(edges) == 18 and len(free) == 20 and not edges & free and len(free & opening_edges(plain, SCENE)) == 6
+    assert opening_edges(context, SCENE, binding, plain) == edges
+
+
+@pytest.mark.parametrize("soffit", (False, True), ids=("none", "one"))
+def test_an_outline_over_the_bevels_is_no_opening_without_them(soffit):
     """A cornice that leans out, its corners cut by bevels: with the bevels each wall has an outline of its own. Without them
-    the narrow rim is a hole, the limit above, but not one in a flat wall."""
+    the narrow rim is a hole, the limit above, but not one in a flat wall. A soffit at the rim looks straight into the hole."""
     ring = lambda side, z: [(x * side, y * side, z) for x, y in (
         (-.9, -1), (.9, -1), (1, -.9), (1, .9), (.9, 1), (-.9, 1), (-1, .9), (-1, -.9))]
     low, high = ring(2., 0.), ring(1., 1.)
     faces = [([low[i], low[(i + 1) % 8], high[(i + 1) % 8], high[i]], f"strip{i}" if i % 2 else f"wall{i}") for i in range(8)]
     rails = {f"strip{i}": ([low[i], high[i]], [low[(i + 1) % 8], high[(i + 1) % 8]], [low[i], low[(i + 1) % 8]], [high[i], high[(i + 1) % 8]])
              for i in range(1, 8, 2)}
+    faces += [([high[0], high[1], *((x, y - .5, z) for x, y, z in high[1::-1])], "wall0")] if soffit else []
     plain, context, binding = _strips([(face, label if label in rails else "wall") for face, label in faces], rails)
-    assert len(binding.strips) == 4 and len(opening_edges(plain, SCENE)) == 8
+    assert len(binding.strips) == 4 and len(opening_edges(plain, SCENE)) == (10 if soffit else 8)
     assert opening_edges(context, SCENE, binding) == opening_edges(context, SCENE, binding, plain) == set()
 
 

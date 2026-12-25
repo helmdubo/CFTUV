@@ -24,7 +24,7 @@
 4. `select-faces` — грани вверх, вниз, вертикальные, скаты; свободные края; у горизонтальных углов сторона вверх или вниз;
 5. `openings` — откосы окон и «Похожие».
 Эпик «Фаски»: команда владельца 2026-12-25 («продолжи следующие гейты»), поле — после него. План — `D:/CFTUV-work/selection/plan/bevel-epic.md`. Порядок:
-1. `bevel-whole` — фаски читаются целиком; рядом `bevel-bridge` — мост через фаску, общих файлов нет;
+1. `bevel-whole` — фаски читаются целиком, закрыт (PR #105); рядом `bevel-bridge` — мост через фаску;
 2. `bevel-exclude` — исключённая полоса не портит соседей; режет ли U по найденной фаске без шва художника, решает владелец, до его слова — нет;
 3. `bevel-one-refusal` — отказ снимает одну полосу, а не группу и не объект;
 4. `bevel-pick` — Pick и Detach берут одну полосу без Seam Bevel.
@@ -45,6 +45,5 @@
 - `tools/blender_scaffold_facade.py` и `blender_scaffold_variants.py`: KeyError на квилте из плоских граней (на самом фасаде первый зелёный).
 
 ## Гейты
-- ACTIVE · bevel-whole · ветка claude/gate-bevel-whole · gates/bevel-whole.md · Программа читает фаски целиком: подоконник не фаска, шов режет полосу
 - NEXT · bevel-exclude · ветка claude/gate-bevel-exclude · gates/bevel-exclude.md · Исключённая полоса не портит соседние фаски, узел не ложится на соседа
 - NEXT · bevel-bridge · ветка claude/gate-bevel-bridge · gates/bevel-bridge.md · Стены через фаску лежат одним куском

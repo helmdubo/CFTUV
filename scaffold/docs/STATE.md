@@ -1,9 +1,7 @@
 # State - Scaffold Core
 
-A snapshot, not a diary: only what the code, the tests, `G0.md` and git do not
-say. Replace a line when it stops being true, do not append. No commit of main,
-test count or list of finished work: git has them. The Coordinator rewrites this
-file when a gate closes. A test holds it to 60 lines.
+A snapshot, not a diary: only what the code, the tests, `G0.md` and git do not say. Replace a line when it stops being true, do not append.
+No commit of main, test count or list of finished work: git has them. The Coordinator rewrites this file when a gate closes. A test holds it to 60 lines.
 
 ## What the user wants
 
@@ -15,7 +13,7 @@ file when a gate closes. A test holds it to 60 lines.
 
 ## For the user to look at
 
-- PR #97 and #101, Select: Corners (Edit Mode): the edges of all outer or inner, upright or level corners at the seams; F9 changes the kind, Shift adds. Edges: Beveled takes the corners cut off by a bevel, by its faces. Scene: D:/CFTUV-work/selection/corners-bevel/look/corners_bevel.blend.
+- PR #97, #101, #105, Select: Corners (Edit Mode): all outer or inner, upright or level corners at the seams; F9 changes the kind, Shift adds. Edges: Beveled takes a corner cut off by a bevel, by its faces: 252 on Main_wall.001 instead of 22. Scene: D:/CFTUV-work/bevels/whole/look/bevel_whole.blend.
 - PR #103 and #104, Select: Faces, Borders, Openings (Edit Mode): floors, walls, slopes; free edges, with or without the openings; the reveals of the windows; patches like the selected ones. Scenes: D:/CFTUV-work/selection, select-faces/look/select_faces.blend, openings/look/openings.blend.
 - PR #89 and #100, Pick Patch, Detach Patch, Attach Patch (Edit Mode): exactly the selection lies in its own quilt, moved with G, a bevel strip or a junction too; U and S keep it apart until Attach. A junction without a place is named. Scene: D:/CFTUV-work/selection/detach-exact/look/detach.blend.
 - PR #88 and #102, Straighten Edges (Edit Mode): the top of a wall is one straight line, the sides stand, the vertices stay in their columns. On the three scenes 83 of 116 uneven sides, the others are refused by name. Scene: D:/CFTUV-work/consolidation-2/straighten-gate/look/straighten.blend.
@@ -40,7 +38,9 @@ file when a gate closes. A test holds it to 60 lines.
 - Button S, open: a hinge of two forms (`_stack(0,0,30,30)`) is refused NOT_TIED (xfail): a rail run there has two runs before it, against G0 DD-56; following across a form / non-form boundary has no test.
 - Slits: the mouth of a slit is two variables of the solve, so the banks part by vertex noise; `pins._open_slits` hides it (without it 70 of 80 walls off by 1-10 µm get SLIT_CROSSED). A slit in a sewn quilt gets it at 1 µm 11 times of 20, at 10 µm 20 of 20: BROKEN.
 - A flat strip of 3 x 2 with closed ends: the fill lays a rail end for end; a sound grid (stretch 1.0005) is refused ORDER_CHANGED and the folded fill stays (PR #95, `quilt_fill.py`, `_profile`).
-- Bevel strips end to end inside an opening overlap: `c_arch_s2`, `e_arch_s2_n20` with marks give one BROKEN quilt (gate bevel-whole). Limits of quilts: G0 DD-55 ("stated limits"); of strips and bevels: `docs/phases/G4a_strip_feature.md`; open questions: G0 OQ-11.
+- Bevels that are still not read: a junction touches a strip by its side (`lod00`, 141 strips of 188; `rounded_wall_noise_top.001`, all 12). Seam Bevel on all of Main_wall.001, then U: 306 quilts, one BROKEN: a pair of walls is lost.
+- Select Borders without the openings drops the tops and bottoms of the walls of a house with a belt whose bevels are read: a square one keeps 8 edges of 12, a round one none; the ledge makes the outline of the patch wider (found in the audit of PR #105, on main too).
+- Bevel strips end to end inside an opening overlap: `c_arch_s2`, `e_arch_s2_n20` with marks give one BROKEN quilt (PR #105). Limits of quilts: G0 DD-55 ("stated limits"); of strips and bevels: `docs/phases/G4a_strip_feature.md`; open questions: G0 OQ-11.
 
 ## Traps
 
