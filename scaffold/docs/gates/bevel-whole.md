@@ -47,10 +47,12 @@ U после этого Seam Bevel даёт 306 квилтов и один `BROK
       `c_arch_s2`, `e_arch_s2_n20` раскладываются, но квилт стены `BROKEN`: полосы торец в торец внутри проёма ложатся друг на друга; назвать в `STATE.md` (сегодня эти меши отказывают целиком).
       Коробка с фасками и швом по уровню, без меток: 12 полос, 4 узла, 3 квилта вместо 4, все `ACCEPTED`.
       U на `ext_decor_bottom_lod_00` из `facade_ground_floor` 3,3 → 6,8 с: принято до гейта `bevel-one-refusal`, он снимает одну полосу, а не группу.
-- [ ] **S4 Удаление Python-поиска.** Сначала перенести в `bevel/detect/tests.rs` случаи из `tests/test_bevel_faces.py`, `tests/test_bevel_copy.py` и `tests/blender/test_bevel_select_faces.py`, которых там нет.
+- [x] **S4 Удаление Python-поиска.** Сначала перенести в `bevel/detect/tests.rs` случаи из `tests/test_bevel_faces.py`, `tests/test_bevel_copy.py` и `tests/blender/test_bevel_select_faces.py`, которых там нет.
       Решить три случая: предел ширины (1, 2, 4 сегмента) переносится как закон Rust, не дословно; точность на шумной стене (`_run_the_rim_corners_at_the_wall_ends_are_found`) перевести на `bevel_native.select_proposal`;
       `tests/test_bevel_copy.py` берёт роли из Python-поиска в трёх местах: в чистом клоне без модуля Rust дать их готовыми.
       Потом удалить поиск из `cftuv/bevel_faces.py` (≈ 660 строк из 1204) и `cftuv/bevel_seed.py` (≈ 200 из 276): константы, классы данных и тексты остаются. Отдельным коммитом; срез можно сдать отдельным PR.
+      **Итог:** в `tests.rs` 40 тестов вместо 14; куда лёг каждый случай — `D:/CFTUV-work/bevels/whole/s4.md`. `bevel_faces.py` 1204 → 280 строк, `bevel_seed.py` удалён.
+      Шумная стена держится точнее: выделены ровно грани фаски во всех 12 случаях; Python-поиск терял до 1,3 %.
 
 ## Добавка к DD-54 и DD-59 (вносит координатор, G0 v1.71)
 
