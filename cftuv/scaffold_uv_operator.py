@@ -458,12 +458,12 @@ def _unwrap(context, straighten_strips, trace, said=(), word=()):
     _, scale = bridge.height_settings(context)
     density = context.scene.hotspotuv_decal_mesh.keep_texel_density
     api, prepared, bevel_status, binding, warnings = _prepare(context, straighten_strips, trace=trace)
-    mixed = [prepared.context.topology_snapshot.patches[patch].source_face_ids
-             for d in prepared.context.filter_snapshot.diagnostics if d.code == "APART_MIXED" for patch in d.entity_ids]
-    # A press on a part of a patch: a bevel lies between, and Unwrap does not cut it out.
-    if sewn := [{int(face[1:]) for face in faces} for faces in mixed if not set(faces).isdisjoint(said)]:
-        raise ValueError("APART_BEVEL_SEWN Unwrap does not cut this bevel out yet. Draw a seam around it", sewn)
     plan = api.assemble_quilts(prepared)
+    if said:  # Pressed on a part of a patch: a bevel lies between, and Unwrap does not cut it out.
+        mixed = [plan.context.topology_snapshot.patches[patch].source_face_ids
+                 for d in plan.context.filter_snapshot.diagnostics if d.code == "APART_MIXED" for patch in d.entity_ids]
+        if sewn := [{int(face[1:]) for face in faces} for faces in mixed if not set(faces).isdisjoint(said)]:
+            raise ValueError("APART_BEVEL_SEWN Unwrap does not cut this bevel out yet. Draw a seam around it", sewn)
     if trace is not None:
         trace.start(plan.route)
     result, rows_info, notes = bridge.solve_rows(api, plan)

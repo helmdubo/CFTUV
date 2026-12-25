@@ -730,6 +730,23 @@ def test_the_faces_whose_word_changed_reach_the_place(host, straighten):
     assert h.api.place.call_args.kwargs["said"] == ()
 
 
+def test_a_press_on_a_part_of_a_patch_is_refused_before_the_solve(host):
+    """The refusal hands over the faces of the patches that the press took in part, and of no other."""
+    from cftuv import scaffold_uv_operator as uv
+
+    h = host("plain", working=True)
+    h.plan.context.filter_snapshot.diagnostics = (
+        NS(code="APART_MIXED", entity_ids=("patch:3", "patch:5")), NS(code="FILTER_OTHER", entity_ids=("patch:4",)))
+    with pytest.raises(ValueError) as refused:
+        uv._build(h.ctx, False, said=["f4", "f5"])
+    text, sewn = refused.value.args
+    assert text == "APART_BEVEL_SEWN Unwrap does not cut this bevel out yet. Draw a seam around it" and sewn == [{5, 99}]
+    h.api.solve_quilts.assert_not_called()
+    assert h.layers.snapshot() == h.before and not h.layers.events
+    for said in ([], ["f4"]):  # an old word on another patch is a warning
+        assert uv._build(h.ctx, False, said=said)[1] == "WARNING"
+
+
 def test_the_edges_of_every_word_reach_the_place_only_from_a_press_on_a_line(host, monkeypatch):
     from cftuv import scaffold_uv_operator as uv
     h, lines = host("plain", working=True), Mock(return_value=("", []))
