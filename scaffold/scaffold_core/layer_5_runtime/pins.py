@@ -9,7 +9,8 @@ Rules:
 - Vertices without both axis coordinates stay unpinned (conformal fabric).
 - Stations: every inner source vertex of an axis run whose two ends have a
   UV is pinned on the straight UV segment between them, at its arc-length
-  fraction along the run. Its identity is its occurrence on the run's own
+  fraction along the run, or on a line of the user where the shape of the
+  wall has it (lines.py). Its identity is its occurrence on the run's own
   patch side; a run-end pin is never overridden. The runs left to
   the fill (skeleton.fill_run_ids) get no stations.
 - The result names the UV cut set (plan Slice AH): the stitched seams and
@@ -23,16 +24,14 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
-from itertools import accumulate
 from typing import Any, Mapping
 
-from scaffold_core.layer_2_geometry.measures import dot
 from scaffold_core.layer_4_features.form import form_relations
 from scaffold_core.layer_5_runtime.constraints import IslandConstraints, ProfileOutcome, Station, island_constraints
 from scaffold_core.layer_5_runtime.islands import (
-    IslandAssembly, QuiltTopology, _plane_basis, build_islands, compile_quilt_topology,
+    IslandAssembly, QuiltTopology, build_islands, compile_quilt_topology,
 )
-from scaffold_core.layer_5_runtime.lines import LineOutcome, lay_lines
+from scaffold_core.layer_5_runtime.lines import LineOutcome, lay_lines, side_ways
 from scaffold_core.layer_5_runtime.self_seams import SelfSeamEdge, measure_self_seams, self_seam_edges
 from scaffold_core.layer_5_runtime.skeleton import IslandSkeleton, _run_path, build_island_skeletons
 from scaffold_core.layer_5_runtime.slit_fill import slit_targets
@@ -388,7 +387,7 @@ def _stations_by_run(skeleton, evidence_by_id, geometry, vertex_by_face_corner, 
         shape = {}
         if skeleton.released_kind_by_run.get(evidence_id) in ("FREE", "OBLIQUE"):  # a line of the user holds the run
             shape = _shape(e, path, geometry, complex(*skeleton.bridge_vector_by_run[evidence_id]))
-        sites = []
+        sites, shares = [], skeleton.station_shares_by_run.get(evidence_id)
         side_faces = geometry.patch_chain_facts[e.patch_chain_id].segment_side_face_ids
         total = sum(segment_length for segment_length, _position, _vertex in path)
         walked = 0.0
@@ -407,17 +406,16 @@ def _stations_by_run(skeleton, evidence_by_id, geometry, vertex_by_face_corner, 
                 a = development[e.patch_id, e.start_source_vertex_id]
                 b = development[e.patch_id, vertex]
                 offset = b[0] - a[0], b[1] - a[1]
-            sites.append(Station(str(e.patch_id), next(iter(occurrences)), vertex, walked / total, offset))
+            fraction = shares[len(sites)] if shares else walked / total
+            sites.append(Station(str(e.patch_id), next(iter(occurrences)), vertex, fraction, offset))
         stations[evidence_id] = tuple(sites)
     return stations
 
 
 def _shape(e, path, geometry, chord):
     """How far every segment of a run ends from its start, the run in its shape in the plane of the patch, laid over a chord."""
-    plane = _plane_basis(geometry.patch_facts[e.patch_id].normal)
-    segments = geometry.chain_facts[e.parent_chain_id].segments
-    ways = [*accumulate(complex(*(dot(segments[k].vector, axis) for axis in plane)) for _, k, _ in path)]
-    spots = [way * chord / ways[-1] for way in ways]
+    ways = side_ways([e], geometry, flat=True)
+    spots = [way * chord / ways[-1] for way in ways[1:]]
     return {k: (spot.real, spot.imag) for (_, k, _), spot in zip(path, spots)}
 
 

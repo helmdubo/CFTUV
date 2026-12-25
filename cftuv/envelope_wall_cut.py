@@ -45,12 +45,12 @@ def _scaffold(*, bevels=False, inspection=False, graph=False, bands=False):
         from scaffold_core.pipeline.height_layout import make_height_layout, resolve_height_axis
         from scaffold_core.layer_4_features.model import FeatureOptions
         from scaffold_core.user_filters.model import FilterOptions
-        from scaffold_core.layer_5_runtime.uv_transfer import staged_quilt_uvs
+        from scaffold_core.layer_5_runtime.uv_transfer import line_names, staged_quilt_uvs
         from scaffold_core.layer_5_runtime.uv_quality import measure_uv_quality
         api = SimpleNamespace(read=read_source_mesh_from_blender, identify=build_structural_identity,
                               plan=plan_wall_cut, stage=staged_quilt_uvs, passes=passes,
                               features=FeatureOptions, filters=FilterOptions, layout=make_height_layout,
-                              axis=resolve_height_axis, quality=measure_uv_quality)
+                              axis=resolve_height_axis, quality=measure_uv_quality, line_names=line_names)
         if not (bands or bevels or inspection):
             return api
         from scaffold_core.pipeline.quilt_place import place_quilts
@@ -312,9 +312,11 @@ def _include_mesh_record_in_undo():
     bpy.data.meshes.remove(bpy.data.meshes.new(".cftuv_wall_undo"))
 
 
-def _commit(context, source, bm, result, wall, identity, create_decal, layout=None):
+def _commit(context, source, bm, plan, wall, identity, create_decal, layout=None):
     from .envelope_wall_decal import prepare_wall_decal
+    from .scaffold_uv_operator import _lines
 
+    result = plan.result
     ids = identity[1].tolist()
     rows = records.read_records(source.data, wall.namespace)
     previous = records.previous_wall(rows, wall, bm, ids)
@@ -330,6 +332,9 @@ def _commit(context, source, bm, result, wall, identity, create_decal, layout=No
                 stage = prepare_wall_decal(context, source, wall.cut, existing, binding)
             with _scaffold().stage(context, result, preserve_flags=True, layout=layout) as info:
                 _verify_uv(bm, wall, check_border=layout is not None)
+                # Nothing after the solve moves a pin of this map, so a line lies as solved.
+                names = _scaffold().line_names(result, info)
+                said = _lines([(line, name, ()) for line, name in zip(result.line_outcomes, names)], source.data, plan, result, ())
                 write_home(info["layout"]["scale"] if layout else 1.)  # As a button does. Without a height the wall has its own size.
                 if stage:
                     child = stage.publish()
@@ -348,13 +353,12 @@ def _commit(context, source, bm, result, wall, identity, create_decal, layout=No
         raise
     if stage:
         stage.finish()
-    return stage, info.get("layout")
+    return stage, info.get("layout"), said
 
 
 def move(context, *, create_decal):
     from .envelope_production_operator import _session
     from .envelope_resident_history import detach
-    from .scaffold_uv_operator import _lines
 
     source, bm, indices = _source(context)
     controller = _session(context)
@@ -363,11 +367,8 @@ def move(context, *, create_decal):
     mode, scale = height_settings(context)
     metric = _metric_source(source)
     plan, wall, identity = _plan(source, bm, indices, mode=mode, source=metric)
-    result = plan.result
-    layout = _scaffold().layout(metric, result, mode=mode, matrix_world=_IDENTITY, scale=scale)
-    # Nothing after the solve moves a pin of this map, so a line lies as solved.
-    laid, named = _lines([(line, line.reason, ()) for line in result.line_outcomes], source.data, plan, result, ())
-    stage, info = _commit(context, source, bm, result, wall, identity, create_decal, layout)
+    layout = _scaffold().layout(metric, plan.result, mode=mode, matrix_world=_IDENTITY, scale=scale)
+    stage, info, (laid, named) = _commit(context, source, bm, plan, wall, identity, create_decal, layout)
 
     warnings = stage.warnings if stage else []
     current = controller.width_build

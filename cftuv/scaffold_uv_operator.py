@@ -16,12 +16,16 @@ from .envelope_wall_records import RECORDS, follow_unwrap
 
 
 _MAP_MODES = "_cftuv_scaffold_modes_v1"
-_LINE_NAMES = dict(LINE_SIDE_BENDS="a joint of two walls would turn", LINE_REPAIR_LOST="straight, but slopes lost their repair",
+_LINE_NAMES = dict(LINE_SIDE_BENDS="a joint of two walls would turn", LINE_REPAIR_LOST="slopes lost their repair",
+    LINE_BY_LENGTH="the columns at it may lean", LINE_FILL_KEPT="the rows inside may bend",
     LINE_INNER_EDGE="not on the border of a patch", LINE_PARTIAL_RUN="a part of a straight side", LINE_BRANCHES="the line forks",
     LINE_CLOSED="a ring has no two ends", LINE_ENDS_MEET="both ends lie at one place", LINE_END_FREE="an end has no fixed place",
     LINE_SIDE_FREE="a side beside it has no fixed place", LINE_JOINTS_OUT_OF_ORDER="two joints on it would change places",
     LINE_NOT_STRAIGHT="the island cannot hold it", LINE_CORNER="two lines meet", Straight="a turn as large as a corner",
     LINE_DEVELOPED_STRIP="a curved wall is unrolled as it is", RETAINED="it keeps its previous UVs")
+
+
+_LINE_STANDS = {"LINE_BY_LENGTH", "LINE_FILL_KEPT", "LINE_REPAIR_LOST"}  # the names of a straight line
 
 
 def home_name(name):
@@ -377,21 +381,23 @@ def _lines(read, mesh, plan, result, word, torn=()):
     asked = _said_straight(filters).intersection(word)
     if word and not asked:
         raise ValueError("LINE_NO_EDGES the selected edges have no length")
-    named += [(" ".join((name, *about)), line.source_edge_ids) for line, name, about in read if name not in ("", "LINE_REPAIR_LOST")]
-    for line, name, lost in (row for row in read if row[1] in ("", "LINE_REPAIR_LOST")):
+    named += [(" ".join((name, *about)), line.source_edge_ids) for line, name, about in read if not _LINE_STANDS.issuperset(name.split())]
+    for line, name, lost in (row for row in read if _LINE_STANDS.issuperset(row[1].split())):
         edges = {*line.source_edge_ids}  # the word on both sides of a sewn seam is one line
         lines = [x for x in lines if not x & edges] + [edges.union(*(x for x in lines if x & edges))]
         run = next(run for quilt in result.constraints for run in quilt.runs if run.run_id == line.run_ids[0])
         slopes.append(degrees(atan2(*sorted((abs(run.end.a - run.start.a), abs(run.end.b - run.start.b))))))
         joint = max(joint, line.joint_change_percent, key=abs)
-        named += (name, lost), ("Straight over", line.corner_vertex_ids)
+        named += (name, name and (lost or line.source_edge_ids)), ("Straight over", line.corner_vertex_ids)
     wrong = asked.difference(*lines)
     # Two vertices at one place are one end: nobody sees the edge without length between them.
     ends = sorted((*mesh.vertices[v].co, v) for line in lines for v in {v for edge in line.intersection(word) for v in mesh.edges[int(edge[1:])].vertices})
     for name, ids in (*named, ("LINE_CORNER", [f"v{a[3]}" for a, b in zip(ends, ends[1:]) if a[:3] == b[:3]])):
-        notes.setdefault(name + " on one side" * any({*ids} <= x for x in lines), {}).update((x, None) for x in ids if x in wrong or not wrong)
+        aside = not _LINE_STANDS.issuperset(name.split()) and any({*ids} <= x for x in lines)
+        notes.setdefault(name + " on one side" * aside, {}).update((x, None) for x in ids if x in wrong or not wrong)
     notes = [f"{name} {', '.join([*ids][:5])}{f' +{len(ids) - 5} more' * (len(ids) > 5)}: "
-             + "; ".join(_LINE_NAMES[x] for x in name.split() if x in _LINE_NAMES) for name, ids in notes.items() if ids]
+             + "straight, but " * _LINE_STANDS.issuperset(name.split()) + "; ".join(_LINE_NAMES[x] for x in name.split() if x in _LINE_NAMES)
+             for name, ids in notes.items() if ids]
     if wrong:
         raise ValueError(" | ".join([*torn, *notes]))
     changed = f", a joint {joint:+.1f}%" if round(joint, 1) else ""

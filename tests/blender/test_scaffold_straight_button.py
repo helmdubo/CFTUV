@@ -1,9 +1,10 @@
 """Run in an empty background Blender. Straighten Edges and Clear: the word and the maps change together, or nothing does."""
 
+from cmath import rect
 from contextlib import redirect_stdout
 import io
 from linecache import getline
-from math import atan2, cos, degrees, dist, pi, sin
+from math import atan2, cos, degrees, dist, pi, radians, sin
 from pathlib import Path
 import re
 import sys
@@ -618,6 +619,29 @@ def an_edge_without_length():
     assert " | 2 straight lines, " in text and " | LINE_CORNER v4: two lines meet" in text, text
 
 
+def a_line_that_stands_with_a_name(straighten):
+    """The button lays it and says the name, U and S after it say it too, and Clear gives the map from before."""
+    rows, arc = 4, [pi * c / 72 for c in range(25)]
+    wave = [.12 * sin(4.4 * pi * c / 24) if 0 < c < 24 else 0. for c in range(25)]
+    cone = [((4. - .1 * z) * sin(t), (4. - .1 * z) * cos(t), z) for t, bump in zip(arc, wave) for r in range(rows + 1) for z in ((2.5 + bump) * r / rows,)]
+    quads = [(5 * c + r, 5 * c + r + 5, 5 * c + r + 6, 5 * c + r + 1) for c in range(24) for r in range(rows)]
+    # One vertex inside, higher than the top over it: the line comes down on it.
+    low = [(x, 0., z) for x, z in ((0., 0.), (0., .75), (0., 1.5), (.5, 0.), (.29, 1.18), (.5, 1.08), (1., 0.), (1., .75), (1., 1.5))]
+    fans = [(0, 3, 1), (3, 4, 1), (1, 4, 2), (4, 5, 2), (3, 6, 4), (6, 7, 4), (4, 7, 5), (7, 8, 5)]
+    for points, faces, top, name, says in ((cone, quads, range(4, 125, 5), "LINE_BY_LENGTH", "the columns at it may lean"),
+                                           (low, fans, (2, 5, 8), "LINE_FILL_KEPT", "the rows inside may bend")):
+        mesh = mesh_of(shell(points, faces)).data
+        unwrap(straighten)
+        plain, pairs = stored(mesh), [*zip(top, top[1:])]
+        chosen = pick(pairs)
+        for text, level in (press(), unwrap(straighten)):
+            assert re.search(rf" \| {name} e\d+[^|]*: straight, but {says}", text) and " | 1 straight line, " in text and level == "WARNING", text
+        assert off(places(mesh, top, range(len(faces)))) < STRAIGHT and said(mesh) == sorted(chosen)
+        pick(pairs)
+        text, _ = press(clear=True)
+        assert "LINE_" not in text and stored(mesh) == plain
+
+
 def bevels_read_from_seams():
     """The same press when the native analysis answers, and its roles are reviewed on the source of the press."""
     empty = frozenset()
@@ -759,9 +783,36 @@ def the_cut_of_a_wall(straighten):
     mesh = bpy.context.active_object.data
     for corner in (3, 2):
         assert move(corner) < STRAIGHT and len(said(mesh)) == 8
+        foot, *rows = [places(mesh, range(j, 36, 4), first) for j in range(4)]
+        assert all(over < 1e-4 for row in rows for over in off_columns(foot, row))
     pick(RING_TOP)
     press(clear=True)
     assert move(3) > WAVE and said(mesh) == []
+
+
+def off_columns(foot, row):
+    """How far every vertex of a row is from the column over its foot, as a share of the way between the ends of the foot."""
+    (x, y), (u, v) = foot[0], foot[-1]
+    return [abs((c - a) * (u - x) + (d - b) * (v - y)) / dist((x, y), (u, v)) ** 2 for (a, b), (c, d) in zip(foot, row)]
+
+
+def booth(first, top):
+    """A room of 1 by 1 metre: this wall from the corner 0 0 to the corner 1 0, whose points 0 to 5 are its two sides from the
+    foot up, and three plain ones. top: the inner vertices of its top. Returns the shell, the vertices of the top and its faces."""
+    points, faces = first
+    points = [*points, *((x, 1., z) for x in (1., 0.) for z in (0., .75, 1.5))]
+    a, b, (c, d) = (0, 1, 2), (3, 4, 5), [[len(points) - k + j for j in range(3)] for k in (6, 3)]
+    plain = [(p[j], q[j], q[j + 1], p[j + 1]) for p, q in ((b, c), (c, d), (d, a)) for j in range(2)]
+    return shell(points, faces + plain, [(p[j], p[j + 1]) for p in (a, b, c, d) for j in range(2)]), [2, *top, 5], range(len(faces))
+
+
+SIDES = [(x, 0., z) for x in (0., 1.) for z in (0., .75, 1.5)]
+# A top that climbs and goes back a little on the way; and one vertex inside that is higher than the top over it, on which the line comes down.
+STEPS = [sum(rect(.2, radians(way)) for way in (0, 32, 64, 95, 64, 32)[:k]) for k in range(1, 7)]
+BACK = booth(([*SIDES[:5], (1., 0., 2.3), *((step.real, 0., 1.5 + step.imag) for step in STEPS), *((k / 7, 0., 0.) for k in range(1, 7))],
+              [(0, 12, 6, 2, 1), *((k + 12, k + 13, k + 7, k + 6) for k in range(5)), (17, 3, 4, 5, 11)]), range(6, 12))
+LOW = booth(([*SIDES, (.5, 0., 0.), (.29, 0., 1.18), (.5, 0., 1.08)],
+             [(0, 6, 1), (6, 7, 1), (1, 7, 2), (7, 8, 2), (6, 3, 7), (3, 4, 7), (7, 4, 8), (4, 5, 8)]), (8,))
 
 
 def blade():
@@ -858,7 +909,7 @@ def the_move_names_every_line_that_it_did_not_lay():
     assert wave > WAVE and " LINE_PARTIAL_RUN e" in status and "straight line" not in status, status
     mesh = bpy.context.active_object.data
     before = stored(mesh)
-    with patch.object(op, "_lines", side_effect=RuntimeError("STOPPED")):  # what is said is read before the map is written
+    with patch.object(op, "_lines", side_effect=RuntimeError("STOPPED")):  # what is said is a part of the move: without it the map goes back
         try:
             move((97, 98), tops, range(24), RING_TOP)
             raise AssertionError("the move went through")
@@ -868,6 +919,11 @@ def the_move_names_every_line_that_it_did_not_lay():
     assert stored(mesh) == before
     status, wave = move((97, 98), tops, range(24), RING_TOP)
     assert wave < STRAIGHT and " | 1 straight line, 0.00\N{DEGREE SIGN} off the UV axis" in status and " LINE_PARTIAL_RUN e" in status, status
+    for (room, tops, first), name, says in ((BACK, "LINE_BY_LENGTH", "the columns at it may lean"), (LOW, "LINE_FILL_KEPT", "the rows inside may bend")):
+        mesh_of(room)
+        unwrap()
+        status, wave = move((len(room[0]) - 3, len(room[0]) - 2), tops, first, [*zip(tops, tops[1:])])
+        assert wave < STRAIGHT and " | 1 straight line, " in status and re.search(rf"{name} e\d+[^|]*: straight, but {says}", status), status
     mesh_of(tube())
     unwrap()
     status, wave = move((0, 1), [3, 5, 7, 9], (1, 2, 3), [(3, 5), (5, 7), (7, 9)])
@@ -907,6 +963,7 @@ def run():
         moved_islands_stay(straighten)
         rounds_leave_the_quilt(straighten)
         the_seam_of_a_line_goes(straighten)
+        a_line_that_stands_with_a_name(straighten)
         for first in (False,) if straighten else MODES:
             undone(straighten, first)
         for worked in MODES:

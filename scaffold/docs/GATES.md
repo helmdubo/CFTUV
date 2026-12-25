@@ -43,6 +43,4 @@
 
 ## Гейты
 
-- ACTIVE · straighten-keep-u · ветка claude/gate-straighten-keep-u · gates/straighten-keep-u.md · Straighten Edges не двигает вершины вдоль прямой
-- NEXT · select-faces · ветка claude/gate-select-faces · gates/select-faces.md · Select берёт полы, стены, скаты и свободные края; у горизонтальных углов есть верх и низ
-- NEXT · openings · ветка claude/gate-openings · gates/openings.md · Select берёт откосы окон и похожие патчи; у свободных краёв есть «без проёмов»
+- ACTIVE · openings · ветка claude/gate-openings · gates/openings.md · Select берёт откосы окон и похожие патчи; у свободных краёв есть «без проёмов»

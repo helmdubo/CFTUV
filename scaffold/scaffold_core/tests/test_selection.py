@@ -763,6 +763,8 @@ def test_an_edge_that_is_not_measured_is_named():
     assert _kinds(low) == {NOWHERE: 4}
     thin = _cube({"100": BOX["000"], "101": BOX["001"]}, FACES[2:3])  # and one without width: its sides still stand
     assert _kinds(thin) == {SIDE: 2, NOWHERE: 2}
+    crossed = _cube(faces=[("000", "100", "001", "101")], seams=())  # its halves look apart: an area and no normal
+    assert _looks(crossed) == {"f0": NOWHERE} and _kinds(crossed) == {LEANING: 2, NOWHERE: 2}
     assert len(_borders(make_three_quad_non_manifold_source())) == 9
     for tee, scene in _tees():
         roofless = replace(tee, faces={k: tee.faces[k] for k in ("f0", "f1")}, selected_face_ids=("f0", "f1"))
