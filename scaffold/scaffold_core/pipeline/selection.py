@@ -2,8 +2,8 @@
 Layer: pipeline
 
 Rules:
-- The answer to a question of the user about the seams: which corners are outer or inner, upright or level.
-  Read from Layers 1-3 and the bound bevels for a command that selects them; stored in no record.
+- The answer to a question of the user: which corners at the seams are outer or inner, upright or level, and which faces
+  look up, down, aside or are slopes. Read from Layers 1-3 and the bound bevels for a command that selects; stored nowhere.
 - No cut, quilt, pin or UV depends on it: no module of the core imports this one.
 - Each edge of a seam answers for itself: what is not measured says so; an edge of three or more faces is the command's
   to name. A corner cut off by a bevel answers by the pairs of opposite edges of the strip, its seams are no corners.
@@ -16,7 +16,7 @@ from itertools import groupby
 
 from scaffold_core.ids import SourceFaceId
 from scaffold_core.layer_0_source.marks import SourceMarkKind
-from scaffold_core.layer_2_geometry.measures import Vector3, dot, normalize, scale, signed_dihedral, subtract
+from scaffold_core.layer_2_geometry.measures import Vector3, cross, dot, normalize, scale, signed_dihedral, subtract
 from scaffold_core.layer_3_relations.model import DihedralKind, PatchAdjacency, PatchQuadLadderReading, RunCornerKind
 from scaffold_core.layer_3_relations.roundoff import angle_kind, classify_dihedral, vector_angle
 from scaffold_core.pipeline.bevel_binding import (
@@ -27,12 +27,18 @@ from scaffold_core.pipeline.context import PipelineContext
 NO_BEVELS = BevelBinding((), (), ())
 
 
-def _answer(turn: float | None, error: float, direction: Vector3, to_scene: Sequence[Vector3]):
-    """(fold, lean) of one edge or one pair, see `seam_corners`."""
+def _lean(direction: Vector3, to_scene: Sequence[Vector3]) -> tuple[RunCornerKind | None, bool | None]:
+    """How a direction stands in the scene: STRAIGHT along the vertical, RIGHT across it, OTHER inclined, None no direction.
+    And whether it points up; across the vertical it does neither."""
     x, y, z = (dot(row, direction) for row in to_scene)
     angle = vector_angle((x, y, -abs(z)), (0., 0., 1.))  # pi / 2 to pi
-    return (DihedralKind.UNDEFINED if turn is None else classify_dihedral(turn, error),
-            None if angle is None else angle_kind(angle))
+    lean = None if angle is None else angle_kind(angle)
+    return lean, None if lean in (None, RunCornerKind.RIGHT) else z > 0.
+
+
+def _answer(turn: float | None, error: float, direction: Vector3, to_scene: Sequence[Vector3]):
+    """(fold, lean) of one edge or one pair, see `seam_corners`."""
+    return DihedralKind.UNDEFINED if turn is None else classify_dihedral(turn, error), _lean(direction, to_scene)[0]
 
 
 def _rows(answers: Sequence, closed: bool) -> list[tuple[tuple, tuple[int, ...]]]:
@@ -121,3 +127,23 @@ def bevel_corners(
             answer = rows[0][0] if len(rows) == 1 else (DihedralKind.UNDEFINED, None)
             found.append((*answer, strip, strip.strip.patch.source_face_ids))
     return tuple(found)
+
+
+def _normals_to_scene(to_scene: Sequence[Vector3]) -> tuple[Vector3, ...]:
+    """The rows for the normal of a face: across the face in a stretched object too, and outside in a mirrored one."""
+    x, y, z = to_scene
+    rows = cross(y, z), cross(z, x), cross(x, y)
+    return rows if dot(x, rows[0]) > 0. else tuple(scale(row, -1.) for row in rows)
+
+
+def face_sides(
+    context: PipelineContext, to_scene: Sequence[Vector3], binding: BevelBinding = NO_BEVELS,
+) -> tuple[tuple[RunCornerKind | None, bool | None, SourceFaceId], ...]:
+    """Where every face looks in the scene, by its own normal: (lean, up, face). STRAIGHT is a floor, up, or a ceiling, not
+    up; RIGHT a wall, neither; OTHER a slope; None a face without area. A face of a bevel that is a part of a corner is left out.
+    """
+    bevels = {patch.id for patch in (*(strip.patch for strip in binding.strips), *binding.joined_junctions)}
+    rows = _normals_to_scene(to_scene)
+    return tuple((*_lean(normal, rows), face) for patch in context.topology_snapshot.patches.values() if patch.id not in bevels
+                 for face, (normal, _) in zip(
+                     patch.source_face_ids, context.geometry_facts.patch_facts[patch.id].face_normals, strict=True))

@@ -1,5 +1,5 @@
 """Select Corners: select the edges where two patches meet at a seam in an outer or an inner corner, or the faces of the
-bevel that stands there instead (G0 DD-59).
+bevel that stands there instead. Select Faces: the faces that look one way (G0 DD-59).
 
 Only the selection and the select mode change. The core answers for the whole mesh, this file picks what was asked and names the rest.
 """
@@ -17,6 +17,8 @@ from .scaffold_uv_operator import _relations, with_bevel_roles
 
 _FOLDS = {"OUTER": "CONVEX", "INNER": "CONCAVE"}
 _LEANS = {"VERTICAL": "STRAIGHT", "HORIZONTAL": "RIGHT"}
+_FACES = {"UP": ("STRAIGHT", True), "DOWN": ("STRAIGHT", False), "VERTICAL": ("RIGHT", None),
+          "SLOPE_UP": ("OTHER", True), "SLOPE_DOWN": ("OTHER", False)}
 
 
 def _read_mesh(api, obj):
@@ -67,6 +69,14 @@ def _read(api, obj):
     known = {face for *_, faces in beveled for face in faces}
     unread = sum(not strip <= known for strip in found) + sum(fold == "UNDEFINED" for fold, *_ in beveled)
     return sharp + beveled, unread, notes
+
+
+def _read_faces(api, obj):
+    """The faces of the mesh as (lean, up, index), how many bevels are among them, and the notes."""
+    mesh, found, notes = _read_mesh(api, obj)
+    faces = [(lean, up, int(face[1:])) for lean, up, face in api.face_sides(*mesh)]
+    known = {face for *_, face in faces}
+    return faces, sum(not known.isdisjoint(strip) for strip in found), notes
 
 
 def _meshes(context, kind, extend, read, count, notes):
@@ -143,6 +153,20 @@ def _select(context, side, direction, edges, extend):
     return _report(said, kind, count, (inclined, "not measured", "inside one patch", "hidden"), notes)
 
 
+def _select_faces(context, facing, extend):
+    """Select the faces that look this way in every mesh of this Edit Mode: what is said of it, and the level."""
+    count, notes = Counter(), []
+    for _, bm, faces in _meshes(context, "face", extend, _read_faces, count, notes):
+        count["of bevels"] += len(bm.faces) - len(faces)
+        for lean, up, face in faces:
+            if (lean, up) == _FACES[facing]:
+                count["hidden" if bm.faces[face].hide else "selected"] += 1
+                bm.faces[face].select_set(not bm.faces[face].hide)
+            count["not measured"] += lean is None
+    said = [f"{facing.capitalize().replace('_', ' ')}: {count['selected']} face{'s' * (count['selected'] != 1)}"]
+    return _report(said, "face", count, ("of bevels", "not measured", "hidden"), notes)
+
+
 _EXTEND = bpy.props.BoolProperty(name="Extend", description="Add to the selection instead of replacing it", options={"SKIP_SAVE"})
 
 
@@ -187,3 +211,22 @@ class HOTSPOTUV_OT_SelectCorners(_Press, bpy.types.Operator):
 
     def select(self, context):
         return _select(context, self.side, self.direction, self.edges, self.extend)
+
+
+class HOTSPOTUV_OT_SelectFaces(_Press, bpy.types.Operator):
+    bl_idname = "hotspotuv.select_faces"
+    bl_label = "Select Faces"
+    bl_description = ("Select all faces that look one way in the scene: floors, ceilings, walls or slopes. Each face answers by "
+                      "its own normal. The faces of the bevels that were read are left out, they belong to a corner. Shift adds "
+                      "to the selection. UVs and seams stay. Not measured: a face without area")
+
+    facing: bpy.props.EnumProperty(name="Facing", default="UP", items=(
+        ("UP", "Up", "Floors, window sills, the tops of walls"),
+        ("DOWN", "Down", "Ceilings, the tops of openings as seen from below"),
+        ("VERTICAL", "Vertical", "Walls and the sides of openings"),
+        ("SLOPE_UP", "Slope Up", "Inclined and seen from above, as a roof. A bevel that was not read answers here too"),
+        ("SLOPE_DOWN", "Slope Down", "Inclined and seen from below, as the underside of a stair")))
+    extend: _EXTEND
+
+    def select(self, context):
+        return _select_faces(context, self.facing, self.extend)
