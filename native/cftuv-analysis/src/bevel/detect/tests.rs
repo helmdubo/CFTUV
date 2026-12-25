@@ -1,3 +1,4 @@
+use super::super::{analyze, Input, Report};
 use super::*;
 
 fn mesh(coords: Vec<Point>, faces: Vec<Vec<usize>>) -> Mesh {
@@ -422,4 +423,530 @@ fn a_uniform_wall_does_not_split_into_single_chamfers() {
         assert_eq!(d.events["BEVEL_CONTINUOUS_ARC"], 1);
     }
     assert!(detect(&m, 1., Some(&[3])).strip.is_empty());
+}
+
+/// A convex solid, each edge bevelled by one segment. `setback` says how far from edge `e`
+/// face `f` ends. The faces of the solid come first, then its strips, then its junctions.
+struct Bevelled {
+    mesh: Mesh,
+    strip: BTreeSet<usize>,
+    node: BTreeSet<usize>,
+    /// The strip of each edge of the solid.
+    of: BTreeMap<Edge, usize>,
+}
+
+fn bevelled(
+    points: &[Point],
+    solid: &[Vec<usize>],
+    setback: impl Fn(Edge, usize) -> f64,
+) -> Bevelled {
+    let mut coords = Vec::new();
+    let mut id = BTreeMap::new();
+    let mut side = BTreeMap::new();
+    let mut faces = Vec::new();
+    for (f, cycle) in solid.iter().enumerate() {
+        let n = cycle.len();
+        let mut inner = Vec::new();
+        for i in 0..n {
+            let (before, v, after) = (cycle[(i + n - 1) % n], cycle[i], cycle[(i + 1) % n]);
+            let along = |w: usize| unit(sub(points[w], points[v])).unwrap();
+            let (a, b) = (along(before), along(after));
+            let sine = length(cross(a, b));
+            let (from_a, from_b) = (setback(edge(before, v), f), setback(edge(v, after), f));
+            id.insert((f, v), coords.len());
+            inner.push(coords.len());
+            coords.push(std::array::from_fn(|k| {
+                points[v][k] + (a[k] * from_b + b[k] * from_a) / sine
+            }));
+            side.insert((v, after), f);
+        }
+        faces.push(inner);
+    }
+    let mut of = BTreeMap::new();
+    for (&(a, b), &f) in &side {
+        if a < b {
+            let g = side[&(b, a)];
+            of.insert((a, b), faces.len());
+            faces.push(vec![id[&(f, b)], id[&(f, a)], id[&(g, a)], id[&(g, b)]]);
+        }
+    }
+    let first = faces.len();
+    for v in 0..points.len() {
+        // The face that leaves `v` along an edge follows the one that arrives by it.
+        let next = side
+            .iter()
+            .filter(|(&(a, _), _)| a == v)
+            .map(|(&(a, b), &f)| (side[&(b, a)], f))
+            .collect::<BTreeMap<_, _>>();
+        let start = *next.keys().next().unwrap();
+        let mut cycle = vec![id[&(start, v)]];
+        let mut f = next[&start];
+        while f != start {
+            cycle.push(id[&(f, v)]);
+            f = next[&f];
+        }
+        faces.push(cycle);
+    }
+    Bevelled {
+        strip: (solid.len()..first).collect(),
+        node: (first..faces.len()).collect(),
+        mesh: mesh(coords, faces),
+        of,
+    }
+}
+
+/// A prism of height 2 on a regular base, its corners at distance `radius` from the axis.
+fn drum(sides: usize, radius: f64) -> (Vec<Point>, Vec<Vec<usize>>) {
+    let points = (0..2 * sides)
+        .map(|i| {
+            let a = std::f64::consts::TAU * ((i % sides) as f64 + 0.5) / sides as f64;
+            let z = if i < sides { -1.0 } else { 1.0 };
+            [radius * a.cos(), radius * a.sin(), z]
+        })
+        .collect();
+    let mut solid = vec![(0..sides).rev().collect(), (sides..2 * sides).collect()];
+    solid.extend((0..sides).map(|i| {
+        let j = (i + 1) % sides;
+        vec![i, j, j + sides, i + sides]
+    }));
+    (points, solid)
+}
+
+fn cube(setback: impl Fn(Edge, usize) -> f64) -> Bevelled {
+    let (points, solid) = drum(4, 2_f64.sqrt());
+    bevelled(&points, &solid, setback)
+}
+
+/// Both meshes in one, the second 5 m aside. The number its faces are shifted by.
+fn beside(a: &Mesh, b: &Mesh) -> (Mesh, usize) {
+    let (v, f) = (a.coords.len(), a.faces.len());
+    let aside = b.coords.iter().map(|&[x, y, z]| [x + 5.0, y, z]);
+    let moved = b.faces.iter().map(|c| c.iter().map(|i| i + v).collect());
+    let coords = a.coords.iter().copied().chain(aside).collect();
+    (
+        mesh(coords, a.faces.iter().cloned().chain(moved).collect()),
+        f,
+    )
+}
+
+fn shifted(faces: &BTreeSet<usize>, by: usize) -> BTreeSet<usize> {
+    faces.iter().map(|f| f + by).collect()
+}
+
+#[test]
+fn a_bevelled_cube_is_twelve_strips_and_eight_junctions() {
+    let c = cube(|_, _| 0.1);
+    assert_eq!((c.strip.len(), c.node.len()), (12, 8));
+    let found = detect(&c.mesh, 0.25, None);
+    assert_eq!((found.strip, found.node), (c.strip, c.node));
+    assert!(found.ambiguous.is_empty());
+}
+
+#[test]
+fn a_seed_grows_the_bevel_of_its_own_cube_and_a_flat_one_grows_nothing() {
+    let c = cube(|_, _| 0.1);
+    let (m, by) = beside(&c.mesh, &c.mesh);
+    let (strip, node) = (shifted(&c.strip, by), shifted(&c.node, by));
+    let far = *strip.first().unwrap();
+    for seeds in [&[far][..], &[*node.first().unwrap()], &[0, far]] {
+        let found = detect(&m, 0.25, Some(seeds));
+        assert_eq!((&found.strip, &found.node), (&strip, &node), "{seeds:?}");
+    }
+    let flat = detect(&m, 0.25, Some(&[0]));
+    assert!(flat.strip.is_empty() && flat.node.is_empty());
+}
+
+#[test]
+fn a_bevel_of_another_offset_beyond_a_junction_is_not_taken() {
+    // The upright edges are taken off by 0.1 on both sides, the level ones by 0.02 on the wall.
+    let level = |e: Edge| e.0 / 4 == e.1 / 4;
+    let c = cube(|e, f| if level(e) && f >= 2 { 0.02 } else { 0.1 });
+    let all = detect(&c.mesh, 0.25, None);
+    assert_eq!((&all.strip, &all.node), (&c.strip, &c.node));
+    let top = (4..8).map(|i| c.of[&edge(i, 4 + (i + 1) % 4)]).collect();
+    let ring = detect(&c.mesh, 0.25, Some(&[c.of[&(4, 5)]]));
+    assert_eq!(ring.strip, top);
+    assert_eq!(ring.node, c.node.iter().copied().skip(4).collect());
+    assert_eq!(ring.events["BEVEL_SEED_OFFSET_MISMATCH"], 4);
+    let upright = c.of[&(0, 4)];
+    let post = detect(&c.mesh, 0.25, Some(&[upright]));
+    assert_eq!(post.strip, BTreeSet::from([upright]));
+    assert_eq!(post.node.len(), 2);
+    assert_eq!(post.events["BEVEL_SEED_OFFSET_MISMATCH"], 4);
+}
+
+#[test]
+fn one_offset_is_one_bevel_however_its_chords_differ() {
+    // The edges of an octagonal post turn by 45 degrees and by 90: chords 0.083 and 0.064.
+    let (points, solid) = drum(8, 1.0);
+    let c = bevelled(&points, &solid, |_, _| 0.045);
+    for seed in [c.of[&(0, 8)], c.of[&(0, 1)]] {
+        let found = detect(&c.mesh, 0.25, Some(&[seed]));
+        assert_eq!((&found.strip, &found.node), (&c.strip, &c.node));
+        assert!(!found.events.contains_key("BEVEL_SEED_OFFSET_MISMATCH"));
+    }
+}
+
+/// Each junction a fan of three triangles about its middle, `rise` out of its plane.
+fn fanned(c: &Bevelled, rise: f64) -> (Mesh, BTreeSet<usize>) {
+    let mut coords = c.mesh.coords.clone();
+    let mut faces = c.mesh.faces.clone();
+    let mut node = BTreeSet::new();
+    for &f in &c.node {
+        let cycle = faces[f].clone();
+        let middle: Point =
+            std::array::from_fn(|k| cycle.iter().map(|&v| coords[v][k]).sum::<f64>() / 3.0);
+        let out = unit(middle).unwrap();
+        let apex = coords.len();
+        coords.push(std::array::from_fn(|k| middle[k] + rise * out[k]));
+        faces[f] = vec![cycle[0], cycle[1], apex];
+        node.extend([f, faces.len(), faces.len() + 1]);
+        faces.push(vec![cycle[1], cycle[2], apex]);
+        faces.push(vec![cycle[2], cycle[0], apex]);
+    }
+    (mesh(coords, faces), node)
+}
+
+#[test]
+fn a_corner_whose_faces_touch_one_strip_each_is_one_junction_unless_it_is_flat() {
+    let c = cube(|_, _| 0.1);
+    let (m, node) = fanned(&c, 0.01);
+    let raised = detect(&m, 0.25, None);
+    assert_eq!((&raised.strip, &raised.node), (&c.strip, &node));
+    assert_eq!(raised.events["BEVEL_NODE_CLUSTER"], 24);
+    let (m, _) = fanned(&c, 0.0);
+    let flat = detect(&m, 0.25, None);
+    assert_eq!(flat.strip, c.strip);
+    assert!(flat.node.is_empty());
+    assert_eq!(flat.events["BEVEL_NODE_FLAT_EDGE"], 24);
+}
+
+#[test]
+fn a_face_between_junctions_is_measured_by_the_smaller_of_them() {
+    // The cap of a post, 0.33 across. Two of its neighbours are junctions, no strip is near.
+    let post = extrusion(&[[0.0, 0.0], [0.26, 0.0], [0.26, 0.2], [0.0, 0.2]], true);
+    let g = Geometry::new(&post);
+    let cap = 4;
+    for (strip, node, taken) in [
+        (vec![], vec![(0, 0.06), (1, 0.09)], false),
+        (vec![], vec![(0, 0.09), (1, 0.09)], true),
+        (vec![(2, 0.2)], vec![(0, 0.06)], true),
+    ] {
+        let mut found = Found {
+            rows: Vec::new(),
+            strip: BTreeMap::from_iter(strip),
+            node: BTreeMap::from_iter(node),
+            events: Events::new(),
+        };
+        found.grow_nodes(&g);
+        assert_eq!(found.node.contains_key(&cap), taken, "{:?}", found.node);
+    }
+}
+
+#[test]
+fn a_turn_is_signed_by_the_order_of_the_edge_not_by_the_middle_of_the_face() {
+    // A wall under the inner corner of an L: the middle of the L lies beyond that edge.
+    let coords = [
+        [0., 0., 1.],
+        [2., 0., 1.],
+        [2., 0.6, 1.],
+        [0.6, 0.6, 1.],
+        [0.6, 2., 1.],
+        [0., 2., 1.],
+        [0.6, 0.6, 0.],
+        [2., 0.6, 0.],
+        [0., 0., 0.],
+        [2., 0., 0.],
+    ];
+    let walls = [vec![3, 2, 7, 6], vec![1, 0, 8, 9]];
+    let top = vec![0, 1, 2, 3, 4, 5];
+    for faces in [
+        vec![walls[0].clone(), walls[1].clone(), top.clone()],
+        vec![top.clone(), walls[0].clone(), walls[1].clone()],
+    ] {
+        let m = mesh(coords.to_vec(), faces);
+        let g = Geometry::new(&m);
+        assert!((g.turns[&(2, 3)] - 90.0).abs() < 1e-9);
+        assert!((g.turns[&(0, 1)] - 90.0).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn a_strip_beside_a_face_that_clamp_overlap_collapsed_is_found_through_it() {
+    let bevel = chords(0.1, 0.1, 90.0, 2);
+    let steps = [(0.0, 0.9), bevel[0], (45.0, 0.0), bevel[1], (90.0, 0.9)];
+    let m = prism(&steps);
+    assert!(Geometry::new(&m).normal[2].is_none());
+    let found = detect(&m, 0.25, None);
+    assert_eq!(found.strip, BTreeSet::from([1, 3]));
+    assert!(found.node.is_empty());
+    assert_eq!(found.events["BEVEL_EDGE_THROUGH_DEGENERATE_FACE"], 2);
+}
+
+#[test]
+fn a_row_whose_outer_rail_turns_slightly_against_it_stays_whole() {
+    let row = [(0.0, 0.05), (30.0, 0.05), (60.0, 0.05)];
+    for (floor, whole) in [(6.0, true), (20.0, false)] {
+        let steps = [&[(floor, 0.8)][..], &row, &[(90.0, 0.8)]].concat();
+        let found = detect(&prism(&steps), 0.25, None);
+        assert_eq!(found.strip == BTreeSet::from([1, 2, 3]), whole, "{floor}");
+        let counter = found.events.get("BEVEL_ROW_END_COUNTER_TURN").copied();
+        assert_eq!(counter.unwrap_or(0), usize::from(whole));
+    }
+}
+
+#[test]
+fn a_row_whose_rails_fan_out_towards_a_corner_stays_whole() {
+    // A miter turns the rails by 3 degrees a face: each is parallel to the next, not to all.
+    let m = prism(
+        &[
+            &[(0.0, 0.9)][..],
+            &chords(0.1, 0.1, 90.0, 3),
+            &[(90.0, 0.9)],
+        ]
+        .concat(),
+    );
+    let mut fan = extrusion(&[[0.0; 2]; 6], false);
+    for i in 0..6 {
+        let a = (3.0 * (i as f64 - 1.0).clamp(0.0, 3.0)).to_radians();
+        let [x, y, z] = m.coords[2 * i];
+        fan.coords[2 * i] = [x, y, z];
+        fan.coords[2 * i + 1] = [x + a.sin(), y, z + a.cos()];
+    }
+    let found = detect(&fan, 0.25, None);
+    assert_eq!(found.strip, BTreeSet::from([1, 2, 3]));
+    assert!(!found.events.contains_key("BEVEL_BAND_NOT_PARALLEL"));
+}
+
+#[test]
+fn a_profile_wider_than_the_limit_is_not_found_in_parts() {
+    for segments in [1, 2, 4] {
+        let bevel = chords(0.2, 0.2, 90.0, segments);
+        let m = prism(&[&[(0.0, 0.8)][..], &bevel, &[(90.0, 0.8)]].concat());
+        let wide = detect(&m, 0.5, None);
+        assert_eq!(wide.strip, (1..=segments).collect(), "{segments}");
+        let narrow = detect(&m, 0.15, None);
+        assert!(narrow.strip.is_empty(), "{segments}: {:?}", narrow.strip);
+    }
+}
+
+/// The whole answer about `selected` faces: roles, chains, borders and cuts.
+fn ask(m: &Mesh, mode: &str, selected: &BTreeSet<usize>, strength: &[i32]) -> Report {
+    let ints = |v: Vec<usize>| v.into_iter().map(|i| i as i32).collect::<Vec<_>>();
+    let mut by_id = m.ids.iter().map(|(&e, &i)| (i, e)).collect::<Vec<_>>();
+    by_id.sort_unstable();
+    let chosen = (0..m.faces.len()).map(|f| u8::from(selected.contains(&f)));
+    let input = Input {
+        xyz: m.coords.as_flattened(),
+        edge_vertices: &ints(by_id.iter().flat_map(|&(_, (a, b))| [a, b]).collect()),
+        loops: &ints(m.faces.concat()),
+        sizes: &ints(m.faces.iter().map(Vec::len).collect()),
+        flags: &chosen.collect::<Vec<_>>(),
+        seams: &[],
+        strength,
+        overrides: &[],
+    };
+    analyze(input, mode, 0.25).unwrap()
+}
+
+fn set(rows: &[usize]) -> BTreeSet<usize> {
+    rows.iter().copied().collect()
+}
+
+/// What Bevel writes with Face Strength All: strong, medium, weak.
+fn strength(c: &Bevelled) -> Vec<i32> {
+    let mark = |f| match () {
+        _ if c.strip.contains(&f) => 0,
+        _ if c.node.contains(&f) => -16384,
+        _ => 16384,
+    };
+    (0..c.mesh.faces.len()).map(mark).collect()
+}
+
+#[test]
+fn the_selected_bevel_of_a_cube_is_one_network_of_borders_and_contacts() {
+    let c = cube(|_, _| 0.1);
+    let r = ask(&c.mesh, "ROLES", &(&c.strip | &c.node), &[]);
+    assert_eq!(
+        (set(&r.strips), set(&r.junctions)),
+        (c.strip.clone(), c.node.clone())
+    );
+    assert!(r.unresolved.is_empty() && !r.strength);
+    let t = &r.topology;
+    assert_eq!(
+        (t.chains.len(), t.junctions.len(), t.contacts.len()),
+        (12, 8, 24)
+    );
+    let contacts = t.contacts.iter().flat_map(|c| c.2.clone()).collect();
+    assert_eq!((r.boundary.len(), set(&r.cuts)), (24, contacts));
+    assert!(r.cuts.iter().all(|e| !r.boundary.contains(e)));
+}
+
+#[test]
+fn a_single_selected_junction_ends_on_its_whole_boundary() {
+    let c = cube(|_, _| 0.1);
+    let node = *c.node.first().unwrap();
+    let r = ask(&c.mesh, "ROLES", &BTreeSet::from([node]), &[]);
+    assert_eq!((r.strips.len(), &r.junctions[..]), (0, &[node][..]));
+    let around = edges(&c.mesh.faces[node]).map(|e| c.mesh.ids[&e]).collect();
+    assert_eq!(set(&r.boundary), around);
+}
+
+#[test]
+fn a_selected_face_without_a_profile_is_unresolved_and_the_bevel_is_still_read() {
+    let c = cube(|_, _| 0.1);
+    let coords = (0..16)
+        .map(|i| [(i % 4) as f64, (i / 4) as f64, 0.0])
+        .collect();
+    let quad = |i: usize| vec![i, i + 1, i + 5, i + 4];
+    let quads = (0..9).map(|f| quad(f / 3 * 4 + f % 3)).collect();
+    let (m, by) = beside(&c.mesh, &mesh(coords, quads));
+    let bevel = &c.strip | &c.node;
+    let r = ask(&m, "ROLES", &(&bevel | &BTreeSet::from([by + 4])), &[]);
+    assert_eq!(r.unresolved, [by + 4]);
+    assert_eq!((set(&r.strips), set(&r.junctions)), (c.strip, c.node));
+    let alone = ask(&m, "ROLES", &BTreeSet::from([by + 4]), &[]);
+    assert!(alone.strips.is_empty() && alone.junctions.is_empty());
+}
+
+#[test]
+fn a_strip_beside_a_corner_under_a_noisy_top_is_a_strip() {
+    // The corner of a wall. The far corner of the face over the first piece of the strip is
+    // lifted: the normal of that whole face leans away, the face is level at the rail.
+    for rise in [0.0, 0.25] {
+        let (w, a, b, end, low) = (0.1, 0.5, 0.6, 1.3, -1.0);
+        let named: [&[Point]; 9] = [
+            &[[w, w, 0.], [w, 0., -w], [0., w, -w]],
+            &[[w, w, 0.], [a, w, 0.], [a, 0., -w], [w, 0., -w]],
+            &[[a, w, 0.], [end, w, 0.], [end, 0., -w], [a, 0., -w]],
+            &[[w, w, 0.], [0., w, -w], [0., b, -w], [w, b, 0.]],
+            &[[w, 0., -w], [w, 0., low], [0., w, low], [0., w, -w]],
+            &[[w, w, 0.], [w, b, 0.], [a, b, rise], [a, w, 0.]],
+            &[[a, w, 0.], [a, b, rise], [end, b, 0.], [end, w, 0.]],
+            &[
+                [w, 0., -w],
+                [a, 0., -w],
+                [end, 0., -w],
+                [end, 0., low],
+                [w, 0., low],
+            ],
+            &[[0., w, -w], [0., w, low], [0., b, low], [0., b, -w]],
+        ];
+        let mut coords = Vec::<Point>::new();
+        let mut faces = Vec::new();
+        for face in named {
+            let number = |p: &Point| {
+                coords.iter().position(|q| q == p).unwrap_or_else(|| {
+                    coords.push(*p);
+                    coords.len() - 1
+                })
+            };
+            faces.push(face.iter().map(number).collect());
+        }
+        let m = mesh(coords, faces);
+        let r = ask(&m, "ROLES", &(0..5).collect(), &[]);
+        assert_eq!(
+            (&r.strips[..], &r.junctions[..]),
+            (&[1, 2, 3, 4][..], &[0][..]),
+            "{rise}"
+        );
+        assert_eq!(r.topology.chains.len(), 3);
+        let corner = edges(&m.faces[0]).map(|e| m.ids[&e]).collect();
+        assert_eq!(set(&r.cuts), corner);
+        let across = m.ids[&edge(m.faces[2][0], m.faces[2][3])];
+        assert!(!r.boundary.contains(&across));
+    }
+}
+
+#[test]
+fn strip_borders_are_both_sides_and_the_open_ends_without_the_inner_edges() {
+    let m = prism(
+        &[
+            &[(0.0, 0.8)][..],
+            &chords(0.2, 0.2, 90.0, 4),
+            &[(90.0, 0.8)],
+        ]
+        .concat(),
+    );
+    let m = mesh(m.coords, m.faces[..6].to_vec());
+    let r = ask(&m, "STRIP_BOUNDARIES", &(1..5).collect(), &[]);
+    assert_eq!((r.strips.len(), r.boundary.len()), (4, 10));
+    assert!((2..5).all(|i| !r.boundary.contains(&m.ids[&(2 * i, 2 * i + 1)])));
+}
+
+#[test]
+fn face_strength_all_is_exact_where_the_shape_says_nothing() {
+    // Every strip is cut into triangles: no quad crosses the bevel, only the marks tell it.
+    let mut c = cube(|_, _| 0.1);
+    let mut marks = strength(&c);
+    let mut faces = c.mesh.faces.clone();
+    for f in c.strip.clone() {
+        let quad = faces[f].clone();
+        faces[f] = quad[..3].to_vec();
+        c.strip.insert(faces.len());
+        faces.push(vec![quad[0], quad[2], quad[3]]);
+        marks.push(0);
+    }
+    let one = mesh(c.mesh.coords, faces);
+    let (m, by) = beside(&one, &one);
+    let marks = marks.repeat(2);
+    let seed = BTreeSet::from([by + c.strip.first().unwrap()]);
+    let grown = ask(&m, "GROW", &seed, &marks);
+    assert_eq!(set(&grown.strips), shifted(&c.strip, by));
+    assert_eq!(set(&grown.junctions), shifted(&c.node, by));
+    assert!(grown.strength);
+    let all = ask(&m, "SELECT", &BTreeSet::new(), &marks);
+    assert_eq!((all.strips.len(), all.junctions.len()), (48, 16));
+    assert!(ask(&m, "SELECT", &BTreeSet::new(), &[]).strips.is_empty());
+    let flat = ask(&m, "GROW", &BTreeSet::from([0]), &marks);
+    assert!(flat.strips.is_empty() && flat.junctions.is_empty());
+    assert_eq!(flat.events["BEVEL_SEED_NOT_BEVEL"], 1);
+}
+
+#[test]
+fn a_mark_does_not_make_a_strip_of_a_triangle_among_quads() {
+    // The marks of a joined mesh can be stale: in a group of quads each face needs a profile.
+    let c = cube(|_, _| 0.1);
+    let mut marks = strength(&c);
+    let cut = *c.strip.first().unwrap();
+    let mut faces = c.mesh.faces.clone();
+    let half = vec![faces[cut][0], faces[cut][2], faces[cut][3]];
+    faces[cut].pop();
+    faces.push(half);
+    marks.push(0);
+    let m = mesh(c.mesh.coords, faces);
+    let r = ask(&m, "SELECT", &BTreeSet::new(), &marks);
+    assert_eq!(set(&r.strips), &c.strip - &BTreeSet::from([cut]));
+    assert_eq!(set(&r.junctions), c.node);
+}
+
+#[test]
+fn a_mark_that_the_shape_contradicts_is_named_and_the_shape_holds() {
+    let c = cube(|_, _| 0.1);
+    let mut marks = strength(&c);
+    marks[*c.strip.first().unwrap()] = -16384;
+    let r = ask(&c.mesh, "ROLES", &(&c.strip | &c.node), &marks);
+    assert_eq!(
+        (set(&r.strips), set(&r.junctions)),
+        (c.strip.clone(), c.node.clone())
+    );
+    assert_eq!(r.events["BEVEL_STRENGTH_CONFLICT"], 1);
+    assert!(!r.strength);
+}
+
+#[test]
+fn weak_faces_without_strong_ones_prove_nothing() {
+    // Face Strength New marks the junctions alone: strips and walls are both zero.
+    let c = cube(|_, _| 0.1);
+    let alone = mesh(
+        vec![[0.; 3], [0.1, 0., 0.], [0., 0.1, 0.]],
+        vec![vec![0, 1, 2]],
+    );
+    let (m, by) = beside(&c.mesh, &alone);
+    let mut marks = strength(&c).iter().map(|&w| w.min(0)).collect::<Vec<_>>();
+    marks[*c.node.first().unwrap()] = 0;
+    marks.push(-16384);
+    let r = ask(&m, "SELECT", &BTreeSet::new(), &marks);
+    assert_eq!((set(&r.strips), set(&r.junctions)), (c.strip, c.node));
+    assert!(!r.strength && !r.junctions.contains(&by));
 }
