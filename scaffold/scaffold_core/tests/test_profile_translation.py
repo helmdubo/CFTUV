@@ -115,6 +115,11 @@ def test_a_strip_that_follows_an_arc_does_not_unfold(segments):
     assert unfold_faces(*_strip(90., segments, levels=4, bend=1.)) is None
 
 
+def test_faces_that_share_no_edge_do_not_unfold_together():
+    source, faces = _strip(90., 5)
+    assert unfold_faces(source, faces[:2]) and unfold_faces(source, (faces[0], faces[2])) is None
+
+
 def test_the_unfolding_starts_from_the_longest_edge_whatever_the_names_and_the_order():
     """A short edge turns its face by its own error: from the end of the strip a millimetre refuses it."""
     source, faces = _strip(90., 5, width=.02, microns=1000.)

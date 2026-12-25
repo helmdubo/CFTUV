@@ -376,11 +376,11 @@ def check_bevel_joins(result: QuiltTopology, binding: BevelBinding, *, notes=Non
     error = "BEVEL_JOIN_JUNCTION expected one sewn contact per junction"
     strips, nodes = {s.patch.id for s in binding.strips}, {p.id for p in binding.joined_junctions}
     for d in result.assembly.decisions:
-        ends = {d.first_patch_id, d.second_patch_id}
-        if d.chain_id in sewn and ends & nodes and ends.isdisjoint(strips):
+        pair = {d.first_patch_id, d.second_patch_id}
+        if d.chain_id in sewn and pair & nodes and pair.isdisjoint(strips):
             if d.chain_id not in binding.excluded_places:
                 raise ValueError(error)
-            degree.update(ends & nodes)
+            degree.update(pair & nodes)
     no_place = {d.chain_id for d in result.assembly.decisions
                 if d.outcome in (StitchOutcome.OVERLAP, StitchOutcome.FRAME_BARRIER)}
     for junction in binding.joined_junctions:

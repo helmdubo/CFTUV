@@ -166,3 +166,23 @@ def test_a_strip_with_parallel_rails_takes_the_difference_of_its_two_profiles(bu
             for points in (parallel, mirrored):
                 a, b, c = (points[v] for v in source.faces[face].vertex_ids[:3])
                 assert cross(subtract(b, a), subtract(c, a))[2] > 0.
+
+
+def test_neither_rail_alone_is_the_axis_of_a_strip():
+    """The rails part by less than the structural tolerance: read from the other one, the strip is the same."""
+    source, _ = make_mitred_walls(levels=3)
+    source = replace(source, vertices={key: replace(vertex, position=(
+        *(2. + (c - 2.) * (1. - 3e-4 * vertex.position[2]) for c in vertex.position[:2]), vertex.position[2]))
+        for key, vertex in source.vertices.items()})
+    context, turns = _context(source), []
+    at = {k: v.position for k, v in source.vertices.items()}
+    for ladder in (r for r in context.relation_snapshot.patch_quad_ladder_relations if "strip" in r.patch_id):
+        reading, = (r for r in ladder.readings if r.faces_per_column == 2)
+        a, b, rows = reading.rail_a_patch_chain_ids, reading.rail_b_patch_chain_ids, reading.profile_vertex_ids
+        back = replace(reading, rail_a_patch_chain_ids=b, rail_b_patch_chain_ids=a, profile_vertex_ids=tuple(r[::-1] for r in rows))
+        one, other = (develop_transition(source, context.topology_snapshot, Transition(
+            "transfer", ladder.id, ladder.patch_id, a + b, (1., 1.), way, ("a",), ("b",), "BEVEL", "PARALLEL_RAILS")).points
+            for way in (reading, back))
+        assert all(dist(one[p], one[q]) == pytest.approx(dist(other[p], other[q]), abs=1e-9) for p in one for q in one)
+        turns.append(_turn(at, rows))
+    assert 1e-5 < max(turns) < 1e-4

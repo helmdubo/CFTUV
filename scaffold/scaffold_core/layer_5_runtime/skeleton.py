@@ -31,7 +31,8 @@ Rules:
   An island with a form has no rigid frame. A form the island cannot lay is refused by name and the island is
   laid again with the measured shape of that patch. Layer 5 recognises no strips itself.
 - The two rails of a strip by role that the assembly unfolded are one
-  direction: so the wall behind a mitred strip takes its axis over it.
+  direction: so the wall behind a mitred strip takes its axis over it. Over
+  a square one (LADDER) its rows do that, and its rails ask for nothing.
 - In a framed island each line is checked against the unfolded frame: it
   runs one way along its axis.
 - The consumer of DD-47/49/51/52 (partition labels, line orientation
@@ -159,7 +160,7 @@ def build_island_skeletons(
     geometry = context.geometry_facts
     lookups = _selection_lookups(context, relations, rigidity)
     skeletons = []
-    bridges = {rail for t in context.feature_snapshot.transitions if t.origin == "BEVEL"
+    bridges = {rail for t in context.feature_snapshot.transitions if t.layout != "LADDER"
                for rail in t.patch_chain_ids} if context.feature_snapshot else ()
     for island in assembly.islands:
         forms = tuple(form for form in context.feature_snapshot.forms
