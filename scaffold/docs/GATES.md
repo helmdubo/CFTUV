@@ -38,3 +38,4 @@
 - `tools/blender_scaffold_facade.py` и `blender_scaffold_variants.py`: KeyError на квилте из плоских граней (на самом фасаде первый зелёный).
 
 ## Гейты
+- ACTIVE · bevel-audit · ветка claude/gate-bevel-audit · gates/bevel-audit.md · Две фаски с метками на одном меше: U, Pick и Detach читают обе
