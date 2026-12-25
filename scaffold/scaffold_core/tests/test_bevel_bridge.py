@@ -56,6 +56,13 @@ def _corner(angle):
     return (-3., 0.), (0., 0.), (3. * cos(way), 3. * sin(way))
 
 
+def _tapered(source, taper):
+    """The walls lean in towards the axis over the point 2, 2."""
+    at = {key: vertex.position for key, vertex in source.vertices.items()}
+    return replace(source, vertices={key: replace(vertex, position=(
+        *(2. + (c - 2.) * (1. - taper * at[key][2]) for c in at[key][:2]), at[key][2])) for key, vertex in source.vertices.items()})
+
+
 # --------------------------------------------------------------------------- the bridge
 
 
@@ -86,11 +93,7 @@ def test_a_house_with_a_sloping_top_is_one_ring_of_walls(levels, bulge):
 def test_the_walls_of_a_tapered_house_lie_along_both_rails_of_each_strip(segments, taper):
     """The two rails of a strip run together to the top: laid parallel, neither would be the line of its wall."""
     source, roles = make_mitred_walls(((0., 0.), (4., 0.), (4., 4.), (0., 4.)), segments, top=(2., 0., 0.))
-    vertices = {}
-    for key, vertex in source.vertices.items():
-        x, y, z = vertex.position
-        vertices[key] = replace(vertex, position=(2. + (x - 2.) * (1. - taper * z), 2. + (y - 2.) * (1. - taper * z), z))
-    context, binding = _bound(replace(source, vertices=vertices), roles)
+    context, binding = _bound(_tapered(source, taper), roles)
     assert [t.layout for t in context.feature_snapshot.transitions] == ["FACE_BY_FACE"] * 4
     plan = _planned(context, binding)
     assert len(_quilts(plan)) == 1 and sorted(_rails(plan)) == [1, 2, 2, 2]
@@ -289,12 +292,13 @@ def test_the_ring_opens_at_the_detached_strip():
         assert rails == [2 * (i != strip) for i in range(6)]
 
 
-@pytest.mark.parametrize("microns, seed", [(100., 2)])
-def test_under_noise_no_name_and_no_order_decides_which_walls_a_bridge_joins(microns, seed):
-    """Of the rails of three edges some lie on their walls and some do not. On which of its two walls a strip that is no
-    bridge hangs is a tie of two equal rails: there the order decides, with or without bridges."""
-    source, roles = make_mitred_walls(levels=3)
-    noisy, answers = moved(source, 0., 0., microns, seed), set()
+@pytest.mark.parametrize("levels, taper, microns, seed", [(3, 0., 60., 5), (3, 0., 100., 2), (3, .05, 100., 2), (6, .05, 60., 10)])
+def test_under_noise_no_name_and_no_order_decides_which_walls_a_bridge_joins(levels, taper, microns, seed):
+    """Of the rails of several edges some lie on their walls and some do not, whichever end is laid first. On which of
+    its two walls a strip that is no bridge hangs is a tie of two equal rails: there the order decides, with or without
+    bridges."""
+    source, roles = make_mitred_walls(levels=levels)
+    noisy, answers = moved(_tapered(source, taper), 0., 0., microns, seed), set()
     for mesh, was in _meshes(noisy):
         new = {f: g for g, f in was.items()}
         edges = {frozenset(new_edge.vertex_ids): key for key, new_edge in mesh.edges.items()}

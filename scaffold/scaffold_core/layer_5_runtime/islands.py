@@ -12,10 +12,13 @@ Rules:
   frame reaches every patch it can; longest seam first in each group.
 - A transition constraint can carry the frame across both its rails.
   Two placed parts need a common transform and a successful overlap test.
-- A bridge needs both banks. A strip by role with a rail off its wall gives
-  up its frame before the first seam, so no order of the seams decides it. One
-  that no rail took for lack of room gives it up on the spot, once; beside the
-  user's word it keeps the frame and lies apart: without one it would cover them.
+- A bridge needs both banks. Before the first seam each rail of a strip by
+  role is laid on its wall alone and measured in the plane of the map, from
+  either end: so no name and no order decides which walls a bridge joins. A
+  rail off its wall takes the frame, and the strip hangs on one wall without a
+  proof of its room. So does a strip that no rail took for lack of room: it
+  gives the frame up on the spot, once; beside the user's word it keeps the
+  frame and lies apart, for without one it would cover its neighbours.
 - A strip with a declared form (layer_4_features/form.py, G0 DD-50) leaves the end seams its straight rails
   cannot carry (_leaving_ends): nothing ties the neighbour to the rails, or the ends measure two widths.
 - An island is a quilt: the patches that lie together in UV, known as data
@@ -1082,8 +1085,9 @@ def _seam_turn(a, b, first, second, chain, context, rigidity):
 
 
 def _laid_over(first_part, second_part, first, second, chain, context, rigidity):
-    """The turn and the shift of the second part onto the first over their seam, where the first part has each station
-    and how far from it the second then lies. None where no frame crosses the seam."""
+    """The turn and the shift of the second part onto the first over their seam, by its first station; where the first
+    part has each station, how far from it the second then lies, and how far if laid by the last station. None where no
+    frame crosses the seam."""
     turn = _seam_turn(first_part, second_part, first, second, chain, context, rigidity)
     if turn is None:
         return None
@@ -1094,7 +1098,7 @@ def _laid_over(first_part, second_part, first, second, chain, context, rigidity)
     if first in first_part.developments or second in second_part.developments:
         # The map is flat: a station that stands off the plane of its wall leaves no gap on it.
         off = {v: subtract(d, scale(first_part.normal, dot(first_part.normal, d))) for v, d in off.items()}
-    return turn, shift, targets, tuple((v, length(off[v])) for v in stations)
+    return turn, shift, targets, *(tuple((v, dist(off[v], off[end])) for v in stations) for end in (stations[0], stations[-1]))
 
 
 def _open_banks(context, rigidity, transitions, placements):
@@ -1108,7 +1112,8 @@ def _open_banks(context, rigidity, transitions, placements):
             sides = seam.first_patch_id, seam.second_patch_id
             parts = [placements[p] for p in sides]
             laid = None if None in parts else _laid_over(*parts, *sides, seam.chain_id, context, rigidity)
-            if None not in parts and not (laid and _station_proof(context, seam, laid[-1]).reason == "CLOSED"):
+            # From either end: which one a chain starts at is a name.
+            if None not in parts and not (laid and all(_station_proof(context, seam, gaps).reason == "CLOSED" for gaps in laid[3:])):
                 loose[transition.patch_id] = "RAIL_OFF_ITS_WALL"
     placements.update(dict.fromkeys(loose))
     return loose
@@ -1127,7 +1132,7 @@ def _join_placements(first_part, second_part, adjacency, rigidity, context):
     laid = _laid_over(first_part, second_part, first, second, chain, context, rigidity)
     if laid is None:
         return None, STITCH_FRAME_BARRIER, False, ()
-    turn, shift, targets, gaps = laid
+    turn, shift, targets, gaps, _ = laid
     transfer = first in first_part.developments or second in second_part.developments
     fixed = {}
     if transfer or (len(gaps) > 2 and chain in rigidity.straight_chain_ids):
