@@ -712,7 +712,7 @@ def test_a_junction_takes_a_place_that_nothing_else_wants():
 def test_a_strip_with_a_rail_shorter_than_its_contact_comes_first_and_the_junction_is_named():
     """A thin plate with one corner pressed in. Its junction lay on the strip that now takes the wall instead."""
     def plate(x, y, z):
-        return (x if abs(x) == 1 else x / .8 * .8) * 2, (y if abs(y) == 1 else y / .8 * .1) * .5, z * 2 - .2 * (x < 0 and y < 0 and z > 0)
+        return x * 2, (y if abs(y) == 1 else y / 8) / 2, z * 2 - .2 * (x < 0 and y < 0 and z > 0)
 
     ctx, binding = _cubed(plate)
     lengths = {a.chain_id: a.shared_length for a in ctx.relation_snapshot.patch_adjacencies.values()}
