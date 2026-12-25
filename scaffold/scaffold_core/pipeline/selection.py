@@ -3,7 +3,8 @@ Layer: pipeline
 
 Rules:
 - The answer to a question of the user about the seams: which corners are outer or inner, upright or level.
-  Read from Layers 1-3 and the bound bevels for a command that selects them; stored in no record.
+  Read from the seam marks of Layer 0, Layers 1-3 and the bound bevels for a command that selects them; stored in no
+  record.
 - No cut, quilt, pin or UV depends on it: no module of the core imports this one.
 - Each edge of a seam answers for itself: what is not measured says so; an edge of three or more faces is the command's
   to name. A corner cut off by a bevel answers by the pairs of opposite edges of the strip, its seams are no corners.

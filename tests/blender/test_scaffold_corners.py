@@ -115,6 +115,12 @@ def answer(n, side, direction, picked, more="", edges="SHARP"):
             + (f" | {more} more with Edges: {other}" if more else ""))
 
 
+def refused(n):
+    """What is said of so many bevels that were found and not read."""
+    return "" if not n else (f" | {n} bevels not read: their seams answer as Sharp" if n > 1 else
+                             " | 1 bevel not read: its seams answer as Sharp")
+
+
 def button(side="OUTER", direction="VERTICAL", edges="SHARP", **fields):
     return heard(lambda: bpy.ops.hotspotuv.select_corners(
         "EXEC_DEFAULT", True, side=side, direction=direction, edges=edges, **fields))
@@ -299,18 +305,19 @@ def what_is_not_read():
         return sides == [1, 1] and (a - b).length > 1. and max(a.x, a.y, b.x, b.y) < .1
 
     # The bevels of a post with flat ends touch no junction: they are read when the user calls them strips.
-    for obj, marked, sharp, beveled, left, why in (
-        (shape(post, points=along), (), 8, 0, "4 bevels not read", ""),
-        (shape(post, points=along), bevel, 0, 4, "", ""),
-        (house(2, seams=middle), (), 0, 0, "18 bevels not read | Edges not selected: 1 inside one patch", ""),
-        (shape(), [3], 4, 0, "1 bevel not read", "BEVEL_BIND_RAILS"),
+    for obj, marked, sharp, beveled, unread, why in (
+        (shape(post, points=along), (), 8, 0, 4, ""),
+        (shape(post, points=along), bevel, 0, 4, 0, ""),
+        (house(2, seams=middle), (), 0, 0, 18, ""),
+        (shape(), [3], 4, 0, 1, "BEVEL_BIND_RAILS"),
     ):
         edit(obj, marked, mode="FACE")
         if marked:
             assert bpy.ops.hotspotuv.bevel_role(role="STRIP") == {"FINISHED"}
         said = button().split(f" | {obj.name}: no bevel is read, ")
         edges = picked(obj)
-        assert said[0] == answer(sharp, "OUTER", "VERTICAL", sharp, beveled) + f" | {left}" * bool(left)
+        assert said[0] == (answer(sharp, "OUTER", "VERTICAL", sharp, beveled) + refused(unread)
+                           + " | Edges not selected: 1 inside one patch" * (unread == 18))
         assert [text.startswith(why) for text in said[1:]] == [True] * bool(why)
         assert button(edges="BEVELED").startswith(answer(beveled, "OUTER", "VERTICAL", beveled, sharp, "BEVELED"))
         assert shown(obj) == set(bevel if beveled else ())
@@ -325,7 +332,7 @@ def what_is_not_read():
 
 def a_bevel_without_two_walls():
     """The house has no roof: the bevels around it, strips by the word of the user, stand at one wall. No corner is read
-    there, and that is said."""
+    there, and that is said. Their seams are no corners either, and nothing says they are."""
     obj = house(1, **RAILS)
     edit(obj, [face.index for face in obj.data.polygons if face.center.z > 1.99], mode="FACE")
     bpy.ops.mesh.delete(type="FACE")
@@ -355,7 +362,7 @@ def one_refused_beside_another():
     bm.to_mesh(first.data)
     bm.free()
     edit(first, [])
-    more = " | 18 bevels not read"
+    more = refused(18)
     for kind, n in HOUSE.items():
         assert button(*kind) == answer(0, *kind, 0, n) + more + " | Edges not selected: 1 inside one patch"
         assert button(*kind, edges="BEVELED") == answer(n, *kind, 2 * n, edges="BEVELED") + more
@@ -413,6 +420,11 @@ def hidden():
     assert button() == answer(0, "OUTER", "VERTICAL", 0, 5)
     assert button(edges="BEVELED") == answer(5, "OUTER", "VERTICAL", 14, edges="BEVELED") + " | Faces not selected: 1 hidden"
     assert shown(obj) == upright - {min(upright)}
+    leave()
+    obj = house(1, **RAILS)  # a bevel hidden as a whole is not among those another press would show
+    edit(obj, [min(bevels(obj, "OUTER", "VERTICAL"))], mode="FACE")
+    bpy.ops.mesh.hide()
+    assert button() == answer(0, "OUTER", "VERTICAL", 0, 4)
     leave()
     obj = shape()
     edit(obj, [2, 3], mode="FACE")
