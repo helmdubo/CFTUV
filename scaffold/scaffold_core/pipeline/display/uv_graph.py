@@ -382,7 +382,7 @@ def _decisions(plan, result, ids, nodes, add):
     outcomes = {s.island_id: s for s in result.profile_outcomes}
     decisions = {d.chain_id: d for d in result.assembly.decisions}
     settled = {p.evidence.cut for p in plan.accepted if p.scope.kind == "CYCLE_CUT"}
-    # A junction beside the user's cut that hangs by one of its contacts asks for no other one (G0 DD-55).
+    # A junction that hangs by one of its contacts asks for no other one (G0 DD-55).
     settled.update(c for p in plan.accepted if p.scope.kind == "JOIN_BEVELS"
                    and not result.stitched_chain_ids.isdisjoint(p.evidence) for c in p.evidence)
     for i, proposal in enumerate(plan.accepted, 1):

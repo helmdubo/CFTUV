@@ -6,8 +6,8 @@ Rules:
 - Keep DD-55 classes and all unrelated directives. G5 decides actual stitches.
 - A junction is a leaf. Only a strip with compatible rail owners may bridge.
 - A user's cut goes before the support preference: with one rail cut the strip is sewn on its other rail, and a contact
-  that is cut leaves the choice of its junction. A junction beside a cut is sewn last: the plan names its other
-  contacts too, in the order to try.
+  that is cut leaves the choice of its junction.
+- Every junction is sewn last, where it has room: the plan names all its contacts, in the order to try.
 """
 
 from collections import Counter, defaultdict
@@ -19,7 +19,7 @@ from scaffold_core.layer_2_geometry.measures import dot, float32_radius
 from scaffold_core.layer_3_relations.line_lattice import chain_order
 from scaffold_core.layer_3_relations.build import is_normal_patch_adjacency
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
-from scaffold_core.layer_5_runtime.islands import QuiltTopology, is_rigid_seam
+from scaffold_core.layer_5_runtime.islands import QuiltTopology, StitchOutcome, is_rigid_seam
 from scaffold_core.pipeline.bevel_binding import (
     BevelBinding, BevelChainKind, bevel_transitions, exact_patches, patch_owners,
 )
@@ -207,7 +207,7 @@ def bevel_proposals(context: PipelineContext, binding: BevelBinding, rigidity, *
     asked = {d.chain_id: d for d in filters.directives if d.by_user}
     decisions, choices, reasons = {}, defaultdict(list), {}
     surfaces, changed = defaultdict(dict), set()
-    beside, tries = set(), {}  # the junctions beside a cut of the user, and the contacts of each in the order to try
+    beside, tries = set(), {}  # the junctions beside a cut of the user; the contacts of each junction in the order to try
     supports = defaultdict(lambda: defaultdict(list))
     logical_sides = {s.patch_chain_ids for c in context.feature_snapshot.candidates
                      for s in c.sides if len(s.sections) > 1} if context.feature_snapshot else set()
@@ -272,10 +272,9 @@ def bevel_proposals(context: PipelineContext, binding: BevelBinding, rigidity, *
         winner, reason = _junction_owner(junction, candidates, supports[junction], context, fans,
                                          surfaces[junction] if junction in changed else {})
         decisions[winner], reasons[winner] = True, reason
-        if junction in beside:
-            tries[junction] = [winner]
-            while rest := [c for c in candidates if c[-1] not in tries[junction]]:
-                tries[junction].append(_rank_contacts(context, junction, rest, _JOIN_RULE)[0])
+        tries[junction] = [winner]
+        while rest := [c for c in candidates if c[-1] not in tries[junction]]:
+            tries[junction].append(_rank_contacts(context, junction, rest, _JOIN_RULE)[0])
 
     requests = defaultdict(list)
     for chain, join in sorted(decisions.items()):
@@ -300,7 +299,8 @@ def check_bevel_joins(result: QuiltTopology, binding: BevelBinding, *, notes=Non
 
     What the assembly did not sew because of the user's cut lies apart. It is noted by name, with the outcome of each
     seam the plan joins. That is a strip with a cut rail, a junction where one ends, or another strip that ends there,
-    and a junction with a cut contact.
+    and a junction with a cut contact. A junction without a cut lies apart too, by name, when the assembly tried
+    every contact of it and none had a place.
     """
     def note(message):
         if notes is None:
@@ -339,9 +339,14 @@ def check_bevel_joins(result: QuiltTopology, binding: BevelBinding, *, notes=Non
             if end and end[0].opposite and end[0].use.chain_id in sewn:
                 degree[end[0].opposite.patch_id] += 1
     error = "BEVEL_JOIN_JUNCTION expected one sewn contact per junction"
+    no_place = {d.chain_id for d in result.assembly.decisions
+                if d.outcome in (StitchOutcome.OVERLAP, StitchOutcome.FRAME_BARRIER)}
     for junction in binding.joined_junctions:
         if not degree[junction.id]:
-            apart(junction.id, error)
+            if junction.id not in beside and seams[junction.id] <= no_place:
+                note(f"BEVEL_JOIN_APART {junction.id}")
+            else:
+                apart(junction.id, error)
             degree[junction.id] = 1
     if degree != Counter(p.id for p in binding.joined_junctions):
         raise ValueError(error)
