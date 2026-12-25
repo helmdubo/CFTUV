@@ -145,7 +145,7 @@ KEPT = {
     "LevelAnchor": {"layer_5_runtime/quilt_fill.py _fit": "source",
                     "layer_5_runtime/relief_fill.py seed_levels": "height patch_id vertex_id"},
     "LineOutcome": {"cftuv/scaffold_uv_operator.py _lines": "corner_vertex_ids joint_change_percent source_edge_ids",
-                    "layer_5_runtime/lines.py held_sites": "run_ids",
+                    "layer_5_runtime/lines.py _patches_beside": "run_ids",
                     "layer_5_runtime/lines.py standing_lines": "reason",
                     "layer_5_runtime/uv_transfer.py read_lines": "island_id slide"},
     "PanelRing": {"pipeline/seam_plan.py cycle_proposals": "openings"},

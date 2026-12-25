@@ -7,6 +7,8 @@ Rules:
   edges determine the sharing of variables, never coincident points.
 - Compare with the original fill after layout and float32 conversion.
   A rejected trial never reaches the UV writer.
+- The inside of a patch beside a line of the user stands in columns (fill_lines).
+  A later repair may move it along the axis on which the line slid, not across.
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ from scaffold_core.layer_2_geometry.measures import (
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE
 from scaffold_core.layer_5_runtime.conformal import DEFAULT_PROXIMITY, edge_components, solve_conformal
 from scaffold_core.layer_5_runtime.islands import _triangles_overlap
-from scaffold_core.layer_5_runtime.lines import held_sites
+from scaffold_core.layer_5_runtime.lines import held_sites, patches_in_columns
 from scaffold_core.layer_5_runtime.relief_fill import (
     contour_checks, contour_fold, guard_contours, seed_levels, support_contours,
 )
@@ -464,11 +466,11 @@ def _reverse_runs(snapshot, sites):
     return {key for group in ends.values() if len(set(group.values())) > 1 for key in group}
 
 
-def _local(xyz, triangles, uv, targets, free, base, *, strict_stretch=False):
+def _local(xyz, triangles, uv, targets, free, base, tied, *, strict_stretch=False):
     # Preserve the surrounding graph down to Blender rounding. Reimposing
     # equality on hard pins can turn roundoff into conflicting anchors.
     solved = solve_conformal(xyz, triangles, uv, density=1., shape_faces=targets,
-                             anchors={i: p for i, p in enumerate(uv) if i not in free},
+                             anchors={i: tied.get(i) if i in free else p for i, p in enumerate(uv) if i not in free or i in tied},
                              shape_steps=4, shape_weight=12., proximity=0.01)
     if not solved.reason:
         placed = tuple(map(_stored, solved.uv))
@@ -490,9 +492,9 @@ def _source_domain(xyz, triangles, base):
     return usable, fixed
 
 
-def _trial(snapshot, xyz, triangles, uv, sites, guides, pins, faces, base, usable, fixed, sloped):
+def _trial(snapshot, xyz, triangles, uv, sites, guides, pins, faces, base, usable, fixed, sloped, tied):
     if not base.source_degenerate:
-        return _fit(snapshot, xyz, triangles, uv, sites, guides, pins, faces, base, fixed, sloped)
+        return _fit(snapshot, xyz, triangles, uv, sites, guides, pins, faces, base, fixed, sloped, tied)
     # A zero-area bridge may leave several fans touching at just one site.
     if len({i for tri in usable for i in tri}) != len(uv):
         return None, "SOURCE_DEGENERATE"
@@ -503,13 +505,13 @@ def _trial(snapshot, xyz, triangles, uv, sites, guides, pins, faces, base, usabl
         return None, "SOURCE_DEGENERATE MISSING_GAUGE"
     # Local shape targets use triangle indices in this reduced energy only.
     placed, reason = _fit(snapshot, xyz, usable, uv, sites, guides, pins, faces,
-                          _score(xyz, usable, uv), fixed, sloped)
+                          _score(xyz, usable, uv), fixed, sloped, tied)
     if placed and not _improved(base, _score(xyz, triangles, placed), strict_stretch=reason == "LOCAL_FREE"):
         placed, reason = None, "QUALITY"
     return placed, f"{reason} SOURCE_ISOLATED {base.source_degenerate}/{len(triangles)}"
 
 
-def _fit(snapshot, xyz, triangles, uv, sites, guides, pins, faces, base, fixed, sloped=None):
+def _fit(snapshot, xyz, triangles, uv, sites, guides, pins, faces, base, fixed, sloped=None, tied={}):
     if getattr(snapshot, "station_axis", None):
         # The projected levels already constrain this fill. Keep a valid
         # seed until the stored contour and both quad diagonals are checked.
@@ -566,6 +568,8 @@ def _fit(snapshot, xyz, triangles, uv, sites, guides, pins, faces, base, fixed, 
         if i in anchors and any(a is not None and a != b for a, b in zip(anchors[i], uv[i])):
             return None, "ANCHOR_CONFLICT"
         anchors[i] = uv[i]
+    for i, place in tied.items():
+        anchors.setdefault(i, place)
     # A valid free chart with no solved direction may have arbitrary
     # orientation. Its raw A/B names cannot fix a direction in this frame.
     if base.valid and not any(map(_leans, released)) and (not pins or not slopes and not any(
@@ -579,7 +583,7 @@ def _fit(snapshot, xyz, triangles, uv, sites, guides, pins, faces, base, fixed, 
             aligned = [(i, j) for i, j in guides if uv[i][0] == uv[j][0] or uv[i][1] == uv[j][1]]
             free = tri.difference(locked, fixed, *u, *v, *aligned)
             if None not in locked and free:
-                placed = _local(xyz, triangles, uv, (base.worst_face,), free, base, strict_stretch=True)
+                placed = _local(xyz, triangles, uv, (base.worst_face,), free, base, tied, strict_stretch=True)
                 if placed:
                     return placed, "LOCAL_FREE"
         return None, "UNCHANGED"
@@ -589,7 +593,7 @@ def _fit(snapshot, xyz, triangles, uv, sites, guides, pins, faces, base, fixed, 
     if bad and not slopes and not base.collapsed:
         free = {i for k in bad for i in triangles[k]} - fixed
         if free and not any(i in free for line in u + v for i in line):
-            placed = _local(xyz, triangles, uv, bad, free, base)
+            placed = _local(xyz, triangles, uv, bad, free, base, tied)
             if placed:
                 return placed, "LOCAL"
     if not (u or v):
@@ -692,8 +696,37 @@ def _released_runs(snapshot, sites, seed, fixed, *, placed=None):
             yield run.run_id
 
 
+def fill_lines(result, faces, xyz, triangles, uv, standing):
+    """The map with the inside of every patch beside a line laid by its shape filled by the conformal weighted by area, between
+    its pins and its border; the axes along which its lines slid; and the numbers of the lines beside a patch whose fill
+    refused: it keeps the fill of Blender. standing: the lines whose own pins this map has."""
+    patch_of, lines, charts = result.patch_by_source_face, patches_in_columns(result, standing), defaultdict(list)
+    pins, placed, columns = {(pin.patch_id, pin.vertex_id) for pin in result.vertices if pin.pinned}, dict(uv), {}
+    for f in faces:
+        charts[patch_of[f]].append(f)
+    for patch in sorted(set().union(*lines.values())):
+        fs = charts[patch]
+        ids = iter(uv_sites([faces[f] for f in fs], [at for f in fs for at in uv[f]]))
+        rings = {f: [next(ids) for _ in faces[f]] for f in fs}
+        at = {j: (xyz[v], here) for f in fs for j, v, here in zip(rings[f], faces[f], uv[f])}
+        uses = Counter(frozenset(pair) for ring in rings.values() for pair in zip(ring, ring[1:] + ring[:1]))
+        hold = {j for f in fs for j, v in zip(rings[f], faces[f]) if (patch, result.vertex_by_face_corner.get((f, f"v{v}"))) in pins}
+        hold.update(j for pair, count in uses.items() if count == 1 for j in pair)
+        cells = [[rings[f][i] for i in cell] for f in fs for cell in triangles[f]]
+        cells = [cell for cell in cells if source_area([at[j][0] for j in cell])]
+        inside = {j: k for k, j in enumerate(dict.fromkeys(j for cell in cells for j in cell))}  # and those that hold
+        fit = solve_conformal([at[j][0] for j in inside], [[inside[j] for j in cell] for cell in cells], [at[j][1] for j in inside],
+                              density=1., shape_weight=0., proximity=0., anchors={inside[j]: at[j][1] for j in hold & inside.keys()})
+        if fit.reason:
+            continue
+        for f in fs:
+            placed[f] = tuple(here if j in hold or j not in inside else _stored(fit.uv[inside[j]]) for j, here in zip(rings[f], uv[f]))
+        columns[patch] = {result.line_outcomes[number].slide for number, beside in lines.items() if patch in beside}
+    return placed, columns, {number for number, beside in lines.items() if not beside <= columns.keys()}
+
+
 def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False,
-                  released_runs=None, cyclic=None, lost_slopes=None):
+                  released_runs=None, cyclic=None, lost_slopes=None, columns={}):
     """Faces and triangle corners use source face IDs and polygon-local indices."""
     owners = {f: result.assembly.island_by_patch_id[result.patch_by_source_face[f]] for f in faces}
     charts = defaultdict(list)
@@ -791,8 +824,11 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
                         locked.update(i for line in groups[0] + groups[1] for i in line)
                         locked.update(contacts)
                         slit_data[island] = points, tris, coords, rings, paths, locked, guides, mesh_scale
-                sloped = set()
-                trial_args = points, tris, initial, sites, guides, supported.get(island), polygons, base, usable, contacts, sloped
+                sloped, tied = set(), {}  # tied: what holds of the place of a vertex in columns
+                for (f, _), j in index.items():
+                    if axes := columns.get(result.patch_by_source_face[f]):
+                        tied[j] = initial[j][0] if "AXIS_B" in axes else None, initial[j][1] if "AXIS_A" in axes else None
+                trial_args = points, tris, initial, sites, guides, supported.get(island), polygons, base, usable, contacts, sloped, tied
                 candidate, reason = _trial(snapshot, *trial_args)
                 # The frame and the ordered rail disagree. A reversal only
                 # licenses a retry when the current UV actually folds over.

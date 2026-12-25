@@ -329,13 +329,22 @@ def _sites(run):
     return [site and (site.patch_id, site.vertex_id) for site in (run.start, *run.stations, run.end)]
 
 
+def _patches_beside(result, lines):
+    runs = {run.run_id: run for quilt in result.constraints for run in quilt.runs}
+    return _beside([line.run_ids for line in lines], {key: (run.start.node_id, run.end.node_id) for key, run in runs.items()},
+                   {key: run.start for key, run in runs.items()})
+
+
 def held_sites(result):
     """The sites, by patch and occurrence, that hold in the fill: of every side of the patches beside a laid path."""
-    runs = {run.run_id: run for quilt in result.constraints for run in quilt.runs}
-    patches = _beside([line.run_ids for line in result.line_outcomes if not line.reason],
-                      {key: (run.start.node_id, run.end.node_id) for key, run in runs.items()},
-                      {key: run.start for key, run in runs.items()})
-    return {site for run in runs.values() if run.start.patch_id in patches for site in _sites(run)}
+    patches = _patches_beside(result, [line for line in result.line_outcomes if not line.reason])
+    return {site for quilt in result.constraints for run in quilt.runs if run.start.patch_id in patches for site in _sites(run)}
+
+
+def patches_in_columns(result, standing):
+    """The patches beside every one of these lines, by its number, that is laid by the shape of the wall."""
+    return {number: _patches_beside(result, [line]) for number, line in enumerate(result.line_outcomes)
+            if number in standing and line.slide}
 
 
 def standing_lines(result, corners):

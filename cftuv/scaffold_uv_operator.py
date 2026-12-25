@@ -16,7 +16,7 @@ from .envelope_wall_records import RECORDS, follow_unwrap
 
 _MAP_MODES = "_cftuv_scaffold_modes_v1"
 _LINE_NAMES = dict(LINE_SIDE_BENDS="a joint of two walls would turn", LINE_REPAIR_LOST="straight, but slopes lost their repair",
-    LINE_BY_LENGTH="straight, but the columns at it may lean",
+    LINE_BY_LENGTH="straight, but the columns at it may lean", LINE_FILL_KEPT="straight, but the rows inside may bend",
     LINE_INNER_EDGE="not on the border of a patch", LINE_PARTIAL_RUN="a part of a straight side", LINE_BRANCHES="the line forks",
     LINE_CLOSED="a ring has no two ends", LINE_ENDS_MEET="both ends lie at one place", LINE_END_FREE="an end has no fixed place",
     LINE_SIDE_FREE="a side beside it has no fixed place", LINE_JOINTS_OUT_OF_ORDER="two joints on it would change places",
@@ -24,7 +24,7 @@ _LINE_NAMES = dict(LINE_SIDE_BENDS="a joint of two walls would turn", LINE_REPAI
     LINE_DEVELOPED_STRIP="a curved wall is unrolled as it is", RETAINED="it keeps its previous UVs")
 
 
-_LINE_STANDS = {"LINE_BY_LENGTH", "LINE_REPAIR_LOST"}  # the names of a straight line
+_LINE_STANDS = {"LINE_BY_LENGTH", "LINE_FILL_KEPT", "LINE_REPAIR_LOST"}  # the names of a straight line
 
 
 def home_name(name):

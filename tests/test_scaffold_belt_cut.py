@@ -832,8 +832,8 @@ ROAD = NS(edges=[NS(vertices=(i, i + 1)) for i in range(9)],  # the edge e3 goes
     # A line that stands, with a name or two: no refusal, though the button asked for it.
     (((_line(("e1", "e2")), "LINE_BY_LENGTH", ()), (_line(("e2",)), "", ())), (), "e1 e2", " | 1 straight line, 5.71° off the UV axis",
      ["LINE_BY_LENGTH e1, e2: straight, but the columns at it may lean"]),
-    (((_line(("e1",)), "LINE_BY_LENGTH LINE_REPAIR_LOST", ("f1",)),), (), "e1", " | 1 straight line, 5.71° off the UV axis",
-     ["LINE_BY_LENGTH LINE_REPAIR_LOST f1: straight, but the columns at it may lean; straight, but slopes lost their repair"]),
+    (((_line(("e1",)), "LINE_FILL_KEPT LINE_REPAIR_LOST", ("f1",)),), (), "e1", " | 1 straight line, 5.71° off the UV axis",
+     ["LINE_FILL_KEPT LINE_REPAIR_LOST f1: straight, but the rows inside may bend; straight, but slopes lost their repair"]),
     # Straight on one side of the seam, and no line on the other.
     (((_line(("e1",)), "", ()), (_line(("e1",)), "LINE_END_FREE", ())), (), "e1", " | 1 straight line, 5.71° off the UV axis",
      ["LINE_END_FREE on one side e1: an end has no fixed place"]),

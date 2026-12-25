@@ -584,6 +584,29 @@ def an_edge_without_length():
     assert " | 2 straight lines, " in text and " | LINE_CORNER v4: two lines meet" in text, text
 
 
+def a_line_that_stands_with_a_name(straighten):
+    """The button lays it and says the name, U and S after it say it too, and Clear gives the map from before."""
+    rows, arc = 4, [pi * c / 72 for c in range(25)]
+    wave = [.12 * sin(4.4 * pi * c / 24) if 0 < c < 24 else 0. for c in range(25)]
+    cone = [((4. - .1 * z) * sin(t), (4. - .1 * z) * cos(t), z) for t, bump in zip(arc, wave) for r in range(rows + 1) for z in ((2.5 + bump) * r / rows,)]
+    quads = [(5 * c + r, 5 * c + r + 5, 5 * c + r + 6, 5 * c + r + 1) for c in range(24) for r in range(rows)]
+    # One vertex inside, higher than the top over it: the line comes down on it.
+    low = [(x, 0., z) for x, z in ((0., 0.), (0., .75), (0., 1.5), (.5, 0.), (.29, 1.18), (.5, 1.08), (1., 0.), (1., .75), (1., 1.5))]
+    fans = [(0, 3, 1), (3, 4, 1), (1, 4, 2), (4, 5, 2), (3, 6, 4), (6, 7, 4), (4, 7, 5), (7, 8, 5)]
+    for points, faces, top, name, says in ((cone, quads, range(4, 125, 5), "LINE_BY_LENGTH", "the columns at it may lean"),
+                                           (low, fans, (2, 5, 8), "LINE_FILL_KEPT", "the rows inside may bend")):
+        mesh = mesh_of(shell(points, faces)).data
+        unwrap(straighten)
+        plain, pairs = stored(mesh), [*zip(top, top[1:])]
+        chosen = pick(pairs)
+        for text, level in (press(), unwrap(straighten)):
+            assert re.search(rf" \| {name} e\d+[^|]*: straight, but {says}", text) and " | 1 straight line, " in text and level == "WARNING", text
+        assert off(places(mesh, top, range(len(faces)))) < STRAIGHT and said(mesh) == sorted(chosen)
+        pick(pairs)
+        text, _ = press(clear=True)
+        assert "LINE_" not in text and stored(mesh) == plain
+
+
 def bevels_read_from_seams():
     """The same press when the native analysis answers, and its roles are reviewed on the source of the press."""
     empty = frozenset()
@@ -873,6 +896,7 @@ def run():
         moved_islands_stay(straighten)
         rounds_leave_the_quilt(straighten)
         the_seam_of_a_line_goes(straighten)
+        a_line_that_stands_with_a_name(straighten)
         for first in (False,) if straighten else MODES:
             undone(straighten, first)
         for worked in MODES:

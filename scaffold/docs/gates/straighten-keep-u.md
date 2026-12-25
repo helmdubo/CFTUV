@@ -62,11 +62,12 @@ A later repair moves its vertices along the axis the line slid on alone, so they
       рельеф 5 см, две диагонали — одно место; конус и зубцы, идущие назад, — карта побитово main и имя; шесть прямых f369 и `Decor_Roof` f55, f56 — побитово main и имя.
       Поломки: голосует пол; ближняя ось всегда; внутренние углы на плоском крае; касательные вместо хорд. Тесты деления по длине переворачиваются, а не удаляются.
       Итог: сцены — уложено 83 и 83 из 116, 75 по форме (верх ≤ 0,02 % шага, кроме `Decor_Roof` f62: 12,3 → 6,3), 8 по длине побитово main и названы, 58 карт без слова побитово main; ряды внутри ждут S2. Код +107, имя `LINE_BY_LENGTH` (из S2) ещё +7.
-- [ ] **S2 Заливка патча с прямой.** `layer_5_runtime/quilt_fill.py`, `lines.py`, `uv_transfer.py` (`read_lines`), `cftuv/scaffold_uv_operator.py` (`_lines`, `_LINE_NAMES`); `test_straight_fill.py`, Blender-тест кнопки.
+- [x] **S2 Заливка патча с прямой.** `layer_5_runtime/quilt_fill.py`, `lines.py`, `uv_transfer.py` (`read_lines`), `cftuv/scaffold_uv_operator.py` (`_lines`, `_LINE_NAMES`); `test_straight_fill.py`, Blender-тест кнопки.
       `solve_conformal` с `shape_weight=0`, `proximity=0`, `density=1` в `_apply_layout` до сохранения `_wall_fill`; опоры — бока, пины, углы, общие с другими патчами. Починка в таком патче держит координату поперёк колонок (`anchors` вида `(u, None)`).
       Приёмка: ряды стены и трёх стен `rounded_wall_noise_top` ≤ 0,1 % шага; пик не выше main больше чем на 0,3, кроме `wall_noise_top` f2:0:1; стена, где заливка отказала, — карта main и имя; `facade_ground_floor` f72:0:1 (прямая не стоит) — побитово main;
       соседние патчи побитово; BROKEN не прибавилось; Move Wall UV Cut с прямой не ломается; кнопка с новым именем кладёт прямую и говорит имя.
       Поломки: параметры по умолчанию; починка двигает поперёк колонок; патч выбран по имени исхода; отказ молчит.
+      Итог: ряды внутри трёх `rounded_wall_noise_top` ≤ 0,001 % шага, пик ≤ main + 0,28 (`wall_noise_top` f2: 2,74 → 24,19), BROKEN не прибавилось; `facade_ground_floor` побитово main; у трёх прямых соседи сдвинулись целиком с квилтом ≤ 8·10⁻⁵. На сценах заливка не отказала ни разу; при отказе верх стоит по форме, внутри заливка Blender — это не карта main. Код +45.
 - [ ] **S3 Круги и сцена.** `tests/blender/test_scaffold_straight_rounds.py`. Straighten → Clear по 20 кругов, U и S по очереди: не хуже main, Clear возвращает карту побитово. Сцена и картинки «было — стало» для владельца.
 
 ## Проверка гейта

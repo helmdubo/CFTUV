@@ -8,6 +8,7 @@ Rules:
   its length within .2 % and its direction within .1 degrees of the press without the word. On flat walls it stands
   where it stood, up to one shift, within two steps of float32. A joint that ends inside the line keeps its direction
   too, and the largest change of the length of one is what the outcome names.
+- The inside of a patch beside a line laid by its shape stands in the columns of the wall, whatever the unwrap made of it.
 - What the fill cannot do has a name, and the name is read from the written map.
 """
 
@@ -32,8 +33,8 @@ from scaffold_core.tests.test_lattice_invariance import moved, turned
 from scaffold_core.tests.test_layer_4_bevels import _permuted
 from scaffold_core.tests.test_names_decide_nothing import named
 from scaffold_core.tests.test_straight_lines import (
-    ROWS, _cone, _crossed, _height, _leaning_wall, _marked, _panels, _planned, _quarter, _room_corner, _row, _shares, _solved, _three,
-    _walls, _wave, _wavy_joint,
+    LEVEL, POSES, ROWS, STEEP, _columns, _cone, _crossed, _height, _leaning_wall, _marked, _panels, _planned, _quarter, _room_corner, _row,
+    _shares, _solved, _three, _walls, _wave, _wavy_joint,
 )
 
 np = pytest.importorskip("numpy")
@@ -86,7 +87,7 @@ def _bmesh_of(mesh):
         face.loops = [_Loop(face, mesh.vertices[mesh.loops[i].vertex_index], mesh.uv_layers.active.uv[i]) for i in polygon.loop_indices]
         corners.update(zip(polygon.loop_indices, face.loops))
         faces.append(face)
-    return Record(faces=faces, verts=_Vertices(mesh.vertices), loops=Record(layers=Record(uv=Record(active="uv"))),
+    return Record(faces=faces, verts=_Vertices(mesh.vertices), loops=Record(layers=Record(uv=mesh.uv_layers)),
                   calc_loop_triangles=lambda: [tuple(corners[i] for i in cell.loops) for cell in mesh.loop_triangles])
 
 
@@ -101,7 +102,8 @@ def _conformal(mesh):
     for row, cell in zip(system, mesh.loop_triangles):
         a, b, c = (np.array(mesh.vertices[mesh.loops[i].vertex_index].co) for i in cell.loops)
         turn = complex((c - a) @ (b - a), np.linalg.norm(np.cross(b - a, c - a))) / ((b - a) @ (b - a))  # c - a over b - a
-        row[[*cell.loops]] = np.array((turn - 1., -turn, 1.)) / np.sqrt(turn.imag)
+        if turn.imag:  # a triangle without area lacks nothing
+            row[[*cell.loops]] = np.array((turn - 1., -turn, 1.)) / np.sqrt(turn.imag)
     return system
 
 
@@ -132,12 +134,13 @@ def _unwrap(mesh, result):
         item.vector = stored_uv((at[column[site]].real, at[column[site]].imag))
 
 
-def _press(source, mode="U", up=UP, result=None, layout=None):
+def _press(source, mode="U", up=UP, result=None, layout=None, wall_islands=()):
     """U or S on a mesh with the names of Blender. The verdicts here know only a good map and a bad one."""
     result = result or _solved(source, mode, mode == "S", up)
     mesh, info = _mesh_of(source), {}
     _unwrap(mesh, result)
-    uv_transfer._apply_layout(_bmesh_of(mesh), result, layout, constrained=True, strip_rows=mode == "S", summary=info)
+    uv_transfer._apply_layout(_bmesh_of(mesh), result, layout, constrained=True, strip_rows=mode == "S", summary=info,
+                              wall_islands=wall_islands)
     press = Record(source=source, result=result, mesh=mesh, info=info)
     press.quality, crossed = uv_transfer.measure_quilt_uvs(mesh, result, {island.id for island in result.assembly.islands})
     assert not crossed
@@ -476,6 +479,159 @@ def test_an_oblique_side_and_the_sewn_neighbour_do_not_pay_for_a_line_that_is_sh
     assert set(base.info["conformal"].values()) == set(line.info["conformal"].values()) == {"SLIDING_RELEASED 1"}
     assert _names(line) == [("", ())] * len(words)
     _check_spring(base, line, paths, 8)
+
+
+# ------------------------------------------------------------------------------------------ the inside of a patch beside a line
+
+
+@pytest.fixture
+def poured(monkeypatch):
+    """An unwrap that lays every place without a pin up to 5 cm from where the conformal of the core does, and what the fill
+    of the lines made of it in every press: the map before, the map after, the axes by patch, the lines it was refused for."""
+    whole, fill, seen = _unwrap, quilt_fill.fill_lines, []
+
+    def other(mesh, result):
+        whole(mesh, result)
+        pins = {(pin.patch_id, pin.vertex_id) for pin in result.vertices if pin.pinned}
+        for polygon in mesh.polygons:
+            for i in polygon.loop_indices:
+                face, vertex = _corner(mesh, polygon, i)
+                if (result.patch_by_source_face[face], result.vertex_by_face_corner[face, vertex]) not in pins:
+                    u, v = mesh.uv_layers.active.uv[i].vector
+                    mesh.uv_layers.active.uv[i].vector = stored_uv((u + .05 * sin(3. * u + 2. * v), v + .05 * cos(2. * u + 3. * v)))
+
+    def filled(result, faces, xyz, triangles, uv, standing):
+        after = fill(result, faces, xyz, triangles, uv, standing)
+        seen.append((uv, *after))
+        return after
+
+    monkeypatch.setitem(globals(), "_unwrap", other)
+    monkeypatch.setattr(quilt_fill, "fill_lines", filled)
+    return seen
+
+
+@pytest.mark.parametrize("angle, shift", POSES)
+@pytest.mark.parametrize("heights", (LEVEL["level"][0], STEEP["50 degrees between two upright sides"][0]), ids=("level", "steep"))
+def test_the_rows_of_a_wall_stay_over_the_foot_whatever_the_unwrap_made_of_them(heights, angle, shift, request):
+    source, top = _columns(heights)
+    flat = _press(named(moved(source, angle, shift), "of Blender"), up=turned(UP, angle))  # as the wall is
+    marked = named(_marked(moved(source, angle, shift), top), "of Blender")
+    whole = _press(marked, up=turned(UP, angle))
+    request.getfixturevalue("poured")
+    line = _press(marked, up=turned(UP, angle))
+    assert _written(line) == _written(whole)
+    name = dict(zip(source.vertices, line.source.vertices))
+    before, after = ({vertex: min(at) for (_, vertex), at in _places(press).items()} for press in (flat, line))
+    a, b = name["v0_0"], name["v24_0"]
+    along = [(q - p) / dist(before[a], before[b]) for p, q in zip(before[a], before[b])]
+    shifts = {vertex: sum((q - o - p + n) * x for p, q, n, o, x in zip(before[vertex], after[vertex], before[a], after[a], along))
+              for vertex in name.values()}
+    assert _names(line) == [("", ())] and max(map(abs, shifts.values())) < .001 * dist(before[a], before[b]) / 24
+
+
+def test_the_fill_of_a_line_touches_no_other_patch(poured):
+    source, tops, _ = _three()
+    line = _press(named(_marked(source, tops[1]), "of Blender"))
+    (before, after, columns, refused), = poured
+    owner, (patch,) = line.result.patch_by_source_face, columns
+    assert _names(line) == [("", ())] and not refused
+    assert {owner[face] for face in before if before[face] != after[face]} == {patch} and len({*owner.values()}) == 3
+
+
+@pytest.mark.parametrize("gone", (False, True))
+def test_beside_a_line_by_length_or_one_whose_pins_went_the_unwrap_stays(poured, gone):
+    source, top = _columns(LEVEL["level"][0]) if gone else _cone(.1)
+    marked = named(_marked(source, top), "of Blender")
+    result, level = _solved(marked, rows=False), {f"v{i}" for i in range(4, 125, 5)}
+    if gone:  # the stations of a relief take the place of the pins of the line, at the same sites
+        result = replace(result, vertices=tuple(replace(pin, uv=(pin.uv[0], pin.uv[1] + .01 * sin(pin.uv[0])))
+                                                if pin.source_vertex_id in level else pin for pin in result.vertices))
+    line = _press(marked, result=result)
+    (before, after, columns, refused), = poured
+    assert before == after and not columns and not refused
+    assert [name for name, _ in _names(line)] == ["LINE_NOT_STRAIGHT" if gone else "LINE_BY_LENGTH"]
+
+
+def test_a_pin_inside_a_patch_beside_a_line_holds(poured):
+    source, top = _columns(LEVEL["level"][0])
+    marked = named(_marked(source, top), "of Blender")
+    result, name = _solved(marked, rows=False), dict(zip(source.vertices, marked.vertices))["v12_2"]
+    site, = {(patch, result.vertex_by_face_corner[face, name]) for face, patch in result.patch_by_source_face.items()
+             if (face, name) in result.vertex_by_face_corner}
+    pin = replace(result.vertices[0], patch_id=site[0], vertex_id=site[1], source_vertex_id=name, uv=(3.03, 1.28))
+    line = _press(marked, result=replace(result, vertices=(*result.vertices, pin)))
+    assert _names(line) == [("", ())] and _places(line)[site[0], name] == {stored_uv(pin.uv)} and len(poured[0][2]) == 1
+
+
+def _one_inside(at, top, width=1.):
+    """A wall 1.5 m high of eight triangles round one vertex, under a top that the line lays level."""
+    points = {f"v{c}_{r}": (width * c / 2., .75 * r) for c in range(3) for r in range(3)}
+    points |= {"v1_1": (width * at[0], at[1]), "v1_2": (width / 2., top)}
+    cells = ("00 10 01", "10 11 01", "01 11 02", "11 12 02", "10 20 11", "20 21 11", "11 21 22", "11 22 12") if top > 1.5 else (
+        "00 10 01", "10 11 01", "01 11 02", "11 12 02", "10 20 11", "20 21 11", "11 21 12", "21 22 12")
+    return _panels(points, *([f"v{c}_{r}" for c, r in cell.split()] for cell in cells)), ["v0_2", "v1_2", "v2_2"]
+
+
+@pytest.mark.parametrize("width", (1., 2.5))
+def test_a_repair_moves_the_inside_beside_a_line_along_its_column_alone(poured, width):
+    source, top = _one_inside((.44, 1.01), 1.84, width)
+    line = _press(named(_marked(source, top), "of Blender"))
+    _check_columns(line, poured, "LOCAL_FREE")
+    assert _names(line) == [("", ())]
+
+
+def _check_columns(line, poured, repair):
+    """The repair moved a vertex in the patch beside the line, and every one of them along the axis of the line alone."""
+    (_, filled, columns, _), = poured
+    (patch, (axis,)), = columns.items()
+    moves = [(a, b) for face, corners in filled.items() if line.result.patch_by_source_face[face] == patch
+             for a, b in zip(corners, (at for name, _, at in _written(line).values() if name == face), strict=True)]
+    keep = axis == "AXIS_A"
+    assert line.info["conformal"] == {"island:0": repair} and any(a != b for a, b in moves)
+    assert all(a[keep] == b[keep] for a, b in moves)
+
+
+def test_a_repair_elsewhere_in_the_quilt_moves_the_inside_beside_a_line_along_its_column_alone(poured):
+    """The slope of a narrow wall two walls away is laid by a solve of the whole quilt."""
+    source, top = _narrow(between=True)
+    at = {key: ref.position for key, ref in source.vertices.items()}
+    faces, seams = [list(face.vertex_ids) for face in source.faces.values()], [tuple(source.edges[mark.target_id].vertex_ids) for mark in source.marks]
+    wall, = (face for face in faces if {"a", "b"} <= {*face})
+    at |= {f"i{c}": (.5 * c, 0., 1.) for c in range(1, 8)} | {f"n{c}": (.5 * c, 0., 0.) for c in range(1, 8)}
+    ring = lambda row: ["a" if row == "n" else "t0", *(f"{row}{c}" for c in range(1, 8)), "b" if row == "n" else "t8"]
+    foot, middle, head = ring("n"), ring("i"), ring("t")
+    cells = [[foot[c], foot[c + 1], middle[c + 1], middle[c]] for c in range(1, 7)] + [[middle[c], middle[c + 1], head[c + 1], head[c]] for c in range(1, 7)]
+    cells += [["a", "n1", "i1", "t1", "t0"], ["n7", "b", "t8", "t7", "i7"]]
+    line = _press(named(_marked(_panels(at, *cells, *(face for face in faces if face is not wall), seams=seams), top), "of Blender"))
+    _check_columns(line, poured, "SLIDING_SLOPES 1")
+    assert _names(line) == [("", ())]
+
+
+def test_a_belt_is_compared_with_the_map_where_its_lines_are_filled(poured):
+    source, top = _columns(LEVEL["level"][0])
+    line = _press(named(_marked(source, top), "of Blender"), wall_islands={"island:0"})
+    (before, after, _, _), = poured
+    _, _, compared = line.info["_wall_fill"]
+    assert before != after and {face: tuple(at.values()) for face, at in compared.items()} == after
+
+
+def test_a_vertex_of_the_top_on_no_triangle_with_area_does_not_stop_the_fill(poured):
+    source, top = _columns(LEVEL["level"][0])
+    at = {key: ref.position for key, ref in source.vertices.items()} | {"v23_4": source.vertices["v24_4"].position}
+    source = _panels(at, *(face.vertex_ids for face in source.faces.values()))
+    line = _press(named(_marked(source, top[:-1]), "of Blender"))
+    (before, after, columns, refused), = poured
+    assert before != after and len(columns) == 1 and not refused and _names(line) == [("", ())]
+
+
+def test_a_patch_that_the_core_cannot_fill_keeps_the_unwrap_and_every_repair_of_it_and_is_named(poured):
+    """The vertex inside stands higher than the top over it, and the line comes down on it: in its column it has no room."""
+    source, top = _one_inside((.29, 1.18), 1.08)
+    line = _press(named(_marked(source, top), "of Blender"))
+    (before, after, columns, refused), = poured
+    assert before == after and not columns and refused == {0}
+    assert _names(line) == [("LINE_FILL_KEPT", ())] and line.info["conformal"] == {"island:0": "LOCAL"}
+    assert line.quality["island:0"].valid
 
 
 # ------------------------------------------------------------------------------------------ what the fill cannot do
