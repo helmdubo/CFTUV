@@ -117,13 +117,12 @@ def _read_borders(api, obj, _count, closed=None):
     """Which border each free edge is. closed: the side that is asked for without the edges of the openings. The bevels are
     read for it alone, to find the reveals behind them.
     """
+    source, to_scene = _read_source(api, obj)
+    context, notes, rims = api.passes.run_pass_0(source), [], ()
     if closed:
         mesh, _, notes = _read_mesh(api, obj)
-    else:
-        source, to_scene = _read_source(api, obj)
-        mesh, notes = (api.passes.run_pass_0(source), to_scene), []
-    rims = api.opening_edges(*mesh) if closed else ()
-    names = ((edge, _BORDERS[lean, top]) for lean, top, edge in api.free_borders(*mesh[:2]))
+        rims = api.opening_edges(*mesh, unbound=context)
+    names = ((edge, _BORDERS[lean, top]) for lean, top, edge in api.free_borders(context, to_scene))
     return {int(edge[1:]): "of openings" if name == closed and edge in rims else name for edge, name in names}, 0, notes
 
 

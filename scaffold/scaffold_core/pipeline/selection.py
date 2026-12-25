@@ -26,7 +26,7 @@ from scaffold_core.layer_2_geometry.measures import (
     Vector3, cross, dot, length, normalize, polyline_chord_area_vector, scale, signed_dihedral, subtract,
 )
 from scaffold_core.layer_3_relations.model import DihedralKind, PatchAdjacency, PatchQuadLadderReading, RunCornerKind
-from scaffold_core.layer_3_relations.roundoff import angle_kind, classify_dihedral, vector_angle
+from scaffold_core.layer_3_relations.roundoff import angle_kind, angle_match, classify_dihedral, vector_angle
 from scaffold_core.pipeline.bevel_binding import (
     BevelBinding, BevelChainKind, BevelTransition, bevel_chain_roles, bevel_transitions,
 )
@@ -243,9 +243,9 @@ def _around(
 
 def _holes(
     context: PipelineContext,
-) -> list[tuple[BoundaryLoopId, Vector3, list[tuple[PatchChainId, SourceEdgeId, Vector3 | None, bool]]]]:
-    """The holes of the patches: the outline, the area it goes around, and its edges with the normal of the surface there and
-    whether it lies across the hole. It goes along a window whose reveals are one patch with the wall. Beside a face without
+) -> list[tuple[BoundaryLoopId, Vector3, float, list[tuple[PatchChainId, SourceEdgeId, Vector3 | None, bool]]]]:
+    """The holes of the patches: the outline, the area it goes around, how far it turns, and its edges with the normal of the
+    surface there and whether it lies across the hole. It goes along a window whose reveals are one patch with the wall. Beside a face without
     area there is no normal.
 
     On the surface an outer outline turns once with its walk, a hole once against it, both rims of a belt not at all, wherever
@@ -263,7 +263,7 @@ def _holes(
             if area and turn < max(0., *turns.values()) - pi:
                 sides = [(use, segment.source_edge_id, None if segment.source_edge_id in flat else normal)
                          for use, segment, _, normal in edges[loop]]
-                holes.append((loop, area, [(*side, bool(side[2]) and _through(side[2], area)[1] is False) for side in sides]))
+                holes.append((loop, area, turn, [(*side, bool(side[2]) and _through(side[2], area)[1] is False) for side in sides]))
     return holes
 
 
@@ -324,7 +324,7 @@ def reveals(
         return any(_through(side, area)[1] is not False for face, (side, _) in zip(
             topology.patches[patch].source_face_ids, facts.patch_facts[patch].face_normals) if face not in thin)
 
-    for loop, area, edges in _holes(context):
+    for loop, area, _, edges in _holes(context):
         wall, met, near, opening, goes_on = topology.loops[loop].patch_id, {}, set(), False, False
         aside = _lean(_turned(area, rows))[0] is RunCornerKind.RIGHT
         for use, edge, normal, across in (side for side in edges if side[2] and wall not in bevels):
@@ -353,13 +353,20 @@ def reveals(
             *(sum(found.keys().isdisjoint(met) for met in part) for part in (bare, joined)))
 
 
-def opening_edges(context: PipelineContext, to_scene: Sequence[Vector3], binding: BevelBinding = NO_BEVELS) -> set[SourceEdgeId]:
+def opening_edges(
+    context: PipelineContext, to_scene: Sequence[Vector3], binding: BevelBinding = NO_BEVELS, unbound: PipelineContext | None = None,
+) -> set[SourceEdgeId]:
     """The edges of the openings: around every hole in a surface, whichever way it looks, of the reveals in a wall, and of
-    the bevels between them."""
+    the bevels between them.
+
+    unbound: the mesh without the borders laid around its bevels. No patch goes around an opening that one of them runs into,
+    so a hole found there counts too where it turns once, as in a flat wall. An outline over the bevels turns any other way.
+    """
     topology, found = context.topology_snapshot, dict.fromkeys(patch.id for patch in reveals(context, to_scene, binding)[0])
     found.update({strip.patch.id: None for strip in binding.strips for side in (*strip.rail_a, *strip.rail_b)
                   if side.opposite and side.opposite.patch_id in found})
-    rims = {edge for *_, edges in _holes(context) for _, edge, *_ in edges}
+    holes = _holes(context) + ([hole for hole in _holes(unbound) if angle_match(abs(hole[2] + 2. * pi))] if unbound else [])
+    rims = {edge for *_, edges in holes for _, edge, *_ in edges}
     return rims.union(*(topology.chains[topology.patch_chains[use].chain_id].source_edge_ids
                         for patch in found for loop in topology.patches[patch].loop_ids for use in topology.loops[loop].patch_chain_ids))
 

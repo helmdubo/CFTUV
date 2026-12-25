@@ -157,6 +157,33 @@ def the_borders():
         leave()
 
 
+def a_stone_at_the_window():
+    """A beveled stone out of the wall, up to the side of a window, without one seam. The borders laid around its bevels run
+    into the window, so no patch goes around it: the seams of the user, who has none there, still say what an opening is."""
+    across, up = (0., .5, 1., 2., 3.), (0., 1., 1.25, 1.75, 2., 3.)
+    for matrix in (STANDS, LIES, MIRRORED, STRETCHED):
+        bm = bmesh.new()
+        grid = [[bm.verts.new((x, 0., z)) for x in across] for z in up]
+        cells = {(i, j): bm.faces.new((grid[j][i], grid[j][i + 1], grid[j + 1][i + 1], grid[j + 1][i]))
+                 for j in range(5) for i in range(4) if i != 2 or j in (0, 4)}
+        out = bmesh.ops.extrude_discrete_faces(bm, faces=[cells[1, 2]])["faces"]
+        bmesh.ops.translate(bm, vec=(0., -.3, 0.), verts=out[0].verts)
+        bmesh.ops.delete(bm, geom=[f for f in bm.faces if all(v.co.x == 1. for v in f.verts)], context="FACES")
+        convex = [e for e in bm.edges if any(v.co.y < 0. for v in e.verts) and not e.is_boundary]
+        bmesh.ops.bevel(bm, geom=convex, offset=.05, offset_type="OFFSET", segments=2, profile=.5, affect="EDGES")
+        bm.verts.index_update()
+        polygons = [[v.index for v in face.verts] for face in bm.faces]
+        obj = shape([face[::-1] for face in polygons] if matrix.is_negative else polygons, lambda *_: False,
+                    [v.co[:] for v in bm.verts], matrix)
+        bm.free()
+        (_, _, *bevels), found, _ = corners._read_mesh(corners.bridge._scaffold(bevels=True), obj)
+        assert len(found) == len(bevels[0].strips) == 5 and len(bevels[0].junctions) == 2
+        edit(obj, [])
+        for side in SIDES:
+            assert_rims(obj, side)
+        leave()
+
+
 def similar(obj, chosen):
     """Similar from these faces: what is said, and the faces that are selected then."""
     bm = bmesh.from_edit_mesh(obj.data)
@@ -303,6 +330,7 @@ def run():
     without_area()
     hidden()
     the_borders()
+    a_stone_at_the_window()
     the_similar()
     the_sample()
     across_the_meshes()
