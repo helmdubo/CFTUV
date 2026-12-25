@@ -13,6 +13,7 @@ from math import cos, dist, pi, radians, sin, sqrt
 
 import pytest
 
+from dev.tools.scaffold_graph_debug.snapshot_io import load_source_snapshot
 from scaffold_core.layer_4_features.model import FeatureOptions
 from scaffold_core.layer_5_runtime import frame_free
 from scaffold_core.layer_5_runtime.islands import StitchOutcome
@@ -22,6 +23,7 @@ from scaffold_core.pipeline.quilt_plan import solve_quilts
 from scaffold_core.tests.fixtures.bevel_patches import make_mitred_walls
 from scaffold_core.tests.fixtures.strip_patches import _mesh
 from scaffold_core.tests.test_apart_word import _meshes, _quilts, _walls, _word
+from scaffold_core.tests.test_declared_form import CASES, _solve
 from scaffold_core.tests.test_filter_switches import UP, _planned
 from scaffold_core.tests.test_lattice_invariance import moved, turned
 from scaffold_core.user_filters.model import FilterOptions
@@ -196,6 +198,14 @@ def test_every_upright_wall_behind_a_mitred_strip_keeps_its_corners(segments, le
         for low, high in upright:
             across = sorted(abs(a - b) for a, b in zip(own[low], own[high]))
             assert across == pytest.approx([0., dist(at[low], at[high])], abs=1e-4 if microns else 1e-6)
+
+
+def test_the_arch_keeps_its_form_beside_strips_that_are_bridges():
+    """A recorded mesh with marked bevels: three of its strips carry a frame now, and Straighten Strips lays the arch."""
+    context, result = _solve(load_source_snapshot(CASES / "c_arch_s2.capture.json"))
+    assert sorted(t.origin for t in context.feature_snapshot.transitions) == ["BEVEL"] * 3 + ["GEOMETRY"] * 2
+    assert [(form.patch_id, form.status) for form in result.form_outcomes] == [("patch:seed:f26", "APPLIED")]
+    assert sum(v.pinned for v in result.vertices) == 96
 
 
 def test_only_the_rails_of_a_strip_by_role_are_read_as_one_direction(monkeypatch):
