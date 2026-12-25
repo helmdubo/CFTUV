@@ -1365,18 +1365,21 @@ def test_names_order_and_place_decide_nothing_of_a_face(source, binding):
     _artist(), _named(_house(lambda k: "wall", "ring{1}"), CORNER)[0], _named(WINDOWS["a step in the reveal"][0])[0], _mullion()[0],
 ), ids=("house", "one strip", "window", "mullion"))
 def test_names_order_and_place_decide_nothing_of_a_reveal(source):
-    def answers(mesh, scene=SCENE):
+    def answers(mesh, scene=SCENE, back=None):
+        """By the names of `source`; `back` gives them for the faces of a mesh under other names."""
         context = _read(mesh)
         patches, *counts = reveals(context, scene)
-        corners, faces = patch_corners(context, scene), {patch.id: patch.source_face_ids for patch in context.topology_snapshot.patches.values()}
-        like = {frozenset(faces[patch]): sum(own <= kinds for kinds in corners.values()) for patch, own in corners.items()}
-        return {frozenset(patch.source_face_ids) for patch in patches}, *counts, like
+        faces = {patch.id: frozenset(back[f] if back else f for f in patch.source_face_ids)
+                 for patch in context.topology_snapshot.patches.values()}
+        corners = patch_corners(context, scene)
+        like = {faces[patch]: {faces[other] for other, kinds in corners.items() if own <= kinds} for patch, own in corners.items()}
+        return {faces[patch.id] for patch in patches}, *counts, like
 
     known = answers(source)
     assert known[0] and all(answers(mesh) == known for mesh in _orders(source))
     assert answers(moved(source, 37., 40.), [turned(axis, 37.) for axis in SCENE]) == known
-    sizes = lambda found: (sorted(map(len, found[0])), *found[1:-1], sorted((len(faces), n) for faces, n in found[-1].items()))
-    assert all(sizes(answers(named(source, how))) == sizes(known) for how in NAMES)
+    for other in (named(source, how) for how in NAMES):  # in the order of the source
+        assert answers(other, back=dict(zip(other.faces, source.faces, strict=True))) == known
 
 
 @pytest.mark.parametrize("source", (_artist(), _round_window(), _pipe()), ids=("house", "window", "pipe"))
@@ -1385,5 +1388,6 @@ def test_names_order_and_place_decide_nothing_of_a_border(source):
     assert len(set(known.values())) >= 2
     assert all(_borders(mesh) == known for mesh in _orders(source))
     assert _borders(moved(source, 37., 40.), [turned(axis, 37.) for axis in SCENE]) == known
-    kinds = Counter(known.values())
-    assert all(_kinds(named(source, how)) == kinds for how in NAMES)
+    for other in (named(source, how) for how in NAMES):  # in the order of the source
+        back = dict(zip(other.edges, source.edges, strict=True))
+        assert {back[edge]: side for edge, side in _borders(other).items()} == known
