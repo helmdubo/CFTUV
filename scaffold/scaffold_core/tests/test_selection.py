@@ -952,10 +952,12 @@ def test_a_panel_with_a_face_without_area_is_no_opening():
         assert _revealed(moved(source, float(angle), 5.), names_, scene) == ([], 0, 0, 0)
 
 
+@pytest.mark.parametrize("grow", (0., -.4), ids=("straight", "splayed"))
 @pytest.mark.parametrize("lining,labels", (("{}", FOUR), ("ring", RING)))
-def test_a_thick_wall_may_be_one_patch_around_its_end(lining, labels):
+def test_a_thick_wall_may_be_one_patch_around_its_end(lining, labels, grow):
     end = [([(0., .5, a), (0., 0., a), (0., 0., b), (0., .5, b)], "wall") for a, b in zip(ZS, ZS[1:])]
-    source, names_ = _named(_sheet("wall") + _lining(lining) + _sheet("wall", _plane(.5), turn=-1) + end)
+    rows = _plane(0.), _plane(.5, grow)
+    source, names_ = _named(_sheet("wall") + _lining(lining, rows) + _sheet("wall", rows[1], turn=-1) + end)
     assert _revealed(source, names_) == (labels, 1, 0, 0)
 
 
