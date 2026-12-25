@@ -121,8 +121,9 @@ fn assert_strip(steps: &[(f64, f64)], wanted: &[usize], what: &str) {
 
 #[test]
 fn a_wide_end_face_that_keeps_turning_is_not_a_segment_and_one_that_flattens_is() {
-    // A chamfer of 0.06 beside a face twice as wide. At 80 degrees the two are an ellipse:
-    // by shares of the setbacks, not in metres, where the narrow chord alone misses by less.
+    // A chamfer of 0.06 beside a face twice as wide. At 80 degrees the two are read as an
+    // ellipse, as before: 5 mm off one. It is by shares of the setbacks: in metres the narrow
+    // chord alone misses by less.
     for (tilt, bevel, trimmed) in [(60.0, &[1][..], 1), (80.0, &[1, 2][..], 0)] {
         let steps = [(0.0, 0.8), (45.0, 0.06), (tilt, 0.12), (90.0, 0.8)];
         assert_strip(&steps, bevel, &format!("{tilt} degrees"));
@@ -147,6 +148,15 @@ fn a_sloped_sill_is_no_segment_of_the_bevel_below_it() {
             assert_strip(&steps, &wanted, &what);
         }
     }
+}
+
+#[test]
+fn two_rows_equally_far_from_a_bevel_are_told_apart_by_what_is_left_of_them() {
+    // Either row misses the symmetric profile by 0.15 of a setback: no constant parts them.
+    let bevel = [(0.0, 0.8), (45.0, 0.06), (75.0, 0.12), (90.0, 0.8)];
+    assert_strip(&bevel, &[1, 2], "a bevel");
+    let sill = [(0.0, 0.3), (7.0, 0.09), (47.0, 0.0295), (90.0, 1.0)];
+    assert_strip(&sill, &[2], "a chamfer below a sill");
 }
 
 #[test]
