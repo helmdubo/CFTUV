@@ -48,7 +48,7 @@ def edit(obj, faces, mode="VERT", others=()):
 
 
 def button(attach=False, refused=None):
-    """The real operator with its step of the undo: its report and the level."""
+    """The real operator with its step of the undo: its report and the level, or the refusal."""
     seen, tell = [], apart._say
 
     def heard(*args):
@@ -60,7 +60,7 @@ def button(attach=False, refused=None):
             done = bpy.ops.hotspotuv.apart_patch("EXEC_DEFAULT", True, attach=attach)
         except RuntimeError as exc:
             assert refused and refused in str(exc) and "Scaffold UV failed. " in str(exc), exc
-            return None
+            return str(exc).strip()
     assert refused is None, "the press went through"
     assert done == ({"FINISHED"} if seen[0][1] else {"CANCELLED"})
     return seen[0]
@@ -278,66 +278,155 @@ def bevels():
                 assert angle < 1e-3 and way < 2.5 * STEP, (face, angle, way)
 
 
-def bevels_without_seams():
-    """Two corners without a seam, Unwrap refuses the bevels of the second. In the first each strip, junction and wall goes
-    alone. The second is one patch: a wall goes with all its bevels, and a bevel is refused, whatever else is selected.
-    A refusal changes nothing at all, the strip of the first corner beside it stays sewn too. No seam is written."""
+@contextlib.contextmanager
+def corners_of_a_room():
+    """Two corners without a seam, in edges each of three walls, three strips and a junction: 12 faces that touch nothing
+    else. Unwrap refuses the bevels of the faces in uncut, at first those of the second corner, which is one patch then."""
     mesh, roles = word.partial._bevelled_corners()
-    obj = bpy.data.objects["bevelled"]
     strips, nodes = ([set(row) for row in rows] for rows in (roles.split.topology.chains, roles.split.topology.junctions))
-    corner = [{p.index for p in mesh.polygons if (p.center.x > 5) == second} for second in (False, True)]
-    wall, other = (sorted(faces.difference(*strips, *nodes)) for faces in corner)
-    strip, twin = ([row for row in strips if row <= faces] for faces in corner)
-    node, knot = ({*row} for row in nodes)
-    assert (len(mesh.polygons), len(strip), len(twin), len(wall), len(other)) == (24, 3, 3, 3, 3)
+    rooms = []
+    for second in (False, True):
+        faces = {p.index for p in mesh.polygons if (p.center.x > 5) == second}
+        rooms.append(SimpleNamespace(faces=faces, strips=[row for row in strips if row <= faces], node=nodes[second],
+                                     walls=[{i} for i in sorted(faces.difference(*strips, *nodes))]))
+    assert all((len(r.faces), len(r.strips), len(r.walls), r.node <= r.faces) == (12, 3, 3, True) for r in rooms)
+    uncut = {*rooms[1].faces}
 
     def bind(api, base, asked, *index, real=scaffold_bevel.bind):
-        if asked.split.strip & corner[1]:
+        if asked.split.strip & uncut:
             raise ValueError("BEVEL_JOIN_PARTIAL_SIDE")
         return real(api, base, asked, *index)
 
     with patch.object(word.bevel_native, "whole_mesh_roles", return_value=roles), patch.object(scaffold_bevel, "bind", bind):
-        whole = press(obj)["quilts"]
-        assert corner[1] in whole and len(whole) > 2, whole
-        before = word.bits(mesh)
-        for chosen, taken in ((strip[0], strip[0]), ({min(strip[1])}, strip[1]), ({min(node)}, node), ({wall[0]}, {wall[0]}),
-                              (strip[0] | node, strip[0] | node), ({other[0]}, corner[1]), (corner[1], corner[1]),
-                              ({wall[0], other[0]}, {wall[0]} | corner[1]), (strip[2] | {other[0]}, strip[2] | corner[1])):
+        yield next(obj for obj in bpy.data.objects if obj.data == mesh), *rooms, uncut
+
+
+SEWN = "APART_BEVEL_SEWN Unwrap does not cut this bevel out yet. Draw a seam around it"
+
+
+def bevels_without_seams():
+    """Where Unwrap cuts the bevels, each strip, junction and wall goes alone. Where it does not, a wall goes with all the
+    bevels of its patch, and the status says why. No seam is written, and Attach gives the map back."""
+    with corners_of_a_room() as (obj, cut, sewn, uncut):
+        mesh, whole = obj.data, press(obj)["quilts"]
+        assert sewn.faces in whole and len(whole) > 2, whole
+        before, (strip, second, third) = word.bits(mesh), cut.strips
+        for chosen, taken, grew in (
+                (strip, strip, False), ({min(second)}, second, False), ({min(cut.node)}, cut.node, False),
+                (cut.walls[0], cut.walls[0], False), (strip | cut.node, strip | cut.node, False), (sewn.walls[0], sewn.faces, True),
+                (sewn.faces, sewn.faces, False), (sewn.walls[0] | sewn.walls[1], sewn.faces, True),
+                (cut.walls[0] | sewn.walls[0], cut.walls[0] | sewn.faces, True), (third | sewn.walls[0], third | sewn.faces, True)):
             edit(obj, chosen, "FACE")
             text, _ = button()
-            assert (f" | {len(taken)} faces, {len(chosen)} " in text) == (len(taken) > len(chosen)), text
+            count = f" | {len(taken)} faces, {len(chosen)} {'was' if len(chosen) == 1 else 'were'} selected"
+            assert (count + (": Unwrap does not cut its bevels out yet | " if grew else " | ") in text) == (len(taken) > len(chosen)), text
+            assert ("its bevels" in text) == grew and "decides" not in text, text
             assert picked_faces() == taken and {f for f, n in enumerate(read(obj)) if n} == taken, (chosen, taken, read(obj))
             leave()
             assert all(q <= taken or q.isdisjoint(taken) for q in islands(mesh)), (chosen, islands(mesh))
             assert not any(edge.use_seam for edge in mesh.edges)
             edit(obj, taken, "FACE")
-            button(attach=True)
+            assert "its bevels" not in button(attach=True)[0]
             leave()
             assert word.bits(mesh) == before and not any(read(obj)), chosen
-        for chosen in (twin[0], knot, twin[0] | {other[0]}, strip[0] | twin[0], strip[0] | knot | {wall[0], other[0]}):
-            edit(obj, chosen, "FACE")
-            old = state()
-            button(refused="APART_BEVEL_SEWN Unwrap does not cut this bevel out yet. Draw a seam around it")
-            same(state(), old)
-            leave()
-        # Unwrap cut two of these bevels before, their words are on the mesh. Attach on one frees the whole corner.
-        word.say(mesh, dict.fromkeys(twin[0], 1) | dict.fromkeys(twin[1], 2) | dict.fromkeys(strip[0], 3))
+
+
+def a_bevel_that_stays_sewn():
+    """Unwrap leaves it in its wall: refused by the exact words, whatever else is selected and in however many patches, and
+    nothing at all changes. The seam that the refusal asks for lets it go."""
+    with corners_of_a_room() as (obj, cut, sewn, uncut):
+        strip, twin = cut.strips[0], sewn.strips[0]
         press(obj)
-        edit(obj, twin[0], "FACE")
-        text, _ = button(attach=True)
-        assert " | 12 faces, 2 were selected | " in text and picked_faces() == corner[1], text
-        assert {f for f, n in enumerate(read(obj)) if n} == strip[0]
+        for both in (False, True):
+            if both:
+                uncut |= cut.faces
+                press(obj)
+                assert islands(obj.data) == {frozenset(cut.faces), frozenset(sewn.faces)}
+            for chosen in (twin, sewn.node, twin | sewn.walls[0], strip | twin, cut.walls[0] | twin,
+                           strip | cut.node | cut.walls[0] | sewn.walls[0] | {min(twin)},
+                           *((strip, strip | sewn.walls[0], cut.node | sewn.node) if both else ())):
+                edit(obj, chosen, "FACE")
+                old = state()
+                assert button(refused=SEWN) == f"Error: Scaffold UV failed. {SEWN}", chosen
+                same(state(), old)
+                leave()
+            # Two walls of two patches, one word: each takes the bevels of its own patch.
+            edit(obj, cut.walls[0] | sewn.walls[0], "FACE")
+            text, _ = button()
+            taken = sewn.faces | (cut.faces if both else cut.walls[0])
+            assert text.startswith(f"Detached 2 patches | {len(taken)} faces, 2 were selected: ") and picked_faces() == taken, text
+            assert {f for f, n in enumerate(read(obj)) if n} == taken and len({*read(obj)}) == (1 if both else 2)
+            button(attach=True)
+            assert not any(read(obj))
+            leave()
+        for edge in obj.data.edges:
+            edge.use_seam = sum(p.index in twin for p in obj.data.polygons if edge.key in p.edge_keys) == 1
+        edit(obj, twin, "FACE")
+        button()
         leave()
-        edit(obj, strip[0], "FACE")
+        assert twin in islands(obj.data)
+
+
+def attach_sews():
+    """It takes the word off all the faces that lie together under one number up to the seams, or it would cut: the word may be
+    older than the borders of the bevels. In a patch that Unwrap does not cut nothing is left of any word."""
+    with corners_of_a_room() as (obj, cut, sewn, uncut):
+        mesh, strip, twin = obj.data, cut.strips[0], sewn.strips[0]
+        press(obj)
+        before = word.bits(mesh)
+        for chosen in (strip, cut.node, cut.walls[0]):  # Detach wrote it on a patch by the seams of the mesh
+            word.say(mesh, dict.fromkeys(cut.faces, 1))
+            press(obj)
+            edit(obj, chosen, "FACE")
+            text, _ = button(attach=True)
+            assert text.startswith("Attached 1 patch | 12 faces, ") and picked_faces() == cut.faces and not any(read(obj)), text
+            leave()
+            assert word.bits(mesh) == before, chosen
+        edit(obj, strip | cut.node, "FACE")  # two neighbours by one press
+        button()
+        leave()
+        edit(obj, strip, "FACE")
+        assert button(attach=True)[0].startswith(f"Attached 1 patch | {len(strip | cut.node)} faces, 2 were selected | ")
+        leave()
+        assert word.bits(mesh) == before and not any(read(obj))
+        word.say(mesh, dict.fromkeys(strip, 1) | dict.fromkeys(cut.node, 2))  # the same two by two presses
+        press(obj)
+        edit(obj, strip, "FACE")
+        assert "selected" not in button(attach=True)[0] and {f for f, n in enumerate(read(obj)) if n} == cut.node
+        button(attach=True)  # nothing left of it here, and the word of the neighbour stays
+        assert {f for f, n in enumerate(read(obj)) if n} == cut.node
+        leave()
+        # Unwrap cut two of these bevels before, and their words are on the mesh. Unwrap names a face that Attach works from.
+        word.say(mesh, dict.fromkeys(twin, 1) | dict.fromkeys(sewn.strips[1], 2) | dict.fromkeys(strip, 3))
+        named = press(obj)["text"].partition("the larger area decides: f")[2].partition(" | ")[0]
+        assert named and int(named) in twin | sewn.strips[1], named
+        edit(obj, [int(named)], "FACE")
+        text, _ = button(attach=True)
+        assert " | 4 faces, 1 was selected | " in text and "decides" not in text and picked_faces() == twin | sewn.strips[1], text
+        assert {f for f, n in enumerate(read(obj)) if n} == strip
+        leave()
+        edit(obj, strip, "FACE")
         button(attach=True)
         leave()
         assert word.bits(mesh) == before
-        for edge in mesh.edges:  # as the refusal says
-            edge.use_seam = sum(p.index in twin[0] for p in mesh.polygons if edge.key in p.edge_keys) == 1
-        edit(obj, twin[0], "FACE")
-        button()
-        leave()
-        assert twin[0] in islands(mesh)
+
+
+def hidden_faces():
+    """Named before the bevels are read: Unwrap reads them without what is hidden and would answer for the bevel."""
+    with corners_of_a_room() as (obj, cut, sewn, uncut):
+        press(obj)
+        for chosen in (sewn.strips[0], cut.strips[0], cut.walls[0]):
+            edit(obj, chosen, "FACE")
+            bm = bmesh.from_edit_mesh(obj.data)
+            for face in bm.faces:
+                if face.index in cut.walls[1] | sewn.walls[1]:
+                    face.hide_set(True)
+            old = state()
+            with patch.object(apart, "asked", side_effect=AssertionError("the bevels were read")):
+                assert button(refused="hidden") == "Error: Scaffold UV failed. 2 solved faces are hidden; reveal them and retry"
+            same(state(), old)
+            bpy.ops.mesh.reveal(select=False)
+            leave()
 
 
 def two_patches():
@@ -356,7 +445,7 @@ def two_patches():
         ((min(b), min(c)), True, "abcde", (0, 0), c),  # b had no word any more
     ):
         edit(obj, chosen, "FACE")
-        with patch.object(op, "_build", lambda *args, said=(): heard.append(said) or build(*args, said=said)):
+        with patch.object(op, "_build", lambda *args, said=(), **kw: heard.append(said) or build(*args, said=said, **kw)):
             button(attach)
         assert sorted(heard.pop()) == sorted(f"f{i}" for i in said) and not heard
         assert picked_faces() == {f for f in b | c if min(b if f in b else c) in chosen or max(b if f in b else c) in chosen}
@@ -710,6 +799,9 @@ def run():
         the_angle(straighten)
     bevels()
     bevels_without_seams()
+    a_bevel_that_stays_sewn()
+    attach_sews()
+    hidden_faces()
     two_patches()
     more_than_was_selected()
     undone()

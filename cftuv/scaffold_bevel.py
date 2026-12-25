@@ -423,7 +423,7 @@ def query(obj, warnings, *, trace=None):
 
 def asked(obj):
     """The faces of every strip and junction that Unwrap asks about and Select Corners reads, whether a seam runs around them or
-    not. None where a bevel the user marked is refused: the seams answer there, and Unwrap says why."""
+    not. None where their reading is refused, as for a wrong role of the user: the seams answer, and Unwrap says why."""
     try:
         roles, _ = query(obj, [])
     except ValueError as exc:

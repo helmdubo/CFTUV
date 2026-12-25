@@ -112,7 +112,7 @@ def _relations(context, api, roles, warnings, review=None, source=None, joins=Tr
     return base, scaffold_bevel.status(binding, roles, added), binding
 
 
-def _build(context, straighten_strips, *, capture=None, said=(), word=()):
+def _build(context, straighten_strips, *, capture=None, said=(), word=(), grow=None):
     from .envelope_production_operator import _session
 
     obj = context.active_object
@@ -126,7 +126,7 @@ def _build(context, straighten_strips, *, capture=None, said=(), word=()):
     if capture is not None:
         from .scaffold_bevel import UVTrace
         trace = UVTrace(capture)
-    return _unwrap(context, straighten_strips, trace, said, word)
+    return _unwrap(context, straighten_strips, trace, said, word, grow)
 
 
 def with_bevel_roles(context, action, *, trace=None):
@@ -322,7 +322,8 @@ def _apart_lines(notes, patches, detached):
     lines = []
     for code, line in _APART.items():
         if named := [note.split()[1] for note in notes if note.startswith(f"{code} ") and note not in asked]:
-            lines.append(line.format(_some([patches[patch].source_face_ids[0] for patch in named])))
+            # The first with the word, if any: Attach works from it.
+            lines.append(line.format(_some([min(patches[patch].source_face_ids, key=lambda f: f not in detached) for patch in named])))
     return lines
 
 
@@ -414,7 +415,7 @@ def _show(mesh, active, render, attribute):
         mesh.attributes.active_index = mesh.attributes.find(attribute)
 
 
-def _prepare(context, straighten_strips, *, trace=None, inspection_api=None):
+def _prepare(context, straighten_strips, *, trace=None, inspection_api=None, grow=None):
     """Resolve virtual seams and all local join refusals before inspection or quilt planning."""
     obj = context.active_object
     # Up is the scene's vertical in the space of the mesh. The shape of the mesh never decides it (LAT-8).
@@ -437,6 +438,8 @@ def _prepare(context, straighten_strips, *, trace=None, inspection_api=None):
         base, status, binding = _relations(context, api, roles, warnings, review, original)
         features = api.features(straighten_strips=straighten_strips)
         second = _checked(api.passes.run_pass_2_features(base, features))
+        if grow:  # The word of a press waits for the patches, and the filters read it first.
+            second = grow(second)
         switches = context.scene.hotspotuv_decal_mesh
         options = api.filters(world_up=tuple(up.normalized()), walls_apart=switches.walls_apart,
                               cut_inner_corners=switches.cut_inner_corners)
@@ -452,18 +455,13 @@ def _prepare(context, straighten_strips, *, trace=None, inspection_api=None):
     return with_bevel_roles(context, read, trace=trace)
 
 
-def _unwrap(context, straighten_strips, trace, said=(), word=()):
+def _unwrap(context, straighten_strips, trace, said=(), word=(), grow=None):
     obj = context.active_object
     mesh = obj.data
     _, scale = bridge.height_settings(context)
     density = context.scene.hotspotuv_decal_mesh.keep_texel_density
-    api, prepared, bevel_status, binding, warnings = _prepare(context, straighten_strips, trace=trace)
+    api, prepared, bevel_status, binding, warnings = _prepare(context, straighten_strips, trace=trace, grow=grow)
     plan = api.assemble_quilts(prepared)
-    if said:  # Pressed on a part of a patch: a bevel lies between, and Unwrap does not cut it out.
-        mixed = [plan.context.topology_snapshot.patches[patch].source_face_ids
-                 for d in plan.context.filter_snapshot.diagnostics if d.code == "APART_MIXED" for patch in d.entity_ids]
-        if sewn := [{int(face[1:]) for face in faces} for faces in mixed if not set(faces).isdisjoint(said)]:
-            raise ValueError("APART_BEVEL_SEWN Unwrap does not cut this bevel out yet. Draw a seam around it", sewn)
     if trace is not None:
         trace.start(plan.route)
     result, rows_info, notes = bridge.solve_rows(api, plan)

@@ -217,9 +217,9 @@ def taken():
 
 
 def report():
-    """One line for each code, with five patches at most by their first faces. The console has all of them."""
+    """One line for each code, with five patches at most, each by its first face with the word. The console has all of them."""
     mixed = "Patches detached only in part, the larger area decides: "
-    for count, tail in ((1, "f0"), (5, "f0, f12, f24, f36, f48"), (7, "f0, f12, f24, f36, f48 +2 more")):
+    for count, tail in ((1, "f4"), (5, "f4, f16, f28, f40, f52"), (7, "f4, f16, f28, f40, f52 +2 more")):
         obj = walls({}, count=count)
         say(obj.data, {12 * i + 4: 1 for i in range(count)})
         seen = press(obj)

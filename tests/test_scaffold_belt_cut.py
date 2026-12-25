@@ -730,21 +730,38 @@ def test_the_faces_whose_word_changed_reach_the_place(host, straighten):
     assert h.api.place.call_args.kwargs["said"] == ()
 
 
-def test_a_press_on_a_part_of_a_patch_is_refused_before_the_solve(host):
-    """The refusal hands over the faces of the patches that the press took in part, and of no other."""
+@pytest.mark.parametrize("case, refused", [("plain", ()), ("join", (ValueError("BEVEL_JOIN_INVALID"),))])
+def test_the_word_of_a_press_grows_where_the_patches_are_known_and_before_the_filters(host, case, refused):
+    """Each reading of the bevels asks for it once. The filters, the plan and the place take what it gave."""
     from cftuv import scaffold_uv_operator as uv
 
-    h = host("plain", working=True)
-    h.plan.context.filter_snapshot.diagnostics = (
-        NS(code="APART_MIXED", entity_ids=("patch:3", "patch:5")), NS(code="FILTER_OTHER", entity_ids=("patch:4",)))
-    with pytest.raises(ValueError) as refused:
-        uv._build(h.ctx, False, said=["f4", "f5"])
-    text, sewn = refused.value.args
-    assert text == "APART_BEVEL_SEWN Unwrap does not cut this bevel out yet. Draw a seam around it" and sewn == [{5, 99}]
-    h.api.solve_quilts.assert_not_called()
+    h, heard, grown = host(case, working=True), [], []
+
+    def grow(plan):
+        assert plan is h.raw and h.api.passes.run_pass_3_filters.call_count == len(grown)
+        grown.append(NS(**vars(plan)))
+        heard[:] = [f"f{len(grown)}"]
+        return grown[-1]
+
+    h.api.prepare_quilts.side_effect = [*refused, h.joined]
+    uv._build(h.ctx, False, said=heard, grow=grow)
+    assert len(grown) == 1 + len(refused)
+    for step in (h.api.passes.run_pass_3_filters, h.api.prepare_quilts):
+        assert [call.args[0] for call in step.call_args_list] == grown
+    assert h.api.place.call_args.kwargs["said"] == [f"f{len(grown)}"]
+
+
+def test_a_word_refused_on_its_patches_is_refused_at_once(host):
+    """No reading without the bevels answers for it: nothing is solved and nothing is written."""
+    from cftuv import scaffold_uv_operator as uv
+
+    h, grow = host("join", working=True), Mock(side_effect=ValueError("APART_BEVEL_SEWN here"))
+    with pytest.raises(ValueError, match="^APART_BEVEL_SEWN here$"):
+        uv._build(h.ctx, False, said=[], grow=grow)
+    grow.assert_called_once_with(h.raw)
+    for step in (h.api.passes.run_pass_3_filters, h.api.assemble_quilts, h.api.solve_quilts, h.api.stage):
+        step.assert_not_called()
     assert h.layers.snapshot() == h.before and not h.layers.events
-    for said in ([], ["f4"]):  # an old word on another patch is a warning
-        assert uv._build(h.ctx, False, said=said)[1] == "WARNING"
 
 
 def test_the_edges_of_every_word_reach_the_place_only_from_a_press_on_a_line(host, monkeypatch):
