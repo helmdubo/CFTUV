@@ -298,7 +298,6 @@ def _verify(api, mesh, plan, result, info, notes, trace):
 
 _APART = {  # What became of the user's cuts, in the words of the report.
     "APART_MIXED": "Patches detached only in part, the larger area decides: {}",
-    "APART_BEVEL_CONTACT": "Bevels and their corners are not detached from each other: {}",
     "BEVEL_JOIN_APART_BY_USER": "Bevels beside a cut lie apart: {}",
 }
 
@@ -307,11 +306,13 @@ def _some(faces):
     return ", ".join(faces[:5]) + (f" +{len(faces) - 5} more" if len(faces) > 5 else "")
 
 
-def _apart_lines(notes, patches):
-    """One warning for each code: the first faces of the patches its notes name. The console has every note in full."""
+def _apart_lines(notes, patches, detached):
+    """One warning for each code: the first faces of the patches its notes name. The console has every note in full. A
+    bevel with a detached face and no seam that the plan would join lies apart as the artist asked, and is no news."""
+    asked = {f"BEVEL_JOIN_APART_BY_USER {key}" for key, patch in patches.items() if not detached.isdisjoint(patch.source_face_ids)}
     lines = []
     for code, line in _APART.items():
-        if named := [note.split()[1] for note in notes if note.startswith(f"{code} ")]:
+        if named := [note.split()[1] for note in notes if note.startswith(f"{code} ") and note not in asked]:
             lines.append(line.format(_some([patches[patch].source_face_ids[0] for patch in named])))
     return lines
 
@@ -452,7 +453,8 @@ def _unwrap(context, straighten_strips, trace, said=(), word=()):
         trace.start(plan.route)
     result, rows_info, notes = bridge.solve_rows(api, plan)
     notes += tuple(f"{d.code} {p}" for d in plan.context.filter_snapshot.diagnostics if d.code in _APART for p in d.entity_ids)
-    warnings.extend(_apart_lines(notes, plan.context.topology_snapshot.patches))
+    detached = {m.target_id for m in plan.context.source_snapshot.marks if m.kind.value == "APART"}
+    warnings.extend(_apart_lines(notes, plan.context.topology_snapshot.patches, detached))
     if result.patch_by_source_face.keys() != plan.context.source_snapshot.faces.keys():
         raise ValueError("SCAFFOLD_UV_INCOMPLETE")
     layout = api.layout(plan.context.source_snapshot, result, mode="NEAREST", matrix_world=tuple(map(tuple, obj.matrix_world)),

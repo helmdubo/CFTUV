@@ -319,8 +319,7 @@ def _word_on(context, patch_id):
     faces = context.topology_snapshot.patches[patch_id].source_face_ids
     source = _word(context.source_snapshot, dict.fromkeys(faces, 1))
     return replace(context, source_snapshot=source, filter_snapshot=with_apart_directives(
-        context.filter_snapshot, source, context.topology_snapshot, context.geometry_facts, context.relation_snapshot,
-        context.bound_bevel_roles))
+        context.filter_snapshot, source, context.topology_snapshot, context.geometry_facts, context.relation_snapshot))
 
 
 def test_a_refusal_of_the_plan_without_the_word_comes_before_the_assembly():

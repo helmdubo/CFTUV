@@ -30,7 +30,7 @@ def _source(obj):
 
 
 def _token(block):
-    return getattr(block, "session_uid", None) or (block.as_pointer() if hasattr(block, "as_pointer") else id(block))
+    return block.session_uid
 
 
 def _copies(mesh, namespace):

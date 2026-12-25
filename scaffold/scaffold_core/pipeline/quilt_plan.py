@@ -132,8 +132,9 @@ def _assembled(prepared: QuiltInput, relations, held=()):
     context, refined = resolve_seams(context, refinements)
     cuts = tuple(replace(p.evidence, plan=context) for p in refined)
     openings = {p.evidence.cut for p in cycles} - {cut.previous_cut for cut in cuts} | panels
+    leaves = [p.evidence for p in prepared.proposals if p.scope.kind == "JOIN_BEVELS" and p.evidence]
     assembly = build_islands(context, relations, structure.rigidity, transitions=structure.transitions,
-                             openings=openings, held=held)
+                             openings=openings, held=held, leaves=leaves)
     return context, assembly, opened, refined, cuts, panels, notes
 
 

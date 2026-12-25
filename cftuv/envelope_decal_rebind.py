@@ -9,9 +9,7 @@ from .envelope_wall_records import FOLLOW, RECORDS
 
 
 def local_editable(item):
-    # Older Blender IDs expose ownership but may lack the editability flag.
-    return (item.library is None and getattr(item, "override_library", None) is None
-            and getattr(item, "is_editable", True))
+    return item.library is None and item.override_library is None and item.is_editable
 
 
 def _check_target(decal, *, source_mode="OBJECT"):

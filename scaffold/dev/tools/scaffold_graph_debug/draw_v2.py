@@ -98,7 +98,8 @@ def apply_line_thickness(source_name: str, multiplier: float) -> int:
     count = 0
     for layer_name, base_width in base_widths.items():
         layer = _find_layer(obj.data, layer_name)
-        if layer is not None and set_layer_thickness(layer, int(base_width), multiplier, radius_scale):
+        if layer is not None:
+            set_layer_thickness(layer, int(base_width), multiplier, radius_scale)
             count += 1
     return count
 
@@ -111,7 +112,7 @@ def apply_layer_visibility(source_name: str, visibility: Mapping[str, bool], *, 
         return
     for spec in LAYER_SPECS:
         layer = _find_layer(obj.data, spec.layer)
-        if layer is not None and hasattr(layer, "hide"):
+        if layer is not None:
             layer.hide = not bool(visibility.get(spec.layer, spec.default))
     if not show_labels:
         remove_labels(source_name)

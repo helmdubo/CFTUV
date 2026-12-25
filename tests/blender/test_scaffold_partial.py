@@ -3,13 +3,17 @@
 On the working map the previous map is the map itself: a bad quilt keeps its corners there, or is written where it lay."""
 
 from array import array
+from collections import Counter
+import contextlib
 from dataclasses import replace
+from math import cos, pi, sin
 from pathlib import Path
 import random
 import re
 import sys
 from unittest.mock import patch
 
+import bmesh
 import bpy
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -223,6 +227,8 @@ def _press(mesh, cuts=()):
         owner = result.assembly.island_by_patch_id
         seen["owners"] = [owner[result.patch_by_source_face[f"f{i}"]] for i in range(len(target.polygons))]
         seen["records"] = info["quality"]
+        measured, _ = api.measure(target, result, set(owner.values()))
+        seen["over"] = {f for q in measured.values() for pair in q.overlap_pairs for f in pair}  # in the written map
         return issues
 
     def report(*args):
@@ -406,33 +412,139 @@ def lone_box():
         assert _state(mesh) == before and mesh.uv_layers.active_index == active and len(mesh.uv_layers) == 2 * maps
 
 
-def two_cuts_at_an_inner_corner():
-    """Both bevels cut off the top. The flat junction between them lies apart, and the report of the press says so.
-
-    Stated limit: the bent one is sewn without a check for overlap, and the written quilt is BROKEN. Not by either cut
-    alone.
-    """
-    # The native selection names no bevel: they are read from the seams, as for the artist who drew only those.
+def _from_seams():
+    """The native selection names no bevel: they are read from the seams, as for the artist who drew only those."""
     empty = frozenset()
     split = bf.BevelSplitV1(empty, empty, empty, bf.BEVEL_SELECT_GEOMETRIC)
-    roles = bevel_native.WholeMeshRoles(split, empty, empty, empty, bf.BEVEL_SELECT_GEOMETRIC, {})
+    return bevel_native.WholeMeshRoles(split, empty, empty, empty, bf.BEVEL_SELECT_GEOMETRIC, {})
+
+
+def _roomy(seen, strips):
+    """Every junction is sewn to one strip, and in the written map it lies over nothing."""
+    plan, (text, _) = seen["plan"], seen["report"]
+    assert len(plan.binding.strips) == strips and "apart" not in text, text
+    contacts = Counter(c.junction_index for c in plan.binding.contacts if c.sides[0].use.chain_id in plan.topology.stitched_chain_ids)
+    assert contacts == dict.fromkeys(range(len(plan.binding.junctions)), 1)
+    assert seen["over"].isdisjoint(f for junction in plan.binding.junctions for f in junction.source_face_ids), text
+
+
+def two_cuts_at_an_inner_corner():
+    """The bevels cut off the top, one of them or both. The junction between them, flat or bent, goes where it has room."""
     for bent in (False, True):
         shell, both = _notched_box(bent)
         for cuts in ((), both[:1], both[1:], both):
-            with patch.object(bevel_native, "whole_mesh_roles", return_value=roles):
+            with patch.object(bevel_native, "whole_mesh_roles", return_value=_from_seams()):
                 seen = _press(_mesh(shell), cuts)
-            text, level = seen["report"]
-            assert len(seen["plan"].binding.strips) == 12, text
-            apart = [part for part in text.split(" | ") if "apart" in part]
-            broken = [r for r in seen["records"].values() if r["verdict"] == "BROKEN"]
-            assert (len(apart), len(broken)) == ((cuts == both and not bent), (cuts == both and bent)), text
-            for part in apart:
-                assert level == "WARNING" and part == "Bevels beside a cut lie apart: f7", text
-                note, = (note for note in seen["plan"].notes if note.startswith("BEVEL_JOIN_APART_BY_USER "))
-                assert note.endswith(" OVERLAP") and len(note.split()) == 4
-            for row in broken:
-                assert level == "WARNING" and row["reason"] == "QUILT_INVALID_UV", text
-                assert (row["flipped"], row["collapsed"], row["within_patch"], row["between_patches"]) == (0, 0, 0, 2)
+            _roomy(seen, 12)
+            assert not seen["over"] and "BROKEN" not in seen["report"][0]
+
+
+def _bevelled(bm, width, segments, profile):
+    """The sharp edges bevelled by Blender. Beside the mesh the roles of its bevels, by the strength that Blender gave
+    their faces."""
+    bm.normal_update()
+    strength = bm.faces.layers.int.new("__mod_weightednormals_faceweight")
+    bmesh.ops.bevel(bm, geom=[e for e in bm.edges if e.calc_face_angle() > 1.], offset=width, segments=segments, profile=profile,
+                    affect="EDGES", face_strength_mode="ALL")
+    for items in (bm.verts, bm.edges, bm.faces):
+        items.index_update()
+    groups = {0: [], -16384: []}  # the strips and the junctions
+    for face in bm.faces:
+        if (rows := groups.get(face[strength])) is None or any(face.index in row for row in rows):
+            continue
+        rows.append({face.index})
+        for f in (todo := [face]):
+            todo += [g for e in f.edges for g in e.link_faces if g[strength] == f[strength] and g.index not in rows[-1]
+                     and not rows[-1].add(g.index)]
+    strips, nodes = ([frozenset(row) for row in groups[key]] for key in (0, -16384))
+    contacts, rails = [], []
+    for i, strip in enumerate(strips):
+        rim = {e: next(f.index for f in e.link_faces if f.index not in strip) for f in bm.faces if f.index in strip for e in f.edges
+               if any(g.index not in strip for g in e.link_faces)}
+        ends = [(j, tuple(e.index for e, f in rim.items() if f in node)) for j, node in enumerate(nodes) if node & {*rim.values()}]
+        contacts += [(i, j, edges) for j, edges in ends]
+        rails.append(("OPEN", *((e.index,) for e, f in rim.items() if not any(f in node for node in nodes)), *(edges for _, edges in ends)))
+    mesh = bpy.data.meshes.new("bevelled")
+    bm.to_mesh(mesh)
+    bm.free()
+    obj = bpy.data.objects.new("bevelled", mesh)
+    bpy.context.collection.objects.link(obj)
+    split = bf.BevelSplitV1(frozenset().union(*strips), frozenset().union(*nodes), frozenset(), bf.BEVEL_SELECT_FACE_STRENGTH, (),
+                            bf.BevelTopology(tuple(strips), tuple(nodes), tuple(contacts), (), tuple(rails)))
+    return mesh, bevel_native.WholeMeshRoles(split, frozenset(e for _, a, b, *_ in rails for e in a + b),
+                                             frozenset(e for *_, edges in contacts for e in edges), frozenset(), split.source, {})
+
+
+def _bevelled_window(corners):
+    """A wall with an opening: a strip of two faces at each edge, three faces where three meet. At this many corners of
+    the opening a seam goes to the rim: at one the wall stays whole, at four it is cut."""
+    rings = ((0., 0.), (4., 0.), (4., 3.), (0., 3.)), ((1.2, .9), (2.6, .9), (2.6, 2.1), (1.2, 2.1))
+    bm = bmesh.new()
+    front, back = ([[bm.verts.new((x, y, z)) for x, z in ring] for ring in rings] for y in (0., .6))
+    for i, j in zip(range(4), (1, 2, 3, 0)):
+        for ring in ((front[0][i], front[0][j], front[1][j], front[1][i]), (back[0][j], back[0][i], back[1][i], back[1][j]),
+                     (front[0][j], front[0][i], back[0][i], back[0][j]), (front[1][i], front[1][j], back[1][j], back[1][i])):
+            bm.faces.new(ring)
+    for i in range(corners):
+        bm.edges.get((front[0][i], front[1][i])).seam = True
+    return _bevelled(bm, .1, 2, .5)
+
+
+def _press_apart(mesh, faces):
+    word = mesh.attributes.new("scaffold_apart", "INT", "FACE").data
+    for face in faces:
+        word[int(face[1:])].value = 1
+    return _press(mesh)
+
+
+def every_patch_off_its_bevels():
+    """Each patch that is no bevel detached by itself, on the boxes with an inner corner and on real bevels about an
+    opening: it lies alone, every junction finds a contact with room, and nothing lies over it in the written map."""
+    for make, strips, count in ((lambda: (_mesh(_notched_box(False)[0]), _from_seams()), 12, 6),
+                                (lambda: (_mesh(_notched_box(True)[0]), _from_seams()), 12, 6),
+                                *((lambda n=n: _bevelled_window(n), 24, 10 + 3 * (n == 4)) for n in (0, 1, 4))):
+        mesh, roles = make()
+        bpy.context.view_layer.objects.active = obj = next(o for o in bpy.data.objects if o.data == mesh)
+        with patch.object(bevel_native, "whole_mesh_roles", return_value=roles):
+            seen = _press(mesh)
+            _roomy(seen, strips)
+            plan = seen["plan"]
+            bevels = {s.patch.id for s in plan.binding.strips} | {j.id for j in plan.binding.junctions}
+            patches = [p.source_face_ids for p in plan.context.topology_snapshot.patches.values() if p.id not in bevels]
+            assert len(patches) == count and len(bevels) == strips + strips * 2 // 3
+            for faces in patches:
+                obj.data = mesh.copy()
+                seen = _press_apart(obj.data, faces)
+                _roomy(seen, strips)
+                assert seen["owners"].count(seen["owners"][int(faces[0][1:])]) == len(faces)
+
+
+def known_limit_of_a_rounded_junction():
+    """Stated limit (G0 DD-55), not the wanted answer: the corners of a junction are read in space, and a rounded one
+    takes less on the sheet. With the roof of a hexagonal prism off, five of its junctions lie apart, by name, and all of
+    them have room: sewn without a look at the corners they cover nothing. At a round profile none falls."""
+    islands = sys.modules[op.bridge._scaffold(bevels=True).rigidity.__module__]
+    for profile, fallen in ((.7, 5), (.5, 0)):
+        bm = bmesh.new()
+        low, high = ([bm.verts.new((2. * cos(pi * (i + .5) / 3), 2. * sin(pi * (i + .5) / 3), z)) for i in range(6)] for z in (0., 1.6))
+        for ring in (low[::-1], high, *((low[i - 1], low[i], high[i], high[i - 1]) for i in range(6))):
+            bm.faces.new(ring)
+        mesh, roles = _bevelled(bm, .12, 3, profile)
+        roof = [f"f{p.index}" for p in mesh.polygons if p.normal.z > .999]
+        assert len(roof) == 1
+        for looked in (True, False):
+            obj = bpy.data.objects.new("prism", mesh.copy())
+            bpy.context.collection.objects.link(obj)
+            bpy.context.view_layer.objects.active = obj
+            with patch.object(bevel_native, "whole_mesh_roles", return_value=roles):
+                with contextlib.nullcontext() if looked else patch.object(islands, "_room", return_value=True):
+                    seen = _press_apart(obj.data, roof)
+            plan, (text, _) = seen["plan"], seen["report"]
+            sewn = Counter(c.junction_index for c in plan.binding.contacts if c.sides[0].use.chain_id in plan.topology.stitched_chain_ids)
+            apart = {j.id for i, j in enumerate(plan.binding.junctions) if not sewn[i]}
+            assert (len(plan.binding.junctions), len(apart)) == (12, fallen * looked) and max(sewn.values()) == 1, (profile, looked, apart)
+            assert {n.split()[1] for n in plan.notes if n.startswith("BEVEL_JOIN_APART_BY_USER ")} == apart
+            assert ("Bevels beside a cut lie apart: " in text) == bool(apart) and "BROKEN" not in text and not seen["over"], text
 
 
 def run():
@@ -443,6 +555,8 @@ def run():
     on_the_working_map()
     lone_box()
     two_cuts_at_an_inner_corner()
+    every_patch_off_its_bevels()
+    known_limit_of_a_rounded_junction()
     print("PARTIAL_OK")
 
 

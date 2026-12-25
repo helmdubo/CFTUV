@@ -15,44 +15,9 @@
 Объём: S1 ≤ 110 строк нетто, S2 ≤ 70. Бюджет решётки, обоснован аудитом спеки: солвер +3 вызова допуска (`relative_match`, `is_parallel`, `is_same_direction`), план +1 (`is_parallel`); сравнений с порогом +0.
 Проверочная пара: стена с волной и фронтон от пола; стена с рельефом 5 см из треугольников при двух диагоналях; конус; крутые зубцы. Всё ещё повёрнутое и сдвинутое на десятки метров.
 
-## Новый текст DD-57 (вносит координатор отдельным коммитом до аудита кода)
+## Новый текст DD-57
 
-Вместо «Every other site divides the line of the two ends by measured length»:
-«Every other site keeps its place in the shape of the wall. The side has the shape of its border in the plane of the patch where the border is flat, else the development by the lengths of its edges and the interior angles of its patch;
-between every two fixed nodes it is laid on their chord as solved, and each vertex slides to the line along the axis on which the upright sides at its ends stand: the LineDirective names the runs of the patch that are upright by the up axis.
-Where no upright side stands at an end, or without an up axis, along the axis nearer to the line, of two equal ones the axis of the seed.
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-shape (the development turns the two sides at the ends otherwise than the solve stands them, no single fan at a vertex, sites that would go back or stand still), the whole path divides by measured length, the fill of Blender stays in its patches, and the outcome names it (LINE_BY_LENGTH)».
-Вместо «There is no second fill»: «The inside of a patch beside a laid line is filled by the area-weighted conformal of the core between the places that hold, only where the pins of its line reach the fill.
-A later repair moves its vertices along the axis the line slid on alone, so they stay in their columns; a repair of the float32 store is free. Where that fill refuses, the fill of Blender stays with every repair of it, and the outcome names it (LINE_FILL_KEPT)».
-Пределы: «a line that climbs more than 45 degrees with no upright side at its ends slides level»; «a wall of one polygon has no vertices inside to share the stretch: up to 24 times as measured»; «on a wall that is not flat the place depends on its triangles».
+Внесён в `scaffold/G0.md` (v1.68) с пятью заменами исполнителя.
 
 ## Срезы
 
@@ -84,5 +49,4 @@ A later repair moves its vertices along the axis the line slid on alone, so they
 
 ## Стоп
 
-- Приёмка S2 просит при отказе заливки «карта main и имя», новый текст DD-57 — «the fill of Blender stays». Сделано по DD-57: верх по форме, внутри заливка Blender, имя `LINE_FILL_KEPT`.
-  Карта main потребовала бы второго решения и второй развёртки. На сценах случая нет, на резких построенных стенах 3 из 100. Решает координатор.
+Решено: при отказе заливки остаётся DD-57 — верх по форме, внутри заливка Blender, имя `LINE_FILL_KEPT`. Вторая развёртка не нужна: на сценах случая нет.

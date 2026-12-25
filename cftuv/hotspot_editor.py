@@ -461,13 +461,9 @@ def open_mini_editor(context, image) -> str:
     space = area.spaces.active
     space.image = image
     space.mode = "VIEW"
-    if hasattr(space, "use_image_pin"):
-        space.use_image_pin = True  # картинка не следует за активной гранью меша в Edit Mode
-    for flag in ("show_region_ui", "show_region_toolbar", "show_region_tool_header"):  # HOTSPOT_EDITOR_UX_V1: боковой панели нет
-        if hasattr(space, flag):
-            setattr(space, flag, False)
-    if hasattr(space, "show_region_header"):
-        space.show_region_header = True
+    space.use_image_pin = True  # картинка не следует за активной гранью меша в Edit Mode
+    space.show_region_ui = space.show_region_toolbar = space.show_region_tool_header = False  # HOTSPOT_EDITOR_UX_V1: боковой панели нет
+    space.show_region_header = True
     area.header_text_set(None)  # заголовок рисует `draw_mini_header`, текст поверх него не нужен
     attempts = {"left": 40}
     window_pointer, area_pointer = window.as_pointer(), area.as_pointer()

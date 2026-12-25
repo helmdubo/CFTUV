@@ -63,7 +63,7 @@
       "dirs": [
         "layer_5_runtime/"
       ],
-      "note": "lines.py: угол поверхности (structural_match) кончает прямую пользователя; отношения слоёв 3-4 меряют такой угол только внутри одной Chain. Гейт straighten-keep-u, tolerance_calls 26 -> 29, ничем не оплачено, порогов новых нет: ось, по которой вершины съезжают на прямую, — отвесный бок, не параллельный ей (is_parallel); из двух равно близких осей — поперёк оси затравки (relative_match); развёртка края поворачивает соседние бока так же, как их поставил солвер (is_same_direction)"
+      "note": "lines.py: угол поверхности (structural_match) кончает прямую пользователя; отношения слоёв 3-4 меряют такой угол только внутри одной Chain. Гейт straighten-keep-u, tolerance_calls +3, ничем не оплачено, порогов новых нет: ось, по которой вершины съезжают на прямую, — отвесный бок, не параллельный ей (is_parallel); из двух равно близких осей — поперёк оси затравки (relative_match); развёртка края поворачивает соседние бока так же, как их поставил солвер (is_same_direction). islands.py: у узла или полосы без рамы углы у конца контакта и полный оборот (structural_match в _room, гейт detach-exact); части с рамой сверяет прежняя проверка наложения"
     },
     "shared": {
       "name": "общее",
@@ -90,7 +90,7 @@
       "position_reads": 28
     },
     "solver": {
-      "tolerance_calls": 29,
+      "tolerance_calls": 30,
       "float_thresholds": 26,
       "named_threshold_compares": 60,
       "raw_value_keys": 32,
@@ -223,7 +223,7 @@
     "solver": {
       "tolerance_calls": {
         "layer_5_runtime/frame_free.py": 3,
-        "layer_5_runtime/islands.py": 12,
+        "layer_5_runtime/islands.py": 13,
         "layer_5_runtime/lines.py": 4,
         "layer_5_runtime/relief_fill.py": 2,
         "layer_5_runtime/self_seams.py": 1,

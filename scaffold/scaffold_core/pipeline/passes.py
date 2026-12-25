@@ -139,7 +139,7 @@ def run_pass_3_filters(context: PipelineContext, options: FilterOptions = Filter
         filter_snapshot, context.source_snapshot, context.topology_snapshot, context.relation_snapshot)
     filter_snapshot = with_apart_directives(
         filter_snapshot, context.source_snapshot, context.topology_snapshot, context.geometry_facts,
-        context.relation_snapshot, context.bound_bevel_roles,
+        context.relation_snapshot,
     )
 
     return replace(
