@@ -8,7 +8,7 @@ Rules:
 """
 
 from dataclasses import replace
-from itertools import combinations, permutations
+from itertools import permutations
 from math import cos, dist, pi, sin
 
 import pytest
@@ -183,6 +183,6 @@ def test_neither_rail_alone_is_the_axis_of_a_strip():
         one, other = (develop_transition(source, context.topology_snapshot, Transition(
             "transfer", ladder.id, ladder.patch_id, a + b, (1., 1.), way, ("a",), ("b",), "BEVEL", "PARALLEL_RAILS")).points
             for way in (reading, back))
-        assert all(dist(one[p], one[q]) == pytest.approx(dist(other[p], other[q]), abs=1e-9) for p, q in combinations(one, 2))
+        assert all(dist(one[p], one[q]) == pytest.approx(dist(other[p], other[q]), abs=1e-9) for p in one for q in one)
         turns.append(_turn(at, rows))
     assert 1e-5 < max(turns) < 1e-4

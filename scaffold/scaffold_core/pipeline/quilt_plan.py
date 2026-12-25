@@ -145,8 +145,11 @@ def _assembled(prepared: QuiltInput, relations, held=(), kept=()):
     cuts = tuple(replace(p.evidence, plan=context) for p in refined)
     openings = {p.evidence.cut for p in cycles} - {cut.previous_cut for cut in cuts} | panels
     leaves = [p.evidence for p in prepared.proposals if p.scope.kind == "JOIN_BEVELS" and p.evidence]
+    asked = {d.chain_id for d in context.filter_snapshot.directives if d.by_user} if binding else ()
+    rails = {s.patch.id: {r.use.chain_id for r in s.rail_a + s.rail_b} for s in binding.strips} if asked else {}
     assembly = build_islands(context, relations, structure.rigidity, transitions=structure.transitions,
-                             openings=openings, held=held, kept=kept, leaves=leaves)
+                             openings=openings, held=held, kept=kept, leaves=leaves,
+                             beside={p: row - asked for p, row in rails.items() if row & asked})
     return context, assembly, opened, refined, cuts, panels, notes
 
 

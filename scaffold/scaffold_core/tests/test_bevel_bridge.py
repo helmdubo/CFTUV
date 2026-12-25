@@ -450,3 +450,93 @@ def test_a_strip_without_room_on_both_sides_hangs_as_before_and_beside_the_word_
     lies, rails, notes = _lain(source, roles, "walla")
     assert lies == "strip walla wallb" and rails == {"s0": SPLIT, "s2": OVERLAP}
     assert "BEVEL_JOIN_APART_BY_USER patch:seed:strip_0 chain:e_s2_s2t OVERLAP" in notes
+
+
+def _doorway(thick, segments, half=.8, width=.1):
+    """A door down to the foot of a thick wall: a facade on each side, two jambs and a lintel, every edge between them a
+    bevel of one face or two, and a junction at each of the four upper corners."""
+    share, rows = 1. - sqrt(.5), (0, 1, 2) if segments == 2 else (0, 2)
+    away, near = {0: width, 1: share * width, 2: 0.}, {0: 0., 1: share * width, 2: width}
+    points, faces, seams, strips, rails, contacts, nodes, row_of = {}, {}, [], [], [], [], [], {}
+
+    def add(name, corners, turned):
+        faces[name] = tuple(corners)[::-1] if turned else tuple(corners)
+
+    def strip(name, columns, turned, ends):
+        """columns: the points of each row from rail to rail, at the start and at the end."""
+        start, end = columns
+        for i in range(segments):
+            add(f"{name}_{i}", (start[i], start[i + 1], end[i + 1], end[i]), turned)
+        sides = [[(row[i], row[i + 1]) for i in range(segments)] for row in columns]
+        rail = [(start[0], end[0]), (start[-1], end[-1])]
+        seams.extend(rail + [pair for side in sides for pair in side])
+        for side, node in zip(sides, ends):
+            if node:
+                contacts.append((len(strips), node, tuple(map(edge, side))))
+        rails.append(("OPEN", (edge(rail[0]),), (edge(rail[1]),), *(tuple(map(edge, side)) for side in sides)))
+        strips.append(frozenset(f"{name}_{i}" for i in range(segments)))
+
+    def edge(pair):
+        return "e_{}_{}".format(*sorted(pair))
+
+    for e in "fk":
+        back = e == "k"
+        for side, n in ((-1., "l"), (1., "r")):
+            at = f"{e}{n}"
+
+            def put(name, x, y, z):
+                points[at + name] = (side * x, thick - y if back else y, z)
+
+            put("a", 3., 0., 0.), put("c", 3., 0., 3.)
+            for i in rows:
+                foot = half + away[i], near[i]
+                put(f"{i}", *foot, 0.), put(f"{i}t", *foot, 2. + width * (1 - i))
+            put("L", half - width, width, 2.)
+            if segments == 2:
+                put("u", half, near[1], 2. + away[1]), put("v", half - near[1], width, 2. - away[1])
+            upright, over, along = [at + f"{i}t" for i in rows], ["0t", "u", "L"], ["2t", "v", "L"]
+            over, along = ([at + x for x in row if x in ("0t", "2t", "L") or segments == 2] for row in (over, along))
+            row_of[at] = over, along
+            add(f"node{at}", upright + along[1:] + over[-2:0:-1], (side > 0) != back)
+            nodes.append(frozenset((f"node{at}",)))
+            strip(f"upright{at}", ([at + f"{i}" for i in rows], upright), (side > 0) != back, (None, at))
+        add(f"wall{e}", [f"{e}{x}" for x in ("la", "l0", "l0t", "r0t", "r0", "ra", "rc", "lc")], back)
+    for e in "fk":
+        strip(f"over{e}", (row_of[f"{e}r"][0], row_of[f"{e}l"][0]), e == "f", (f"{e}r", f"{e}l"))
+    for n in "lr":
+        strip(f"along{n}", (row_of[f"f{n}"][1], row_of[f"k{n}"][1]), n == "l", (f"f{n}", f"k{n}"))
+        add(f"jamb{n}", (f"f{n}2", f"k{n}2", f"k{n}2t", f"f{n}2t"), n == "r")
+    add("lintel", ("frL", "flL", "klL", "krL"), False)
+    order = [next(iter(node))[4:] for node in nodes]
+    return _mesh("doorway", points, faces, seams), dict(
+        strips=tuple(strips), junctions=tuple(nodes), rails=tuple(rails), authored_faces=frozenset().union(*strips, *nodes),
+        contacts=tuple((i, order.index(node), edges) for i, node, edges in contacts))
+
+
+def _upright(plan):
+    """Which walls lie together."""
+    found = (" ".join(sorted(f for f in quilt if f.startswith(("wall", "jamb", "lintel")))) for quilt in _quilts(plan))
+    return sorted(filter(None, found))
+
+
+@pytest.mark.parametrize("thick", [.5, .8])
+@pytest.mark.parametrize("segments", [1, 2])
+@pytest.mark.parametrize("word", ["", "lintel", "wallf", "wallk", "jambl", "jambr"])
+def test_no_strip_beside_the_cut_lies_apart(thick, segments, word):
+    """A strip that the user cut from one of its walls has only the other: it lies there before a bridge brings two walls
+    together. Two strips do not fit into an inner corner between walls that lie together."""
+    source, roles = _doorway(thick, segments)
+    plan = _plan(_word(source, {word: 1} if word else {}), roles)
+    solve_quilts(plan, structural_rows=True)
+    assert min(_rails(plan)) == 1 and not any("BEVEL_JOIN_APART" in note for note in plan.notes)
+    assert word in ("", *_upright(plan))
+    if word in ("", "lintel"):
+        assert _upright(plan) == (["jambl", "jambr", "lintel", "wallf", "wallk"] if word else ["jambl jambr wallk", "lintel", "wallf"])
+
+
+@pytest.mark.parametrize("word", ["wallf", "wallk"])
+def test_a_strip_beside_the_cut_wants_clear_room(word):
+    """The strip that a wall leaves on a jamb is as high as the door in the other wall. Laid through that door it would
+    touch the wall over it, and lie on it wherever the map is not exact."""
+    source, roles = _doorway(.5, 2)
+    assert _upright(_plan(_word(source, {word: 1}), roles)) == ["jambl", "jambr", "lintel", "wallf", "wallk"]
