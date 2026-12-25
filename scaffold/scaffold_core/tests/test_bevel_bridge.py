@@ -19,6 +19,7 @@ from scaffold_core.layer_4_features.form import form_relations
 from scaffold_core.layer_4_features.model import FeatureOptions
 from scaffold_core.layer_5_runtime import frame_free
 from scaffold_core.layer_5_runtime.islands import StitchOutcome, build_islands
+from scaffold_core.pipeline import quilt_plan
 from scaffold_core.pipeline.bevel_binding import bind_bevels
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.quilt_plan import solve_quilts
@@ -515,7 +516,7 @@ def _doorway(thick, segments, half=.8, width=.1):
 
 def _upright(plan):
     """Which walls lie together."""
-    found = (" ".join(sorted(f for f in quilt if f.startswith(("wall", "jamb", "lintel")))) for quilt in _quilts(plan))
+    found = (" ".join(sorted({f.partition("_")[0] for f in quilt if f.startswith(("wall", "jamb", "lintel"))})) for quilt in _quilts(plan))
     return sorted(filter(None, found))
 
 
@@ -534,9 +535,82 @@ def test_no_strip_beside_the_cut_lies_apart(thick, segments, word):
         assert _upright(plan) == (["jambl", "jambr", "lintel", "wallf", "wallk"] if word else ["jambl jambr wallk", "lintel", "wallf"])
 
 
+def _ringed(source, names, rings):
+    """These faces of four corners cut into rings inside their border: the same patches of more faces."""
+    points, faces = {k: v.position for k, v in source.vertices.items()}, {k: f.vertex_ids for k, f in source.faces.items()}
+    for name in names if rings else ():
+        row = faces.pop(name)
+        middle = [sum(points[v][i] for v in row) / 4 for i in range(3)]
+        for ring in range(1, rings + 1):
+            inner = tuple(f"{name}q{ring}{i}" for i in range(4))
+            points.update({q: tuple(p + (m - p) / (rings + 2) for p, m in zip(points[v], middle)) for q, v in zip(inner, row)})
+            faces.update({f"{name}_{ring}{i}": (row[i - 1], row[i], inner[i], inner[i - 1]) for i in range(4)})
+            row = inner
+        faces[f"{name}_0"] = row
+    return _mesh("ringed", points, faces, [source.edges[m.target_id].vertex_ids for m in source.marks])
+
+
+@pytest.mark.parametrize("rings", [0, 3])
 @pytest.mark.parametrize("word", ["wallf", "wallk"])
-def test_a_strip_beside_the_cut_wants_clear_room(word):
+def test_a_strip_beside_the_cut_wants_clear_room(word, rings):
     """The strip that a wall leaves on a jamb is as high as the door in the other wall. Laid through that door it would
-    touch the wall over it, and lie on it wherever the map is not exact."""
+    touch the wall over it, and lie on it wherever the map is not exact. Which of the two has more faces, and so which
+    is brought to the other, changes nothing."""
     source, roles = _doorway(.5, 2)
+    source = _ringed(source, ("jambl", "jambr"), rings)
     assert _upright(_plan(_word(source, {word: 1}), roles)) == ["jambl", "jambr", "lintel", "wallf", "wallk"]
+
+
+def _beside(monkeypatch, plan):
+    """The rails that each assembly of a plan was told the user's cut leaves to a strip."""
+    told, real = [], quilt_plan.build_islands
+    monkeypatch.setattr(quilt_plan, "build_islands", lambda *a, **k: told.append(k["beside"]) or real(*a, **k))
+    plan()
+    return told
+
+
+def test_only_the_cut_of_the_user_leaves_a_strip_one_rail(monkeypatch):
+    """The plan too cuts a strip from one of its walls, where the wall meets a floor or a lintel. That is no cut of the
+    user: the order of the seams and the room a strip needs stay as they were."""
+    source, roles = _doorway(.5, 2)
+    said = _word(source, {"lintel": 1})
+    assert _beside(monkeypatch, lambda: _plan(source, roles)) == [{}]
+    without, beside = _beside(monkeypatch, lambda: _plan(said, roles))
+    assert not without and {patch.split(":")[-1].partition("_")[0]: rails for patch, rails in beside.items()} == {
+        "overf": {"chain:e_fl0t_fr0t"}, "overk": {"chain:e_kl0t_kr0t"},
+        "alongl": {"chain:e_fl2t_kl2t"}, "alongr": {"chain:e_fr2t_kr2t"}}
+
+
+def _house_beside_a_tower():
+    """The house with an inner corner, and apart from it a square tower with a bevel at one corner and seams at three."""
+    (house, first), (tower, second) = make_mitred_walls(), make_mitred_walls(
+        ((20., 0.), (22., 0.), (22., 2.)), top=(2., 0., 0.), closed=False)
+    points = {k: v.position for k, v in house.vertices.items()}
+    points.update({f"t{k}": v.position for k, v in tower.vertices.items()})
+    seams = [house.edges[m.target_id].vertex_ids for m in house.marks]
+    seams += [tuple(f"t{v}" for v in tower.edges[m.target_id].vertex_ids) for m in tower.marks]
+    points.update(tfar0=(20., 2., 0.), tfar1=(20., 2., 2.))
+    corners = [("tc2p0z0", "tc2p0z1"), ("tfar0", "tfar1"), ("tc0p0z0", "tc0p0z1")]
+    # A ring of equal corners opens at the first in the source: here at one without a bevel.
+    faces = {f"twall{i}_0": (a, b, up_b, up_a) for i, ((a, up_a), (b, up_b)) in enumerate(zip(corners, corners[1:]), 2)}
+    faces.update({f"t{k}": tuple(f"t{v}" for v in f.vertex_ids) for k, f in tower.faces.items()})
+    faces.update({k: f.vertex_ids for k, f in house.faces.items()})
+
+    def named(edges):
+        return tuple("e_{}_{}".format(*sorted(f"t{v}" for v in tower.edges[e].vertex_ids)) for e in edges)
+
+    kind, *sides = second["rails"][0]
+    strips = first["strips"] + tuple(frozenset(f"t{f}" for f in strip) for strip in second["strips"])
+    return _mesh("house_and_tower", points, faces, seams + corners), dict(
+        strips=strips, junctions=(), contacts=(), rails=(*first["rails"], (kind, *map(named, sides))),
+        authored_faces=frozenset().union(*strips))
+
+
+def test_a_ring_opens_where_the_plan_opens_it_beside_a_cut_elsewhere():
+    """Cut Inner Corners cuts a strip of the house. The seam where the plan opens the tower is sewn after its bridge all
+    the same: the tower opens at a corner without a bevel."""
+    source, roles = _house_beside_a_tower()
+    before, plan = (_plan(source, roles, cut_inner_corners=on) for on in (False, True))
+    assert (_rails(before)[3], _rails(plan)[3]) == (2, 1)  # the strip at the inner corner of the house
+    for each in (before, plan):
+        assert _rails(each)[-1] == 2 and "chain:e_tfar0_tfar1" not in each.topology.stitched_chain_ids
