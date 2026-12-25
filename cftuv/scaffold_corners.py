@@ -239,8 +239,9 @@ def _select_sides(context, kind, read, side, left, extend):
 
 
 _REVEALS = ("Select the patches that line the openings in the walls: the sides, the sill and the top of a window, behind a bevel "
-            "too. An opening without a seam between them and the wall is skipped and counted. A door that reaches the foot of "
-            "its wall is no opening but a part of the outline. Shift adds to the selection. UVs and seams stay")
+            "too. An opening without a seam between them and the wall is skipped and counted. One that a seam of the wall runs "
+            "through is not seen. A door that reaches the foot of its wall is no opening but a part of the outline. Shift adds "
+            "to the selection. UVs and seams stay")
 _SIMILAR = ("Select the patches like the selected ones: those that have all their kinds of corners, outer or inner, along or across "
             "the vertical, where the patch and the one next to it look, and whether an opening is there. The size is not asked, "
             "the selected patches stay selected. UVs and seams stay")

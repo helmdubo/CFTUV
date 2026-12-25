@@ -1063,6 +1063,16 @@ def test_a_wall_may_go_on_around_the_house(walls, more, caps, windows):
             assert _revealed(moved(source, angle, offset), names_, [turned(axis, angle) for axis in SCENE]) == expected
 
 
+@pytest.mark.parametrize("grow,found", ((.6, []), (.8, ["room"])), ids=("smaller than its wall", "larger"))
+def test_a_room_with_two_opposite_windows_is_a_reveal_once_they_are_larger_than_its_walls(grow, found):
+    # A limit of DD-59: a room and a reveal with a rebate are one shape, more or less wide. What is left of its wall is 1.3 and 0.9 of the hole.
+    rim = [(x, 0., "") for x in XS[:-1]] + [(4., z, "") for z in ZS[:-1]] + [(x, 3., "") for x in XS[:0:-1]] + [(0., z, "") for z in ZS[:0:-1]]
+    put = [_plane(y, grow) for y in (0., .5, 3.5, 4.)]
+    faces = _sheet("front", put[0]) + _lining("room", put[:2]) + _sheet("room", put[1], turn=-1) + _lining("room", put[1:3], rim)
+    faces += _sheet("room", put[2]) + _lining("room", put[2:]) + _sheet("rear", put[3], turn=-1)
+    assert _revealed(*_named(faces))[0] == found
+
+
 def test_a_room_that_goes_on_into_its_windows_is_no_reveal():
     for windows in ((0,), (1, 2), (0, 1, 2, 3)):
         for walls in (lambda k: f"wall{k}", lambda k: "wall"):
@@ -1195,7 +1205,7 @@ def test_an_edge_beside_a_face_without_area_belongs_to_the_opening_too():
         assert _revealed(moved(source, angle), names_, [turned(axis, angle) for axis in SCENE]) == ([], 0, 1, 0)
 
 
-@pytest.mark.parametrize("top,tall,rims", ((3.5, 3., 0), (2., 1., 4)), ids=("a chimney", "a skirt of a roof"))
+@pytest.mark.parametrize("top,tall,rims", ((2.8, 3., 0), (2.1, 3., 4)), ids=("a chimney", "a skirt of a roof"))
 def test_the_narrow_rim_of_a_belt_is_a_hole_once_the_belt_leans_far(top, tall, rims):
     # A limit of DD-59: a hole in a level roof, a skirt with an open top and a pipe are one shape, more or less steep.
     square = lambda side, z: [(x * side / 2., y * side / 2., z) for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
