@@ -16,7 +16,6 @@ import bpy
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_scaffold_apart_word as word
 from test_scaffold_apart_word import NAME, activate, corners, islands, op, pick, press, read, say, spelled, walls
-import test_scaffold_straight_button as straight
 import cftuv
 from cftuv import scaffold_apart as apart, scaffold_bevel
 from cftuv.scaffold_word import press_word
@@ -431,21 +430,30 @@ def hidden_faces():
 
 
 def a_line_stays_beside_the_patch():
-    """The press writes one word and loses no other: the top of the middle wall, called straight, stays a line when the wall
-    at its corner goes and when it comes back."""
-    obj, side = straight.mesh_of(straight.walls()), {24, 25, 26}
-    mesh, top = obj.data, (range(9), straight.WALL)
+    """The press writes one word and loses no other: the wavy top of a wall, called straight, stays a line when the wall
+    beside it goes and when it comes back."""
+    obj = walls()
+    mesh, top = obj.data, [4 * i + 3 for i in range(4, 9)]  # of the wall b
+    for vertex, rise in zip(top[1:-1], (.05, -.05, .05)):
+        mesh.vertices[vertex].co.z += rise
+
+    def off():
+        """How far the top lies off its chord in the map, as a share of it."""
+        uv = {mesh.loops[k].vertex_index: complex(*corners(mesh)[k]) for k in loops_of(mesh, of(obj, "b"))}
+        chord = uv[top[-1]] - uv[top[0]]
+        return max(abs(((uv[vertex] - uv[top[0]]) / chord).imag) for vertex in top)
+
     press(obj)
-    assert straight.off(straight.places(mesh, *top)) > straight.WAVE and side < max(islands(mesh), key=len)
-    straight.pick(straight.TOP)
-    straight.press()
-    leave()
-    for attach in (False, True):
-        edit(obj, side, "FACE")
+    assert off() > 1e-2
+    said = mesh.attributes.new("scaffold_straight", "BOOLEAN", "EDGE").data
+    for edge in mesh.edges:
+        said[edge.index].value = {*edge.vertices} <= {*top}
+    assert sum(item.value for item in said) == 4 and " | 1 straight line, " in press(obj)["text"] and off() < 1e-6
+    for attach, expected in ((False, "ab c de"), (True, "abcde")):
+        edit(obj, of(obj, "c"), "FACE")
         text, _ = button(attach)
-        assert " | 1 straight line, " in text, text
-        assert straight.off(straight.places(mesh, *top)) < straight.STRAIGHT, attach  # it leaves Edit Mode
-        assert (side in islands(mesh)) != attach
+        leave()
+        assert " | 1 straight line, " in text and off() < 1e-6 and spelled(obj, islands(mesh)) == expected, (text, off())
 
 
 def two_patches():
