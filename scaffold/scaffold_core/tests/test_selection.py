@@ -675,6 +675,16 @@ def test_the_surface_is_followed_square_to_its_edge():
     assert _borders(square, ((20., 0., 0.), *SCENE[1:])) == {"e0": BOTTOM, "e1": TOP, "e2": TOP, "e3": BOTTOM}
 
 
+@pytest.mark.parametrize("bend", ((.3, 0.), (.2, .1), (-.3, -.1)))
+def test_the_rim_of_a_floor_is_no_top_though_the_floor_is_not_flat(bend):
+    # Its corners do not lie in one plane, and the object is drawn out across them: the border asks the normal of the face.
+    s = sqrt(.5)
+    points = {"0": (0., 0., 0.), "1": (s, s, 0.), "2": (0., 2 * s, bend[0]), "3": (-s, s, bend[1])}
+    floor, scene = _mesh("floor", points, [("0", "1", "2", "3")], ()), (SCENE[0], (0., 4., 0.), SCENE[2])
+    assert _looks(floor, scene) == {"f0": UP} and _borders(floor, scene)["e0"] == FLOOR
+    assert _kinds(floor, scene).keys() <= {FLOOR, LEANING}
+
+
 def test_a_chain_may_run_against_the_walk_of_its_use():
     context = run_pass_0(_round_window())
     known, topology = free_borders(context, SCENE), context.topology_snapshot

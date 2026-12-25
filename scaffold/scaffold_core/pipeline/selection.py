@@ -182,7 +182,8 @@ def free_borders(
     level edge of a face without area is not measured, as an edge without length is not: (None, None).
     """
     faces = selected_edge_incidence(context.source_snapshot, tuple(context.source_snapshot.faces))
-    facts, found = context.geometry_facts, []
+    facts, found, rows = context.geometry_facts, [], _normals_to_scene(to_scene)
+    hand = dot(to_scene[0], cross(to_scene[1], to_scene[2]))  # below zero in a mirrored object
     for use in context.topology_snapshot.patch_chains.values():
         normals = facts.patch_chain_facts[use.id].segment_side_normals
         for segment, normal in zip(facts.chain_facts[use.chain_id].segments, normals, strict=True):
@@ -190,9 +191,9 @@ def free_borders(
                 continue
             edge = _turned(segment.direction, to_scene)
             lean, top = _lean(edge)[0], None
-            if lean is RunCornerKind.RIGHT:  # the walk of a use has the surface on its left
-                into = cross(normal or (0., 0., 0.), scale(segment.direction, use.orientation_sign))
-                surface, up = _lean(cross(edge, cross(_turned(into, to_scene), edge)))  # square to the edge
+            if lean is RunCornerKind.RIGHT:  # the walk of a use has the surface on its left, mirrored on its right
+                into = cross(_turned(normal or (0., 0., 0.), rows), scale(edge, use.orientation_sign * hand))
+                surface, up = _lean(into)
                 lean, top = lean if surface else None, None if up is None else not up
             found.append((lean, top, segment.source_edge_id))
     return tuple(found)
