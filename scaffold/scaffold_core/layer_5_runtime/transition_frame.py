@@ -5,16 +5,19 @@ Rules:
 - Develop only a proposed transition, using its ordered profile lines, or
   one face folded along a line.
 - Reproduce all face distances, including diagonals, with consistent winding.
+- A strip with rails parallel in space keeps them parallel: its unfolding is
+  only the proof. A profile longer at one end bends the strip, it never turns
+  the wall behind it.
 - Perforated patches must close around every opening. Assembly checks overlap.
 - Freeze the transforms and local coordinates actually tested by assembly.
 """
 
-from collections import deque
 from dataclasses import dataclass
+from itertools import accumulate
 from math import dist, fsum, isfinite
 
 from scaffold_core.layer_2_geometry.measures import (
-    EPSILON, add, cross, dot, keeps_lengths, length, normalize, scale, single_fold, subtract, unfold_face,
+    EPSILON, add, cross, dot, keeps_lengths, normalize, scale, single_fold, subtract, unfold_faces,
 )
 from scaffold_core.layer_4_features.model import WindowProfile
 
@@ -87,6 +90,27 @@ def _ladder_points(source, topology, transition):
     return points
 
 
+def _strip_points(source, topology, transition):
+    """The strip face by face, or with parallel rails: along by the projection on them, across by the share of a
+    vertex in its row, every row laid over the mean length of the rows."""
+    points = unfold_faces(source, topology.patches[transition.patch_id].source_face_ids)
+    if points is None or transition.layout == "FACE_BY_FACE":
+        return points
+    rows = transition.reading.profile_vertex_ids
+    origin, last = rows[0][0], rows[-1][0]
+    positions = {v: source.vertices[v].position for row in rows for v in row}
+    offsets = [[subtract(positions[v], positions[origin]) for v in row] for row in rows]
+    axis = normalize(add(offsets[-1][0], subtract(offsets[-1][-1], offsets[0][-1])))
+    along = [[dot(axis, offset) for offset in row] for row in offsets]
+    across = [tuple(accumulate((dist(cross(axis, a), cross(axis, b)) for a, b in zip(row, row[1:])), initial=0.))
+              for row in offsets]
+    # The rows run from rail A to rail B: to the right of the way along the rails, or to the left.
+    width = fsum(row[-1] for row in across) / len(rows)
+    if cross(subtract(points[last], points[origin]), subtract(points[rows[0][-1]], points[origin]))[2] > 0.:
+        width = -width
+    return {v: (width * x / xs[-1], y, 0.) for row, xs, ys in zip(rows, across, along) for v, x, y in zip(row, xs, ys)}
+
+
 def _window_points(source, topology, transition):
     """Develop the whole patch from a profile edge, including the sides of every opening."""
     reading = transition.reading
@@ -114,7 +138,6 @@ def _window_points(source, topology, transition):
                 return None
             owner[edge] = face
             edge_ids[edge] = key
-    positions = {v: source.vertices[v].position for v, _ in owner}
     # A slit walks an interior edge twice. It must never be crossed by
     # the shared-edge traversal, even if the supplied reading is stale.
     rim = [e for k in loops for u in topology.loops[k].patch_chain_ids
@@ -134,23 +157,8 @@ def _window_points(source, topology, transition):
         edges.extend(run)
     # A profile only sets the local frame. Unequal lengths and sloping ends
     # stay as measured, without inventing a matching row across a hole.
-    a, b = max(edges, key=lambda edge: dist(positions[edge[0]], positions[edge[1]]))
-    points = {a: (0., 0., 0.), b: (dist(positions[a], positions[b]), 0., 0.)}
-    pending = deque([(a, b) if (a, b) in owner else (b, a)])
-    seen = set()
-    while pending:
-        a, b = pending.popleft()
-        face = owner[a, b]
-        if face in seen:
-            continue
-        seen.add(face)
-        cycle = source.faces[face].vertex_ids
-        if not unfold_face(cycle, a, b, positions, points):
-            return None
-        for start, end in zip(cycle, cycle[1:] + cycle[:1]):
-            if (end, start) in owner and owner[end, start] not in seen:
-                pending.append((end, start))
-    if len(seen) != len(patch.source_face_ids) or any(points[b][0] <= points[a][0] + EPSILON for a, b in edges):
+    points = unfold_faces(source, patch.source_face_ids, edges)
+    if points is None or any(points[b][0] <= points[a][0] + EPSILON for a, b in edges):
         return None
     return points
 
@@ -169,7 +177,8 @@ def develop_fold(cycles, positions, neighbours):
 def develop_transition(source, topology, transition):
     """Verify a single proposal and preserve only its named support pairs."""
     reading = transition.reading
-    develop = _window_points if isinstance(reading, WindowProfile) else _ladder_points
+    develop = (_window_points if isinstance(reading, WindowProfile)
+               else _ladder_points if transition.layout == "LADDER" else _strip_points)
     points = develop(source, topology, transition)
     if points is None:
         return None

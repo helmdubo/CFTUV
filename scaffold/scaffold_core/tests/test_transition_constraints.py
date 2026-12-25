@@ -4,19 +4,23 @@ Layer: tests
 Rules:
 - Reindex only source edges. Keep the mesh, face order and marks on physical edges fixed.
 - Compare membership and the actual slit in both modes, independently of generated ids.
+- A strip whose profile differs at its two ends bends by itself: with parallel rails it never turns the wall behind it.
 """
 
 from dataclasses import replace
 from itertools import permutations
-from math import cos, pi, sin
+from math import cos, dist, pi, sin
 
 import pytest
 
+from scaffold_core.layer_2_geometry.measures import cross, dot, length, normalize, subtract
 from scaffold_core.layer_4_features.model import FeatureOptions, Transition
+from scaffold_core.layer_5_runtime.transition_frame import develop_transition
 from scaffold_core.pipeline import passes
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.quilt_plan import solve_quilts
 from scaffold_core.pipeline.display.uv_graph import build_uv_graph
+from scaffold_core.tests.fixtures.bevel_patches import make_mitred_walls
 from scaffold_core.tests.fixtures.planning import plan_quilts
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.user_filters.model import FilterOptions
@@ -119,3 +123,46 @@ def _physical_cut(source, straighten):
         outcomes.add(tuple(sorted(current.vertices[v].position for v in current.edges[slit].vertex_ids)))
     assert len(outcomes) == 1
     return outcomes.pop()
+
+
+def _turn(points, rows):
+    """The sine between the two rails of a strip."""
+    ways = [normalize(subtract(points[rows[-1][i]], points[rows[0][i]])) for i in (0, -1)]
+    return length(cross(*ways))
+
+
+@pytest.mark.parametrize("levels", (1, 3))
+@pytest.mark.parametrize("segments", (2, 5))
+@pytest.mark.parametrize("bulge", (1., .97))
+def test_a_strip_with_parallel_rails_takes_the_difference_of_its_two_profiles(bulge, segments, levels):
+    """The profile at the mitre is 0.5 % shorter. The exact development is a wedge: it would turn the next wall."""
+    source, _ = make_mitred_walls(segments=segments, levels=levels, bulge=bulge)
+    context = _context(source)
+    at = {k: v.position for k, v in source.vertices.items()}
+    ladders = {r.patch_id: r for r in context.relation_snapshot.patch_quad_ladder_relations if "strip" in r.patch_id}
+    assert len(ladders) == 6
+    for patch, ladder in ladders.items():
+        reading, = (r for r in ladder.readings if r.faces_per_column == segments)
+        rows, sides = reading.profile_vertex_ids, reading.rail_a_patch_chain_ids + reading.rail_b_patch_chain_ids
+        proposal = Transition(f"transfer:{patch}", ladder.id, patch, sides, (1., 1.), reading, ("a",), ("b",), "BEVEL")
+        assert develop_transition(source, context.topology_snapshot, proposal) is None  # no rectangle
+        back = replace(reading, rail_a_patch_chain_ids=reading.rail_b_patch_chain_ids,
+                       rail_b_patch_chain_ids=reading.rail_a_patch_chain_ids, profile_vertex_ids=tuple(r[::-1] for r in rows))
+        exact, parallel, mirrored = (
+            develop_transition(source, context.topology_snapshot, replace(proposal, layout=layout, reading=way)).points
+            for layout, way in (("FACE_BY_FACE", reading), ("PARALLEL_RAILS", reading), ("PARALLEL_RAILS", back)))
+        assert _turn(at, rows) < 1e-9 > _turn(parallel, rows)
+        assert (_turn(exact, rows) < 1e-9) is (bulge == 1.)
+        axis = normalize(subtract(parallel[rows[-1][0]], parallel[rows[0][0]]))
+        profiles = [[dist(at[a][:2], at[b][:2]) for a, b in zip(row, row[1:])] for row in rows]  # the rails are upright
+        width = sum(map(sum, profiles)) / len(rows)
+        assert (sum(profiles[0]) - sum(profiles[-1]) > 5e-4) is (bulge != 1.)
+        for row, profile in zip(rows, profiles):  # along: the height; across: its own share of one common width
+            heights = [at[v][2] - at[rows[0][0]][2] for v in row]
+            assert [dot(axis, subtract(parallel[v], parallel[rows[0][0]])) for v in row] == pytest.approx(heights, abs=1e-9)
+            spans = [length(cross(axis, subtract(parallel[b], parallel[a]))) for a, b in zip(row, row[1:])]
+            assert spans == pytest.approx([width * x / sum(profile) for x in profile], abs=1e-9)
+        for face in context.topology_snapshot.patches[patch].source_face_ids:  # a face is not turned over
+            for points in (parallel, mirrored):
+                a, b, c = (points[v] for v in source.faces[face].vertex_ids[:3])
+                assert cross(subtract(b, a), subtract(c, a))[2] > 0.

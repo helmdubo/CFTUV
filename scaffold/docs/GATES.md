@@ -10,8 +10,7 @@
 - <ACTIVE или NEXT> · <гейт> · ветка <имя> · gates/<гейт>.md · <что будет видно в Blender>
 ```
 
-`ACTIVE` — не больше одного. У `NEXT` спеки может ещё не быть: тогда вместо
-файла стоит прочерк.
+`ACTIVE` — не больше одного. У `NEXT` спеки может не быть: тогда вместо файла прочерк.
 
 ## Эпик
 
@@ -48,3 +47,4 @@
 ## Гейты
 - ACTIVE · bevel-whole · ветка claude/gate-bevel-whole · gates/bevel-whole.md · Программа читает фаски целиком: подоконник не фаска, шов режет полосу
 - NEXT · bevel-exclude · ветка claude/gate-bevel-exclude · gates/bevel-exclude.md · Исключённая полоса не портит соседние фаски, узел не ложится на соседа
+- NEXT · bevel-bridge · ветка claude/gate-bevel-bridge · gates/bevel-bridge.md · Стены через фаску лежат одним куском

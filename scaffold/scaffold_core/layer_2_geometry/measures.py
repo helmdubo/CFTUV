@@ -9,6 +9,7 @@ Rules:
 
 from __future__ import annotations
 
+from collections import deque
 from itertools import combinations, product
 from math import acos, asin, atan2, dist, frexp, fsum, hypot, isfinite, ldexp, pi, sin, sqrt
 
@@ -423,6 +424,29 @@ def unfold_face(cycle, a, b, positions, points):
                for v in cycle if v not in (start, end)):
             return False
     return keeps_lengths(cycle, positions, points, closure)
+
+
+def unfold_faces(source, faces, edges=()):
+    """Lay the faces of one patch one after another, each by an edge it shares with a face already laid, the first by
+    the longest of the edges (of all, if none is named): a short one turns its face by its own error. None where a
+    face does not keep its lengths or no edge leads to it."""
+    cycles = {face: source.faces[face].vertex_ids for face in faces}
+    owner = {edge: face for face, cycle in cycles.items() for edge in zip(cycle, cycle[1:] + cycle[:1])}
+    positions = {v: source.vertices[v].position for v, _ in owner}
+    a, b = max(edges or owner, key=lambda edge: dist(positions[edge[0]], positions[edge[1]]))
+    points = {a: (0., 0., 0.), b: (dist(positions[a], positions[b]), 0., 0.)}
+    pending, seen = deque([(a, b) if (a, b) in owner else (b, a)]), set()
+    while pending:
+        a, b = pending.popleft()
+        face = owner[a, b]
+        if face in seen:
+            continue
+        seen.add(face)
+        cycle = cycles[face]
+        if not unfold_face(cycle, a, b, positions, points):
+            return None
+        pending.extend((end, start) for start, end in zip(cycle, cycle[1:] + cycle[:1]) if (end, start) in owner)
+    return points if len(seen) == len(cycles) else None
 
 
 def single_fold(cycle, positions):
