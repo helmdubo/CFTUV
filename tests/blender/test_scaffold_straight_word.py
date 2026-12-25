@@ -39,6 +39,11 @@ def activate(*objects):
     bpy.context.view_layer.objects.active = objects[0]
 
 
+def said(obj):
+    """The word as the mode shows it now, before anything hands an edit over to the mesh."""
+    return {f"e{i}" for i in CORE.said_straight(obj)}
+
+
 def read(obj):
     source = CORE.read(SimpleNamespace(object=obj))
     return {m.target_id for m in source.marks if m.kind is CORE.mark_kind.STRAIGHT}, source
@@ -80,7 +85,9 @@ def edit(kind, chosen, action):
         item.select_set(True)
     bmesh.update_edit_mesh(obj.data)
     assert action() == {"FINISHED"}
+    live = said(obj)
     before, _ = read(obj)
+    assert live == before, (sorted(live), sorted(before))
     edges = bmesh.from_edit_mesh(obj.data).edges
     layer = edges.layers.bool[NAME]
     assert before == {f"e{i}" for i, edge in enumerate(edges) if edge[layer]}
@@ -144,7 +151,7 @@ def dressed():
         word, _ = read(obj)
         activate(obj)
         bpy.ops.object.mode_set(mode="EDIT")
-        assert len(word) == 6 and read(obj)[0] == word
+        assert len(word) == 6 and said(obj) == word and read(obj)[0] == word
         bpy.ops.object.mode_set(mode="OBJECT")
         assert len(bpy.data.meshes) == bare
 

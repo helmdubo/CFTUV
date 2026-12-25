@@ -166,10 +166,12 @@ def straight_edge_indices(active_object: object) -> list[int]:
     if (attribute.domain, attribute.data_type) != ("EDGE", "BOOLEAN"):
         raise ValueError(f"LINE_ATTRIBUTE_TAKEN {STRAIGHT_ATTRIBUTE} is {attribute.data_type} on {attribute.domain}, "
                          "not BOOLEAN on EDGE")
-    # In Edit Mode attribute.data is empty. The temporary copy has the word in both modes and the edges of the mesh
-    # itself, as last synced from Edit Mode: no modifier and no shape key changes them.
-    try:
-        copied = active_object.to_mesh().attributes[STRAIGHT_ATTRIBUTE]
-        return [index for index, item in enumerate(copied.data) if item.value]
-    finally:
-        active_object.to_mesh_clear()
+    if mesh.is_editmode:
+        # attribute.data is empty there. The edit BMesh has the word on the edges as they are now; the mesh lacks the last
+        # edits, and its edges can have other numbers.
+        import bmesh
+
+        edges = bmesh.from_edit_mesh(mesh).edges
+        layer = edges.layers.bool[STRAIGHT_ATTRIBUTE]
+        return [index for index, edge in enumerate(edges) if edge[layer]]
+    return [index for index, item in enumerate(attribute.data) if item.value]
