@@ -417,7 +417,7 @@ class _Overlay:
             _, base, assembly, plan = self.accepted
             api, strips = bridge._scaffold(graph=True), plan.structure.bevel_transitions
             across = [(side.edge_id, turn) for strip, turns in zip(strips, api.bevel_turns(base, strips))
-                      for pair, (turn, _) in zip(strip.stations, turns) for side in pair]
+                      for *pair, (turn, _) in zip(strip.strip.rail_a, strip.strip.rail_b, turns) for side in pair]
             points, counts, labels = _joints(base, api.joints(base, assembly, plan.accepted, across))
             self.points.update(points)
             self.counts.update(counts)

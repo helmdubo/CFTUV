@@ -240,6 +240,36 @@ def a_bevel_is_one_corner():
             leave()
 
 
+def grounded(plan):
+    """A house as it stands on the ground: the upright edges and those of the roof are beveled, the floor is not, and it has no
+    seam."""
+    n = len(plan)
+    obj = shape([tuple(range(n))[::-1], tuple(range(n, 2 * n)), *((i, (i + 1) % n, (i + 1) % n + n, i + n) for i in range(n))],
+                lambda a, b: False, [(x, y, z) for z in (0., 2.) for x, y in plan])
+    for name in ("Wall", "Bevel"):
+        obj.data.materials.append(bpy.data.materials.new(name))
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    bmesh.ops.bevel(bm, geom=[e for e in bm.edges if any(v.co.z > 1. for v in e.verts)], offset=.08, offset_type="OFFSET",
+                    segments=1, profile=.5, affect="EDGES", material=1)
+    bm.to_mesh(obj.data)
+    bm.free()
+    return obj
+
+
+def a_house_on_the_ground():
+    """Each wall goes on into the floor around the lower ends of its bevels. Unwrap can sew no such bevel, and it is a corner
+    all the same."""
+    for plan, inner in (([(0., 0.), (2., 0.), (2., 2.), (0., 2.)], 0), (PLAN, 1)):
+        obj, n = grounded(plan), len(plan)
+        edit(obj, [])
+        for kind, count in ((("OUTER", "VERTICAL"), n - inner), (("INNER", "VERTICAL"), inner), (("OUTER", "HORIZONTAL"), n)):
+            assert button(*kind) == answer(0, *kind, 0, count) + f" | {obj.name} has no seams"
+            assert button(*kind, "BEVELED") == answer(count, *kind, count, edges="BEVELED")
+            assert len(shown(obj)) == count and all(obj.data.polygons[i].material_index for i in shown(obj))
+        leave()
+
+
 def a_leaning_bevel():
     """It is said of the bevels alone, and only where they are asked for."""
     obj = house(1, **RAILS)
@@ -354,17 +384,23 @@ def one_after_the_other():
     leave()
 
 
-def the_same_words_in_joints():
-    """The Joints layer of the overlay calls both sides of a bevel by the corner between the walls."""
-    obj = house(1, **RAILS)
+def joints(obj):
+    """How many seams of this object the Joints layer of the overlay calls by each corner."""
     activate(obj)
     bpy.context.scene.hotspotuv_decal_mesh.uv_mapping_mode = "SCAFFOLD"
     for layer in ("", "Joints"):
         assert bpy.ops.hotspotuv.structure_overlay(layer=layer) == {"FINISHED"}
     said = Counter(text.split(" · ")[0] for text, _, layers in overlay._active.labels if layers == {"Joints"})
-    count = {side: sum(n for (kind, _), n in HOUSE.items() if kind == side) for side in ("OUTER", "INNER")}
-    assert (said["outer 90°"], said["inner 90°"]) == (2 * count["OUTER"], 2 * count["INNER"])
     assert bpy.ops.hotspotuv.structure_overlay(layer="") == {"FINISHED"} and overlay._active is None
+    return said
+
+
+def the_same_words_in_joints():
+    """Both sides of a bevel are called by the corner between the walls."""
+    said, count = joints(house(1, **RAILS)), Counter()
+    for (side, _), n in HOUSE.items():
+        count[side] += 2 * n
+    assert (said["outer 90°"], said["inner 90°"]) == (count["OUTER"], count["INNER"])
 
 
 def hidden():
@@ -507,6 +543,7 @@ def run():
     what_is_left_out()
     mirrored_and_stretched()
     a_bevel_is_one_corner()
+    a_house_on_the_ground()
     a_leaning_bevel()
     what_is_not_read()
     a_bevel_without_two_walls()

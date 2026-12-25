@@ -78,7 +78,8 @@ def bevel_turns(
     context: PipelineContext, transitions: Sequence[BevelTransition],
 ) -> tuple[tuple[tuple[float | None, Vector3], ...], ...]:
     """For every bevel strip, at each pair of its opposite edges: the turn from wall to wall in radians, convex > 0, None
-    where it is not measured, and the direction of the corner. A strip without two walls has no pairs.
+    where it is not measured, and the direction of the corner. A strip without two walls has no pairs. One that cannot be
+    sewn, its wall goes on around its free end, has them.
 
     The turn is walked, wall, bevel, wall: half a turn, the round end of a thin wall, keeps its side.
     """
@@ -91,7 +92,8 @@ def bevel_turns(
     found = []
     for strip in transitions:
         turns = []
-        for a, b in strip.stations if strip.supported else ():
+        pairs = tuple(zip(strip.strip.rail_a, strip.strip.rail_b, strict=True))
+        for a, b in pairs if all(side.neighbor for pair in pairs for side in pair) else ():
             (first, back, start), (last, along, end) = sides[a.use.id, a.edge_id], sides[b.use.id, b.edge_id]
             axis = normalize(subtract(along, back))
             across = signed_dihedral(first, last, axis) if first and last else None
@@ -115,7 +117,7 @@ def bevel_corners(
         if rows and isinstance(reading, PatchQuadLadderReading):
             columns = {edge: faces for rail in (reading.rail_a_source_edge_ids, reading.rail_b_source_edge_ids)
                        for edge, faces in zip(rail, reading.columns)}
-            found += [(*answer, strip, tuple(f for i in row for f in columns[strip.stations[i][0].edge_id]))
+            found += [(*answer, strip, tuple(f for i in row for f in columns[strip.strip.rail_a[i].edge_id]))
                       for answer, row in rows]
         else:
             answer = rows[0][0] if len(rows) == 1 else (DihedralKind.UNDEFINED, None)

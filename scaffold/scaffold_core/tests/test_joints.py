@@ -117,8 +117,8 @@ def test_both_sides_of_a_bevel_say_the_corner_between_the_walls(name, seams, par
     plan = plan_quilts(context, _bound(context))
     strips = plan.structure.bevel_transitions
     across = {side.edge_id: turn for strip, turns in zip(strips, bevel_turns(plan.context, strips))
-              for pair, (turn, _) in zip(strip.stations, turns) for side in pair}
-    sides = {side.edge_id for strip in strips for pair in strip.stations for side in pair}
+              for *pair, (turn, _) in zip(strip.strip.rail_a, strip.strip.rail_b, turns) for side in pair}
+    sides = {side.edge_id for strip in strips for side in strip.strip.rail_a + strip.strip.rail_b}
     facts = plan.context.geometry_facts.chain_facts
     for given, angle in ((across, 90), ((), partial)):
         said = {chain: [round(degrees(t)) for t in turns] for chain, _, turns, *_ in
