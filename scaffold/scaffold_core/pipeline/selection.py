@@ -360,11 +360,14 @@ def opening_edges(
     the bevels between them.
 
     unbound: the mesh without the borders laid around its bevels. No patch goes around an opening that one of them runs into,
-    so a hole found there counts too where the wall looks straight out of it. Out of an outline over the bevels nothing does.
+    so a hole found there alone counts too where the wall looks straight out of it: not an outline over the bevels, nor a
+    window read with them, whose reveals can be one patch there with the room.
     """
-    rims, readings = set(), [(context, binding, _holes(context))]
+    holes = _holes(context)
+    rims, readings = {edge for *_, edges in holes for _, edge, *_ in edges}, [(context, binding, holes)]
     if unbound:
-        readings.append((unbound, NO_BEVELS, [(loop, area, edges) for loop, area, edges in _holes(unbound) if any(
+        alone = [hole for hole in _holes(unbound) if not rims.issuperset(edge for _, edge, *_ in hole[-1])]
+        readings.append((unbound, NO_BEVELS, [(loop, area, edges) for loop, area, edges in alone if any(
             normal and _through(normal, area) == (RunCornerKind.STRAIGHT, False) for _, _, normal, _ in edges)]))
     for mesh, bevels, holes in readings:
         topology, found = mesh.topology_snapshot, dict.fromkeys(patch.id for patch in reveals(mesh, to_scene, bevels, holes)[0])
