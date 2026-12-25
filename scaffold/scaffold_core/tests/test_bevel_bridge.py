@@ -209,13 +209,13 @@ def test_the_arch_keeps_its_form_beside_strips_that_are_bridges():
 
 
 def test_only_the_rails_of_a_strip_by_role_are_read_as_one_direction(monkeypatch):
-    """The same strip with square ends, once a bevel and once only a shape: a mesh without bevels keeps its map. And
-    under noise only the strips that kept their frame."""
-    source, roles = make_mitred_walls(_corner(90.), closed=False, top=(2., 0., 0.))
+    """And only where its ends are mitred: the rows of a square one carry the direction, and its map stays. Under noise
+    only the strips that kept their frame."""
     asked, groups = [], frame_free.island_groups
     monkeypatch.setattr(frame_free, "island_groups", lambda *args, rails, **rest: asked.append(rails) or groups(*args, rails=rails, **rest))
-    for faces, origin, count in ((roles["authored_faces"], "BEVEL", 2), (None, "GEOMETRY", 0)):
-        context, binding = _bound(source, {**roles, "authored_faces": faces})
+    for top, role, origin, count in (((2., .2, 0.), True, "BEVEL", 2), ((2., 0., 0.), True, "BEVEL", 0), ((2., 0., 0.), False, "GEOMETRY", 0)):
+        source, roles = make_mitred_walls(_corner(90.), closed=False, top=top)
+        context, binding = _bound(source, roles if role else {**roles, "authored_faces": None})
         assert [t.origin for t in context.feature_snapshot.transitions] == [origin]
         asked.clear()
         _planned(context, binding)
