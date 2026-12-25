@@ -61,7 +61,7 @@ def _read_mesh(api, obj):
     return (context, to_scene, *bevels), trace.found or (), notes
 
 
-def _read(api, obj, up=None):
+def _read(api, obj, count, up=None):
     """The corners of the mesh, how many bevels are refused, and the notes. A corner is (fold, lean, the indices of its
     edges, the indices of the faces of its bevel): one of the two is empty. up asks where its level side looks. A closed part
     without seams blocks Unwrap, not this: the seams of the other parts still answer.
@@ -74,8 +74,9 @@ def _read(api, obj, up=None):
     facts = context.geometry_facts.chain_facts
     sharp = [(fold, lean, [int(facts[seam.chain_id].segments[i].source_edge_id[1:]) for i in row], ())
              for fold, lean, seam, row in api.corners(*mesh, up=up)]
-    beveled = [(fold, lean, (), [int(face[1:]) for face in faces])
-               for fold, lean, _, faces in api.bevel_corners(*mesh, up=up)]
+    bevels = api.bevel_corners(*mesh, up=up)
+    beveled = [(fold, lean, (), [int(face[1:]) for face in faces]) for fold, lean, _, faces in bevels]
+    count["without two walls"] += len({strip.strip.patch.id for fold, _, strip, _ in bevels if fold == "UNDEFINED"})
     known = {face for *_, faces in beveled for face in faces}
     return sharp + beveled, sum(not strip <= known for strip in found), notes
 
@@ -179,10 +180,9 @@ def _select(context, side, direction, facing, edges, extend):
     asked, inclined, beveled = (_FOLDS[side], _LEANS[direction]), f"inclined {side.lower()}", edges == "BEVELED"
     kind, count, notes = "face" if beveled else "edge", Counter(), []
     up = {"UP": True, "DOWN": False}.get(facing) if direction == "HORIZONTAL" else None
-    for obj, bm, corners in _meshes(context, kind, extend, lambda *mesh: _read(*mesh, up), count, notes):
+    for obj, bm, corners in _meshes(context, kind, extend, lambda *mesh: _read(*mesh, count, up), count, notes):
         rest = {edge for edge in bm.edges if edge.seam and len(edge.link_faces) > 1}
         for fold, lean, row, faces in corners:
-            count["without two walls"] += fold == "UNDEFINED" and bool(faces)
             row = [bm.edges[i] for i in row if bm.edges[i].is_manifold]  # of three or more faces no two are the sides
             rest.difference_update(row)
             row += [bm.faces[i] for i in faces]
