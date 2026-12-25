@@ -19,7 +19,6 @@ from scaffold_core.layer_5_runtime import islands
 from scaffold_core.layer_5_runtime.islands import StitchOutcome, build_islands, seam_rigidity
 from scaffold_core.pipeline import quilt_plan
 from scaffold_core.pipeline.bevel_joins import bevel_proposals
-from scaffold_core.pipeline.display.inspection import inspect_joints
 from scaffold_core.pipeline.display.uv_graph import build_uv_graph
 from scaffold_core.pipeline.quilt_plan import assemble_quilts, prepare_quilts, solve_quilts
 from scaffold_core.pipeline.seam_plan import resolve_seams
@@ -30,6 +29,7 @@ from scaffold_core.tests.fixtures.planning import measured
 from scaffold_core.tests.fixtures.strip_patches import _mesh
 from scaffold_core.tests.test_apart_word import _meshes, _quilts, _row, _sheets, _walls, _word
 from scaffold_core.tests.test_filter_switches import PLACES, UP, _bevelled_room, _filtered, _planned, _thick_room
+from scaffold_core.tests.test_joints import _said
 from scaffold_core.tests.test_lattice_invariance import moved, turned
 from scaffold_core.tests.test_slope_bands import _pitch
 from scaffold_core.tests.test_wall_belts import _single_defect
@@ -294,7 +294,7 @@ def test_inspect_names_why_a_held_seam_is_cut():
     context = _taken_off(source, {f: f for f in source.faces}, {"r_0"})
     plan = _planned(context)
     result, _ = solve_quilts(plan, structural_rows=True)
-    joints = {chain: line for chain, *line in inspect_joints(plan.context, plan.topology.assembly, plan.accepted)}
+    joints = {chain: line for chain, *line in _said(plan.context, plan.topology.assembly, plan.accepted)}
     assert joints == {"chain:e_q0_q1": ["Sewn", "line | line"], "chain:e_a0_a1": ["Sewn", "line | line"],
                       "chain:e_q1_q3": ["Cut by rule", "line | line · cut by the user"],
                       "chain:e_q2_q3": ["Cut by layout", "line | line · cut before detach"]}

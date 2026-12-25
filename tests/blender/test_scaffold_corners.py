@@ -1,6 +1,7 @@
 """Run in an empty background Blender. Select Corners: which edges and which bevels it selects, and that nothing else
 changes (G0 DD-59)."""
 
+from collections import Counter
 from math import radians, tan
 from pathlib import Path
 import sys
@@ -16,7 +17,7 @@ from test_bevel_select_faces import _modifier_bevel
 from test_scaffold_apart_word import activate, press, say
 from test_scaffold_detach import edit, leave, same, state
 import cftuv
-from cftuv import bevel_native, scaffold_corners as corners
+from cftuv import bevel_native, scaffold_corners as corners, scaffold_overlay as overlay
 
 BOX = [(x, y, z) for z in (0., 1.) for x, y in ((0., 0.), (1., 0.), (1., 1.), (0., 1.))]
 FACES = [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
@@ -351,6 +352,19 @@ def one_after_the_other():
     leave()
 
 
+def the_same_words_in_joints():
+    """The Joints layer of the overlay calls both sides of a bevel by the corner between the walls."""
+    obj = house(1, **RAILS)
+    activate(obj)
+    bpy.context.scene.hotspotuv_decal_mesh.uv_mapping_mode = "SCAFFOLD"
+    for layer in ("", "Joints"):
+        assert bpy.ops.hotspotuv.structure_overlay(layer=layer) == {"FINISHED"}
+    said = Counter(text.split(" · ")[0] for text, _, layers in overlay._active.labels if layers == {"Joints"})
+    count = {side: sum(n for (kind, _), n in HOUSE.items() if kind == side) for side in ("OUTER", "INNER")}
+    assert (said["outer 90°"], said["inner 90°"]) == (2 * count["OUTER"], 2 * count["INNER"])
+    assert bpy.ops.hotspotuv.structure_overlay(layer="") == {"FINISHED"} and overlay._active is None
+
+
 def hidden():
     """A hidden edge is not selected and is counted. A hidden wall is still a side of its corners, a hidden bevel is still a
     bevel."""
@@ -496,6 +510,7 @@ def run():
     a_bevel_without_two_walls()
     one_refused_beside_another()
     one_after_the_other()
+    the_same_words_in_joints()
     hidden()
     several()
     nothing_else(shape(), lambda obj: picked(obj) == UPRIGHT)
