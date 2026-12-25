@@ -102,7 +102,7 @@ def what_is_not_read():
 
     obj = house(2, seams=middle)
     edit(obj, [])
-    assert every_side(obj, more=" | 18 bevels not read: their faces answer as any other") == [1, 1, 18, 30, 30]
+    assert every_side(obj, more=" | 19 bevels not read: their faces answer as any other") == [1, 1, 18, 30, 30]
     leave()
     obj = shape()  # a wall the user calls a bevel: no such bevel is found, and all of them are refused by name
     edit(obj, [3], mode="FACE")

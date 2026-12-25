@@ -248,6 +248,7 @@ mod tests {
             &mut out,
             &strips.union(&nodes).copied().collect(),
             &mut Detection::default(),
+            false,
         );
         plan(&mesh, &mut out, &strips, &nodes).unwrap();
         assert_eq!(out.events["BEVEL_TURN_SECTORS"], 1);

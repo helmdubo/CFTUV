@@ -7,6 +7,7 @@ import bpy
 from bpy.props import BoolProperty, FloatProperty
 
 from .bevel_faces import (
+    BEVEL_SEED_NOT_BEVEL,
     BEVEL_SELECT_FACE_STRENGTH_AMBIGUOUS,
     BEVEL_SELECT_MAX_WIDTH,
     BEVEL_SELECT_NONE_FOUND,
@@ -14,7 +15,6 @@ from .bevel_faces import (
     selection_line,
 )
 from .bevel_faces_blender import apply_face_selection
-from .bevel_seed import BEVEL_SEED_NOT_BEVEL
 from . import bevel_native
 
 

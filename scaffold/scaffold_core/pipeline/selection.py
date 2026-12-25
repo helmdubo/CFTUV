@@ -84,9 +84,11 @@ def seam_corners(
     other way is no corner here, (None, None), one without a level side, or with two that look apart, has a fold and no lean.
     """
     seams = {mark.target_id for mark in context.source_snapshot.marks if mark.value and mark.kind is SourceMarkKind.SEAM}
-    joined = {contact.junction_index for contact in binding.contacts}
-    for part in bevel_chain_roles(context, binding):  # the free end of a strip is a seam as any other
-        if part.role is not BevelChainKind.FREE_END and (part.strip_index is not None or part.junction_index in joined):
+    bevels, joined = _beveled(binding), {contact.junction_index for contact in binding.contacts}
+    for part in bevel_chain_roles(context, binding):
+        # The free end of a strip is a seam as any other. Where another strip goes on from it, it is a part of the bevels.
+        free = part.role is BevelChainKind.FREE_END and not (part.opposite and part.opposite.patch_id in bevels)
+        if not free and (part.strip_index is not None or part.junction_index in joined):
             seams.difference_update(part.edge_ids)
     _, flat = _without_area(context)
     found = []
@@ -283,7 +285,7 @@ def _over(
 
 
 def reveals(
-    context: PipelineContext, to_scene: Sequence[Vector3], binding: BevelBinding = NO_BEVELS,
+    context: PipelineContext, to_scene: Sequence[Vector3], binding: BevelBinding = NO_BEVELS, holes: Sequence[tuple] | None = None,
 ) -> tuple[tuple[Patch, ...], int, int, int]:
     """The patches an upright surface turns into at its holes over an outer corner, sharp or beveled; the number of the
     openings they stand in, one seen from both sides of the wall is one; of the holes without reveals, in a wall of two
@@ -322,7 +324,7 @@ def reveals(
         return any(_through(side, area)[1] is not False for face, (side, _) in zip(
             topology.patches[patch].source_face_ids, facts.patch_facts[patch].face_normals) if face not in thin)
 
-    for loop, area, edges in _holes(context):
+    for loop, area, edges in _holes(context) if holes is None else holes:
         wall, met, near, opening, goes_on = topology.loops[loop].patch_id, {}, set(), False, False
         aside = _lean(_turned(area, rows))[0] is RunCornerKind.RIGHT
         for use, edge, normal, across in (side for side in edges if side[2] and wall not in bevels):
@@ -351,15 +353,30 @@ def reveals(
             *(sum(found.keys().isdisjoint(met) for met in part) for part in (bare, joined)))
 
 
-def opening_edges(context: PipelineContext, to_scene: Sequence[Vector3], binding: BevelBinding = NO_BEVELS) -> set[SourceEdgeId]:
+def opening_edges(
+    context: PipelineContext, to_scene: Sequence[Vector3], binding: BevelBinding = NO_BEVELS, unbound: PipelineContext | None = None,
+) -> set[SourceEdgeId]:
     """The edges of the openings: around every hole in a surface, whichever way it looks, of the reveals in a wall, and of
-    the bevels between them."""
-    topology, found = context.topology_snapshot, dict.fromkeys(patch.id for patch in reveals(context, to_scene, binding)[0])
-    found.update({strip.patch.id: None for strip in binding.strips for side in (*strip.rail_a, *strip.rail_b)
-                  if side.opposite and side.opposite.patch_id in found})
-    rims = {edge for *_, edges in _holes(context) for _, edge, *_ in edges}
-    return rims.union(*(topology.chains[topology.patch_chains[use].chain_id].source_edge_ids
-                        for patch in found for loop in topology.patches[patch].loop_ids for use in topology.loops[loop].patch_chain_ids))
+    the bevels between them.
+
+    unbound: the mesh without the borders laid around its bevels. No patch goes around an opening that one of them runs into,
+    so a hole found there alone counts too where the wall looks straight out of it: not an outline over the bevels, nor a
+    window read with them, whose reveals can be one patch there with the room.
+    """
+    holes = _holes(context)
+    rims, readings = {edge for *_, edges in holes for _, edge, *_ in edges}, [(context, binding, holes)]
+    if unbound:
+        alone = [hole for hole in _holes(unbound) if not rims.issuperset(edge for _, edge, *_ in hole[-1])]
+        readings.append((unbound, NO_BEVELS, [(loop, area, edges) for loop, area, edges in alone if any(
+            normal and _through(normal, area) == (RunCornerKind.STRAIGHT, False) for _, _, normal, _ in edges)]))
+    for mesh, bevels, holes in readings:
+        topology, found = mesh.topology_snapshot, dict.fromkeys(patch.id for patch in reveals(mesh, to_scene, bevels, holes)[0])
+        found.update({strip.patch.id: None for strip in bevels.strips for side in (*strip.rail_a, *strip.rail_b)
+                      if side.opposite and side.opposite.patch_id in found})
+        rims.update(edge for *_, edges in holes for _, edge, *_ in edges)
+        rims.update(*(topology.chains[topology.patch_chains[use].chain_id].source_edge_ids
+                      for patch in found for loop in topology.patches[patch].loop_ids for use in topology.loops[loop].patch_chain_ids))
+    return rims
 
 
 def patch_corners(

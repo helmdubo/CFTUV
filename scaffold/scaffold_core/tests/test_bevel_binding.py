@@ -7,6 +7,7 @@ Rules:
 """
 
 from dataclasses import replace
+from itertools import product
 
 import pytest
 
@@ -273,14 +274,34 @@ def test_one_junction_at_both_ends_keeps_both_terminals_in_one_contact():
 
 
 def test_one_connected_role_cannot_be_split_across_an_internal_seam():
+    """Two junctions at one edge, a strip beside a strip, the end of a strip at the side of another one."""
     ctx = _context(make_quad_grid_source(2, 1), "e1")
     groups = (frozenset(("f0",)), frozenset(("f1",)))
     with pytest.raises(ValueError, match="^BEVEL_BIND_GROUP_SPLIT edge=e1"):
         bind_bevels(ctx, strips=(), junctions=groups, rails=(), contacts=())
-    rails = (("OPEN", ("e0",), ("e2",), ("e3",), ("e1",)),
-             ("OPEN", ("e4",), ("e6",), ("e1",), ("e5",)))
-    with pytest.raises(ValueError, match="^BEVEL_BIND_GROUP_SPLIT edge=e1"):
-        bind_bevels(ctx, strips=groups, junctions=(), rails=rails, contacts=())
+    ends = ("OPEN", ("e0",), ("e2",), ("e3",), ("e1",)), ("OPEN", ("e4",), ("e6",), ("e1",), ("e5",))
+    sides = ("OPEN", ("e3",), ("e1",), ("e0",), ("e2",)), ("OPEN", ("e1",), ("e5",), ("e4",), ("e6",))
+    for rails in (sides, (ends[0], sides[1]), (sides[0], ends[1])):
+        for strip, row in zip(groups, rails):  # either strip is read on its own
+            assert bind_bevels(ctx, strips=(strip,), junctions=(), rails=(row,), contacts=()).strips
+        with pytest.raises(ValueError, match="^BEVEL_BIND_RAIL_NEIGHBOR .* edge=e1"):
+            bind_bevels(ctx, strips=groups, junctions=(), rails=rails, contacts=())
+
+
+@pytest.mark.parametrize("turned", list(product((False, True), repeat=2)))
+def test_two_strips_meet_end_to_end_at_a_seam(turned):
+    """No junction stands there: either end is free, and names the other strip as what lies behind it."""
+    ctx = _context(make_quad_grid_source(2, 1), "e1")
+    rails = [(kind, a, b, end, start) if turn else (kind, a, b, start, end) for turn, (kind, a, b, start, end) in zip(turned, (
+        ("OPEN", ("e0",), ("e2",), ("e3",), ("e1",)), ("OPEN", ("e4",), ("e6",), ("e1",), ("e5",))))]
+    binding = bind_bevels(ctx, strips=(frozenset(("f0",)), frozenset(("f1",))), junctions=(), rails=tuple(rails), contacts=())
+    assert len(binding.strips) == 2 and not binding.junctions and not binding.contacts
+    first, second = binding.strips
+    left, right = (next(s for s in strip.start + strip.end if s.edge_id == "e1") for strip in binding.strips)
+    assert left.neighbor is second.patch and right.neighbor is first.patch
+    assert left.opposite is right.use and right.opposite is left.use
+    met = [r for r in bevel_chain_roles(ctx, binding) if r.edge_ids == ("e1",)]
+    assert [(r.role, r.strip_index, r.junction_index) for r in met] == [(BevelChainKind.FREE_END, i, None) for i in (0, 1)]
 
 
 def test_duplicate_matching_ladder_is_not_resolved_by_first_match():

@@ -8,7 +8,7 @@ Rules:
 
 from collections import Counter
 from dataclasses import replace
-from itertools import combinations, product
+from itertools import combinations, groupby, product
 from math import cos, sin, sqrt
 from random import Random
 
@@ -262,6 +262,30 @@ def test_free_end_sections_stay_cut_at_neighbouring_t_junctions(cuts):
     plan = plan_quilts(ctx, binding)
     assert {r.use.chain_id for r in roles if r.role is BevelChainKind.FREE_END} <= set(plan.topology.uv_cut_chain_ids)
     assert {r.use.chain_id for r in roles if r.role is BevelChainKind.STRIP_SIDE} <= set(plan.topology.stitched_chain_ids)
+
+
+@pytest.mark.parametrize("up", [(0, 0, 1), (1, 0, 0)])
+@pytest.mark.parametrize("cuts", [("e5",), ("e14",), ("e5", "e14")])
+def test_strips_end_to_end_stay_cut_from_one_another_and_sewn_to_their_surface(cuts, up):
+    """The seams of the artist across a strip part it, and nothing sews them again. The surface beside it goes on."""
+    base = _context(make_corner_bevel_source(rows=3, marked=False), *cuts)
+    rows = (("f1", "e0", "e4"), ("f4", "e10", "e13"), ("f7", "e17", "e20"))
+    across = ("e6", "e5", "e14", "e21")
+    pieces = [list(piece) for joined, piece in groupby(range(3), lambda i: sum(e in cuts for e in across[1:i + 1]))]
+    binding = bind_bevels(
+        base, junctions=(), contacts=(), strips=tuple(frozenset(rows[i][0] for i in piece) for piece in pieces),
+        rails=tuple(("OPEN", tuple(rows[i][1] for i in piece), tuple(rows[i][2] for i in piece),
+                     (across[piece[0]],), (across[piece[-1] + 1],)) for piece in pieces))
+    assert len(binding.strips) == len(cuts) + 1
+    ctx = run_pass_3_filters(run_pass_2_features(replace(base, bound_bevel_roles=binding.feature_roles)), FilterOptions(up))
+    plan = plan_quilts(ctx, binding)
+    assert plan.topology.uv_cut_source_edge_ids >= set(cuts)
+    assert check_bevel_joins(plan.topology, binding)
+    surfaces = {plan.topology.assembly.island_by_patch_id[strip.patch.id] for strip in binding.strips}
+    assert len(surfaces) == 1 and all(any(rail & set(plan.topology.stitched_chain_ids) for rail in _rails(strip))
+                                      for strip in binding.strips)
+    result, _ = solve_quilts(plan, structural_rows=True)
+    assert result.uv_cut_source_edge_ids == plan.topology.uv_cut_source_edge_ids
 
 
 def test_two_uses_on_one_rail_do_not_authorize_a_partial_stitch():

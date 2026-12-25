@@ -15,6 +15,7 @@ from mathutils import Matrix, Vector
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_bevel_select_faces import _modifier_bevel
 from test_scaffold_apart_word import activate, press, say
+from test_scaffold_bevel_mapping import level_box
 from test_scaffold_detach import edit, leave, same, state
 import cftuv
 from cftuv import bevel_native, scaffold_corners as corners, scaffold_overlay as overlay
@@ -350,7 +351,7 @@ def what_is_not_read():
     for obj, marked, sharp, beveled, unread, why in (
         (shape(post, points=along), (), 8, 0, 4, ""),
         (shape(post, points=along), bevel, 0, 4, 0, ""),
-        (house(2, seams=middle), (), 0, 0, 18, ""),
+        (house(2, seams=middle), (), 0, 0, 19, ""),
         (shape(), [3], 4, 0, 1, "BEVEL_BIND_RAILS"),
     ):
         edit(obj, marked, mode="FACE")
@@ -359,7 +360,7 @@ def what_is_not_read():
         said = button().split(f" | {obj.name}: no bevel is read, ")
         edges = picked(obj)
         assert said[0] == (answer(sharp, "OUTER", "VERTICAL", sharp, beveled) + refused(unread)
-                           + " | Edges not selected: 1 inside one patch" * (unread == 18))
+                           + " | Edges not selected: 1 inside one patch" * (unread == 19))
         assert [text.startswith(why) for text in said[1:]] == [True] * bool(why)
         assert button(edges="BEVELED").startswith(answer(beveled, "OUTER", "VERTICAL", beveled, sharp, "BEVELED"))
         assert shown(obj) == set(bevel if beveled else ())
@@ -426,11 +427,29 @@ def one_refused_beside_another():
     bm.to_mesh(first.data)
     bm.free()
     edit(first, [])
-    more = refused(18)
+    more = refused(19)
     for kind, n in HOUSE.items():
         assert button(*kind) == answer(0, *kind, 0, n) + more + " | Edges not selected: 1 inside one patch"
         assert button(*kind, edges="BEVELED") == answer(n, *kind, 2 * n, edges="BEVELED") + more
         assert shown(first) == {i for i in bevels(first, *kind) if i < known} and len(shown(first)) == 2 * n
+    leave()
+
+
+def a_seam_across_the_bevels():
+    """The artist parts the bevels of a box level at half its height, and its vertices are a millimetre off. The seam bends on
+    the walls and on the bevels: it is a corner there, none here."""
+    obj = level_box(.001)
+    level = {tuple(sorted(e.vertices)) for e in obj.data.edges if all(abs(obj.data.vertices[v].co.z - 1.5) < .01 for v in e.vertices)}
+    around = [set(face.vertices) for face in obj.data.polygons if face.material_index]
+    inside = {edge for edge in level if sum(faces >= set(edge) for faces in around) == 2}
+    assert (len(level), len(inside)) == (12, 8)
+    edit(obj, [])
+    found = set()
+    for kind in HOUSE:
+        assert "not read" not in button(*kind)
+        found |= picked(obj)
+    assert found & level and not found & inside
+    assert button(edges="BEVELED").startswith("8 outer vertical corners, 16 faces")  # an edge parted by a seam is two corners
     leave()
 
 
@@ -627,6 +646,7 @@ def run():
     what_is_not_read()
     a_bevel_without_two_walls()
     a_bevel_with_two_gaps()
+    a_seam_across_the_bevels()
     one_refused_beside_another()
     one_after_the_other()
     the_same_words_in_joints()
