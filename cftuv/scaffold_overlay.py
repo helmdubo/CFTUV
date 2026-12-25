@@ -321,7 +321,7 @@ def _quilt_triangles(mesh, ownership):
 
 def _inspect(context):
     api = bridge._scaffold(inspection=True, graph=True)
-    _, prepared, _, _, warnings = uv._prepare(
+    _, prepared, _, _, warnings, _ = uv._prepare(
         context, straighten_strips=uv.inspection_mode(context.active_object.data), inspection_api=api)
     base, graph = prepared.context, prepared.structure
     names = api.chain_labels(base.topology_snapshot)

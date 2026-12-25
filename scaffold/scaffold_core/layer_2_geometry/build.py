@@ -349,30 +349,19 @@ def _build_patch_geometry_facts(
     )
 
 
+def chain_segments(source, topology, chain, diagnostics):
+    """The vertex run of one Chain and its measured segments."""
+    run, rows = _source_vertex_run_for_chain(source, topology, chain, diagnostics)
+    return run, tuple(_build_chain_segment_geometry_facts(source, chain, i, *row) for i, row in enumerate(rows))
+
+
 def _build_chain_geometry_facts(
     source: SourceMeshSnapshot,
     topology: SurfaceModel,
     chain: Chain,
     diagnostics: list[Diagnostic],
 ) -> ChainGeometryFacts:
-    source_vertex_run, source_segment_vertex_ids = _source_vertex_run_for_chain(
-        source,
-        topology,
-        chain,
-        diagnostics,
-    )
-    segments = tuple(
-        _build_chain_segment_geometry_facts(
-            source,
-            chain,
-            segment_index,
-            source_edge_id,
-            start_source_vertex_id,
-            end_source_vertex_id,
-        )
-        for segment_index, (source_edge_id, start_source_vertex_id, end_source_vertex_id)
-        in enumerate(source_segment_vertex_ids)
-    )
+    source_vertex_run, segments = chain_segments(source, topology, chain, diagnostics)
     length_total = sum(segment.length for segment in segments)
     segment_vectors = [segment.vector for segment in segments]
 

@@ -121,17 +121,19 @@ def _preferred_class(classes):
 
 
 def rail_preferences(patch, supports, classes, walls_apart):
-    """Apply the marked-strip preference to the two complete bound rail sides. Without walls_apart both are joined."""
+    """Apply the marked-strip preference to the two complete bound rail sides. Without walls_apart both are joined. An
+    UNRESOLVED neighbour has no voice: the other side decides, and with no voice at all both are joined."""
     if any(p not in classes for owners in supports for p in owners):
         raise ValueError(f"BEVEL_JOIN_OWNER {patch}")
     if not walls_apart:
         return (True, True), RULE_BEVEL_WITH_ITS_SURFACES
-    votes = [{classes[p] for p in owners} for owners in supports]
-    if any(len(v) != 1 for v in votes):
+    votes = [{classes[p] for p in owners} - {PatchClass.UNRESOLVED} for owners in supports]
+    if any(len(v) > 1 for v in votes):
         raise ValueError(f"BEVEL_JOIN_INCOMPATIBLE_SIDE {patch}")
-    owner = _preferred_class(set.union(*votes))
-    rule = RULE_BEVEL_WITH_ITS_SURFACES if votes[0] == votes[1] else RULE_PREFER_HORIZONTAL
-    return tuple(owner in side for side in votes), rule
+    voices = set.union(*votes)
+    owner = _preferred_class(voices)
+    rule = RULE_BEVEL_WITH_ITS_SURFACES if votes[0] == votes[1] or not all(votes) else RULE_PREFER_HORIZONTAL
+    return tuple(owner in side or not voices for side in votes), rule
 
 
 def rib_preference(filters, facts, owner):

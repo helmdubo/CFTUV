@@ -104,11 +104,11 @@ def what_is_not_read():
     edit(obj, [])
     assert every_side(obj, more=" | 19 bevels not read: their faces answer as any other") == [1, 1, 18, 30, 30]
     leave()
-    obj = shape()  # a wall the user calls a bevel: no such bevel is found, and all of them are refused by name
+    obj = shape()  # a wall the user calls a bevel: it is no such bevel, and that is said by name
     edit(obj, [3], mode="FACE")
     assert bpy.ops.hotspotuv.bevel_role(role="STRIP") == {"FINISHED"}
     assert faces("VERTICAL").startswith("Vertical: 4 faces | 1 bevel not read: its faces answer as any other | "
-                                        f"{obj.name}: no bevel is read, BEVEL_BIND_RAILS")
+                                        f"{obj.name}: Bevels not read, laid as plain faces: f3 (")
     with patch.object(bevel_native, "whole_mesh_roles", side_effect=RuntimeError("BEVEL_NATIVE_UNAVAILABLE")):
         tell, seen = corners._select_sides, []
         with patch.object(corners, "_select_sides", lambda *args: seen.append(tell(*args)) or seen[-1]):

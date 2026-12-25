@@ -8,8 +8,10 @@ Rules:
 - No production logic here.
 """
 
+from collections import Counter
 from dataclasses import replace
 from math import cos, dist, pi, radians, sin, sqrt
+from unittest.mock import patch
 
 import pytest
 
@@ -24,12 +26,14 @@ from scaffold_core.pipeline.bevel_binding import bind_bevels
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.quilt_plan import solve_quilts
 from scaffold_core.tests.fixtures.bevel_patches import make_mitred_walls
+from scaffold_core.tests.fixtures.planning import measured
 from scaffold_core.tests.fixtures.strip_patches import _mesh
 from scaffold_core.tests.test_apart_word import _meshes, _quilts, _walls, _word
+from scaffold_core.tests.test_bevel_joins import _apart
 from scaffold_core.tests.test_declared_form import CASES, _solve
 from scaffold_core.tests.test_filter_switches import UP, _planned
 from scaffold_core.tests.test_lattice_invariance import moved, turned
-from scaffold_core.user_filters.model import FilterOptions
+from scaffold_core.user_filters.model import FilterOptions, SeamDirective, SeamDirectiveKind
 
 HELD, OVERLAP, SPLIT, TREE = (StitchOutcome.CUT_BEFORE_DETACH, StitchOutcome.OVERLAP, StitchOutcome.SPLIT, StitchOutcome.TREE)
 
@@ -431,26 +435,133 @@ def test_a_rail_that_found_no_room_stays_cut_beside_the_word():
     assert lies == "facadejamblstripl jambr stripr" and HELD not in rails.values()
 
 
-def test_a_strip_without_room_on_both_sides_hangs_as_before_and_beside_the_word_lies_apart():
-    """Each wall goes on behind a slot half as wide as the strip. Without a frame the strip hangs on one of them, as today;
-    where the word cuts that wall off, it lies apart under its own name: it would cover the other one."""
+def _slots(slot=-.02):
+    """A strip between two walls. Each wall goes on behind a slot half as wide as the strip. The slot of the first wall ends at
+    slot; where that is wide, a flap of the wall, a patch of its own, fills it up to there."""
     rails = ((-.1, 0., 2.1), (-.1 * (1. - sqrt(.5)), .1 * (1. - sqrt(.5)), 2.05), (0., .1, 2.))
     points = {f"s{i}{end}": (x, y, z if end else 0.) for i, (x, y, z) in enumerate(rails) for end in ("", "t")}
-    points.update({f"a{i}": (x, 0., z) for i, (x, z) in enumerate(((-.02, 2.1), (-.02, 0.), (3., 0.), (3., 3.), (-3., 3.), (-3., 0.)))})
+    points.update({f"a{i}": (x, 0., z) for i, (x, z) in enumerate(((slot, 2.1), (slot, 0.), (3., 0.), (3., 3.), (-3., 3.), (-3., 0.)))})
     points.update({f"b{i}": (0., y, z) for i, (y, z) in enumerate(((3., 0.), (3., 3.), (-3., 3.), (-3., 0.), (.02, 0.), (.02, 2.)))})
     faces = {"strip_0": ("s0", "s1", "s1t", "s0t"), "strip_1": ("s1", "s2", "s2t", "s1t"),
              "walla": ("s0", "s0t", *(f"a{i}" for i in range(6))), "wallb": ("s2", *(f"b{i}" for i in range(6)), "s2t")}
-    source = _mesh("slots", points, faces, [("s0", "s0t"), ("s2", "s2t")])
-    roles = dict(strips=(frozenset(("strip_0", "strip_1")),), junctions=(), contacts=(), authored_faces=frozenset(("strip_0", "strip_1")),
-                 rails=(("OPEN", ("e_s0_s0t",), ("e_s2_s2t",), ("e_s0_s1", "e_s1_s2"), ("e_s0t_s1t", "e_s1t_s2t")),))
+    seams = [("s0", "s0t"), ("s2", "s2t")]
+    if slot > 0.:
+        points.update(f0=(.01, 0., 0.), f1=(.01, 0., 2.1))
+        faces["flap"] = ("f0", "a1", "a0", "f1")
+        seams.append(("a0", "a1"))
+    return _mesh("slots", points, faces, seams), dict(
+        strips=(frozenset(("strip_0", "strip_1")),), junctions=(), contacts=(), authored_faces=frozenset(("strip_0", "strip_1")),
+        rails=(("OPEN", ("e_s0_s0t",), ("e_s2_s2t",), ("e_s0_s1", "e_s1_s2"), ("e_s0t_s1t", "e_s1t_s2t")),))
+
+
+def test_a_strip_without_room_on_both_sides_lies_apart_by_name_with_the_word_and_without():
+    """On either of the walls it would cover the wall."""
+    source, roles = _slots()
     context, _ = _bound(source, roles)
     assert [t.layout for t in context.feature_snapshot.transitions] == ["PARALLEL_RAILS"]
     lies, rails, notes = _lain(source, roles)
-    assert lies == "stripwalla wallb" and rails["s0"] is TREE and not any("APART" in note for note in notes)
-    assert "FRAME_TRANSFER_REFUSED patch:seed:strip_0 NO_ROOM" in notes
+    assert lies == "strip walla wallb" and rails == {"s0": OVERLAP, "s2": OVERLAP}
+    assert notes == ("BEVEL_JOIN_APART patch:seed:strip_0 chain:e_s0_s0t OVERLAP would overlap the island "
+                     "chain:e_s2_s2t OVERLAP would overlap the island",)
     lies, rails, notes = _lain(source, roles, "walla")
-    assert lies == "strip walla wallb" and rails == {"s0": SPLIT, "s2": OVERLAP}
-    assert "BEVEL_JOIN_APART_BY_USER patch:seed:strip_0 chain:e_s2_s2t OVERLAP" in notes
+    assert lies == "strip walla wallb" and rails == {"s0": SPLIT, "s2": HELD}
+    assert "BEVEL_JOIN_APART_BY_USER patch:seed:strip_0 chain:e_s2_s2t CUT_BEFORE_DETACH" in notes
+
+
+def test_a_strip_that_lay_apart_stays_apart_beside_the_word():
+    """Detach of the flap frees the place in the first wall. The strip does not move into it: the word only takes stitches away,
+    and Attach gives the map back."""
+    lies, rails, _ = _lain(*_slots(.3))
+    assert lies == "flapwalla strip wallb" and rails == {"a0": TREE, "s0": OVERLAP, "s2": OVERLAP}
+    lies, rails, notes = _lain(*_slots(.3), "flap")
+    assert lies == "flap strip walla wallb" and rails == {"a0": SPLIT, "s0": HELD, "s2": HELD}
+    note, = (n for n in notes if n.startswith("BEVEL_JOIN_APART"))
+    assert note.startswith("BEVEL_JOIN_APART patch:seed:strip_0 ") and note.count("CUT_BEFORE_DETACH") == 2
+
+
+def _decisions(plan):
+    return {d.chain_id: d for d in plan.topology.assembly.decisions}
+
+
+def _pinched(first, second, cut=False, fold=False, swap=False):
+    """Two walls and a strip of two faces between them. The middle of each rail is moved into its wall: there the angles
+    of the strip and of the wall no longer make a full turn. `cut` parts the second wall, so its rail is two Chains. `fold` turns
+    the upper part of it on the rail and brings it down past the lower one: flat, there is room for one of them. `swap`: the
+    two ends of the second rail exchange their names."""
+    points = {f"a{i}": (-.1 - first * (i == 1), 0., float(i)) for i in range(3)}
+    points.update({f"b{i}": (0., .1 + second * (i == 1), float(i)) for i in range(3)})
+    points.update({f"c{i}": (-3., 0., float(i)) for i in (0, 2)} | {f"d{i}": (0., 3., float(i)) for i in range(3)})
+    faces = {"strip_0": ("a0", "b0", "b1", "a1"), "strip_1": ("a1", "b1", "b2", "a2"), "walla": ("a0", "a1", "a2", "c2", "c0"),
+             "wallb_0": ("b0", "d0", "d1", "b1"), "wallb_1": ("b1", "d1", "d2", "b2")}
+    rails = [[(f"{n}{i}", f"{n}{i + 1}") for i in (0, 1)] for n in "ab"]
+    if fold:
+        points.update({f"g{i}": (r * .5, .1 + r * sqrt(.75), z) for i, (r, z) in enumerate(((1., 1.), (1., .5), (3., .5), (3., 2.)))})
+        faces["wallb_1"] = ("b1", "g0", "g1", "g2", "g3", "b2")
+    name = {"b0": "b2", "b2": "b0"} if swap else {}
+    points = {name.get(p, p): place for p, place in points.items()}
+    faces = {f: tuple(name.get(p, p) for p in corners) for f, corners in faces.items()}
+    rails = [[(name.get(p, p), name.get(q, q)) for p, q in rail] for rail in rails]
+    source = _mesh("pinched", points, faces, sum(rails, []) + [("b1", "d1")] * (cut and not fold))
+    strip, ends = frozenset(("strip_0", "strip_1")), [("a0", rails[1][0][0]), ("a2", rails[1][1][1])]
+    return source, dict(strips=(strip,), junctions=(), contacts=(), authored_faces=strip, rails=(
+        ("OPEN", *(tuple("e_{}_{}".format(*sorted(pair)) for pair in rail) for rail in (*rails, ends[:1], ends[1:]))),))
+
+
+def test_a_strip_lies_apart_where_the_angles_of_both_walls_refuse_it():
+    plan = _plan(*_pinched(.02, 0.))
+    assert _walls(_quilts(plan)) == "stripwallb walla" and not _apart(plan)
+    with patch.object(quilt_plan, "build_islands", wraps=build_islands) as built:
+        plan = _plan(*_pinched(.02, .02))
+    assert [call.kwargs["spare"] for call in built.call_args_list] == [[]]  # the plan joins both: there is no other rail
+    note, = _apart(plan)
+    assert _walls(_quilts(plan)) == "strip walla wallb" and note.startswith("BEVEL_JOIN_APART patch:seed:strip_0 ")
+    assert note.count("GATE angle defect exceeds stitch limit") == 2
+
+
+@pytest.mark.parametrize("cut", [False, True], ids=("one Chain", "two Chains"))
+def test_a_strip_refused_by_its_floor_goes_to_its_wall_unless_the_artist_cut_it_there(cut):
+    """The first wall is a floor here: the plan joins the strip to it alone. The other rail is tried when that one is lost."""
+    floor = (0., 1., 0.)
+    plan = _plan(*_pinched(0., 0., cut), up=floor)
+    assert [q for q in _walls(_quilts(plan)).split() if "strip" in q] == ["stripwalla"] and not _apart(plan)
+    source, roles = _pinched(.02, 0., cut)
+    plan = _plan(source, roles, up=floor)
+    first, other = ({r.use.chain_id for r in rail} for rail in (plan.binding.strips[0].rail_a, plan.binding.strips[0].rail_b))
+    sewn = {k for k, d in _decisions(plan).items() if d.accepted}
+    assert other <= sewn and first.isdisjoint(sewn) and len(other) == 1 + cut and not _apart(plan)
+    plan = _plan(_word(source, {"wallb_0": 1, "wallb_1": 1}), roles, up=floor)
+    note, = _apart(plan)
+    assert note.startswith("BEVEL_JOIN_APART_BY_USER patch:seed:strip_0 ")
+    assert {_decisions(plan)[k].outcome for k in other} == {SPLIT}
+
+
+def test_of_two_chains_of_the_other_rail_the_seams_and_not_the_names_say_which_is_sewn_first():
+    """There is room for one of them."""
+    seen = []
+    for swap in (False, True):
+        plan = _plan(*_pinched(.02, 0., True, fold=True, swap=swap), up=(0., 1., 0.))
+        other = sorted(r.use.chain_id for r in plan.binding.strips[0].rail_b)
+        assert Counter(_decisions(plan)[k].outcome for k in other) == {TREE: 1, OVERLAP: 1}
+        assert [note.split()[0] for note in _apart(plan)] == ["BEVEL_JOIN_PARTIAL_RAIL"]
+        seen.append([f for quilt in _quilts(plan) for f in sorted(quilt) if "strip_0" in quilt])
+    assert seen[0] == seen[1]
+
+
+def test_the_seams_and_not_the_strips_say_which_other_rail_is_tried_first():
+    """Both strips lose their jambs. The door is too narrow for two: one of them goes to the facade."""
+    source, roles = _door(.05, .2)
+    context, _ = _bound(source, roles)
+    seams = {a.chain_id.split("_")[1]: a for a in context.relation_snapshot.patch_adjacencies.values()}
+    said = tuple(SeamDirective(a.chain_id, a.first_patch_id, a.second_patch_id,
+                               SeamDirectiveKind.JOIN if name[1] == "2" else SeamDirectiveKind.SPLIT, "TEST") for name, a in seams.items())
+    context = replace(context, filter_snapshot=replace(context.filter_snapshot, directives=said))
+    pairs = [({seams[f"{n}2"].chain_id}, {seams[f"{n}0"].chain_id}) for n in "lr"]
+    lost, seen = {seams["l2"].chain_id, seams["r2"].chain_id}, []
+    for spare in (pairs, pairs[::-1]):
+        assembly = build_islands(context, *measured(context), transitions=context.feature_snapshot.transitions, kept=lost, spare=spare)
+        seen.append({d.chain_id.split("_")[1]: d.outcome for d in assembly.decisions})
+        assert len(assembly.decisions) == 4
+    assert seen[0] == seen[1] and Counter(seen[0].values()) == {HELD: 2, TREE: 1, OVERLAP: 1}
 
 
 def _doorway(thick, segments, half=.8, width=.1):

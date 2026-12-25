@@ -16,9 +16,9 @@ Rules:
   role is laid on its wall alone and measured in the plane of the map, from
   either end: so no name and no order decides which walls a bridge joins. A
   rail off its wall takes the frame, and the strip hangs on one wall without a
-  proof of its room. So does a strip that no rail took for lack of room: it
-  gives the frame up on the spot, once; beside the user's word it keeps the
-  frame and lies apart, for without one it would cover its neighbours.
+  proof of its room. A strip that no rail took keeps the frame and lies apart:
+  without one it would cover its neighbours. Before that it tries the rail the
+  plan left cut, after the other seams and before the leaves.
 - A strip that the user cut from one wall has only the other. It goes there
   before any bridge, and a wall that would then touch it is not brought near:
   beside a cut the walls part, not the bevels.
@@ -44,7 +44,7 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from enum import Enum
-from math import asin, atan2, cos, dist, fsum, isfinite, pi, sin
+from math import asin, atan2, cos, dist, fsum, isfinite, nan, pi, sin
 from types import MappingProxyType
 from typing import Any, Mapping
 
@@ -133,6 +133,11 @@ class StitchDecision:
     @property
     def vertex_defects(self) -> Mapping[str, float]:
         return MappingProxyType(dict(self.measured_defects))
+
+    @property
+    def angles_measured(self) -> bool:
+        """Whether the gate had every angle it asked for: then its refusal is the shape of the walls."""
+        return all(isfinite(self.vertex_defects.get(v, nan)) for v in self.gate_vertex_ids)
 
 
 @dataclass(frozen=True)
@@ -257,7 +262,8 @@ def find_root(parents, item):
     return item
 
 
-def build_islands(context: Any, relations, rigidity, *, transitions=(), openings=(), held=(), kept=(), leaves=(), beside=None) -> IslandAssembly:
+def build_islands(context: Any, relations, rigidity, *, transitions=(), openings=(), held=(), kept=(), leaves=(), beside=None,
+                  spare=()) -> IslandAssembly:
     """Choose a transport tree, then prove its compatible closures without UVs.
 
     relations, rigidity: form_relations(context), seam_rigidity(context).
@@ -266,6 +272,7 @@ def build_islands(context: Any, relations, rigidity, *, transitions=(), openings
     leaves: for each leaf its seams in the order to try. A SPLIT of the plan on them says only that another one goes first.
     beside: for each strip that the user cut along a rail the rails it has left. It has no other wall to lie on, so they
     are sewn before the other seams a filter asks for, and the strip wants clear room: a touch is none.
+    spare: for each strip that the plan joins by one rail, that rail and the other. The other is tried if the first is lost.
     """
 
     topology = context.topology_snapshot
@@ -378,18 +385,12 @@ def build_islands(context: Any, relations, rigidity, *, transitions=(), openings
         if adjacency.chain_id not in waiting:
             decide(adjacency)
     seam_by_chain = {a.chain_id: a for a in adjacencies}
-    taken = {d.chain_id for d in decisions if d.accepted}
-    for transition in transitions:
-        rails = {topology.patch_chains[k].chain_id for k in transition.patch_chain_ids}
-        root = find_root(parents, transition.patch_id)
-        again = [d for d in decisions if d.chain_id in rails]
-        if (transition.origin == "BEVEL" and placements[root] and rails.isdisjoint(taken)
-                and any(d.outcome is StitchOutcome.OVERLAP for d in again)
-                and not any(d.directive and d.directive.by_user for d in again)):
-            placements[root], refusals[transition.patch_id] = None, "NO_ROOM"
-            decisions = [d for d in decisions if d.chain_id not in rails]
-            for d in again:
-                decide(seam_by_chain[d.chain_id])
+    place = {a.chain_id: i for i, a in enumerate(adjacencies)}
+    for _, first, second in sorted((min(map(place.get, other)), rail, other) for rail, other in spare):
+        if sewn.isdisjoint(first | second):
+            decisions = [d for d in decisions if d.chain_id not in second]
+            for chain_id in sorted(second, key=place.get):
+                decide(seam_by_chain[chain_id], leaf=True)
     tree = defaultdict(list)
     banks = {}
     for d in decisions:

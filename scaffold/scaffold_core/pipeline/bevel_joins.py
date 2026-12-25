@@ -16,10 +16,13 @@ from dataclasses import dataclass, replace
 from math import fsum
 
 from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
+from scaffold_core.layer_1_topology.queries import patch_chains_in_loop
+from scaffold_core.layer_2_geometry.build import chain_segments
 from scaffold_core.layer_2_geometry.measures import dot, float32_radius
 from scaffold_core.layer_3_relations.line_lattice import chain_order
 from scaffold_core.layer_3_relations.build import is_normal_patch_adjacency
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
+from scaffold_core.layer_4_features.build import straight_in_space
 from scaffold_core.layer_5_runtime.islands import QuiltTopology, StitchOutcome, is_rigid_seam
 from scaffold_core.pipeline.bevel_binding import (
     BevelBinding, BevelChainKind, bevel_transitions, exact_patches, excluded_borders, patch_owners,
@@ -135,12 +138,28 @@ def _coverage_error(required, covered, *, missing_contacts=False):
     return None
 
 
+def _rail_refusal(source, topology, patch, rails, seams):
+    """What no plan can join: a rail on a part of a Chain, or with a turn from one Chain to the next."""
+    for slot, rail in zip(("RAIL_A", "RAIL_B"), map(set, rails)):
+        parts = {c: part for c in seams if (part := rail.intersection(topology.chains[c].source_edge_ids))}
+        if any(len(part) != len(topology.chains[c].source_edge_ids) for c, part in parts.items()):
+            return ValueError(f"BEVEL_JOIN_PARTIAL_SIDE {patch.id} {slot}")
+        segments = {c: chain_segments(source, topology, topology.chains[c], [])[1] for c in parts}
+        for loop in patch.loop_ids:
+            uses = patch_chains_in_loop(topology, loop)
+            for a, b in zip(uses, uses[1:] + uses[:1]):
+                if {a.chain_id, b.chain_id} <= parts.keys() and not straight_in_space(a, b, segments)[0]:
+                    return ValueError(f"BEVEL_JOIN_INCOMPATIBLE_SIDE {patch.id}")
+    return None
+
+
 def inferred_join_refusals(source, topology, components):
     """Prove rejection of every connected proposal or defer the entire review.
 
-    A strip can only decide its own seams. Even granting it every incident
-    adjacency cannot cover a junction's seam to an ordinary patch. Only a face
-    the user excluded there makes that seam a cut.
+    A rail that no plan can join refuses its proposal. A strip can only
+    decide its own seams. Even granting it every incident adjacency cannot
+    cover a junction's seam to an ordinary patch. Only a face the user
+    excluded there makes that seam a cut.
     """
     owner = patch_owners(source, topology)
     incident = defaultdict(set)
@@ -163,6 +182,10 @@ def inferred_join_refusals(source, topology, components):
                 return ()
             bind_errors.append(exc)
             continue
+        refused = filter(None, (_rail_refusal(source, topology, p, r[1:3], incident[p.id]) for p, r in zip(patches, rails)))
+        if error := next(refused, None):
+            join_errors.append(error)
+            continue
         # A border is legal at a free end, never on a rail. Leave missing
         # or compound sides to binding and the ordered checks in the planner.
         roles = {p.id for p in patches}
@@ -173,7 +196,7 @@ def inferred_join_refusals(source, topology, components):
                 return ()
         possible = {c for p in patches[:len(strips)] for c in incident[p.id]}
         required = {c for p in patches for c in incident[p.id]}
-        cuts, _ = excluded_borders(source, topology, patches[len(strips):], request.get("excluded_faces", frozenset()))
+        cuts, *_ = excluded_borders(source, topology, patches[len(strips):], request.get("excluded_faces", frozenset()))
         error = _coverage_error(required - cuts, possible)
         if error is None:
             return ()
@@ -191,7 +214,7 @@ def bevel_proposals(context: PipelineContext, binding: BevelBinding, rigidity, *
     if not bevels:
         return ()
     classes = {c.patch_id: c.patch_class for c in filters.patch_classes
-               if not c.is_bevel and c.patch_class is not PatchClass.UNRESOLVED}
+               if not c.is_bevel and (c.patch_class is not PatchClass.UNRESOLVED or c.patch_id in binding.excluded_patches)}
     adjacent = {}
     for a in context.relation_snapshot.patch_adjacencies.values():
         if a.first_patch_id in bevels or a.second_patch_id in bevels:
@@ -302,7 +325,7 @@ def bevel_proposals(context: PipelineContext, binding: BevelBinding, rigidity, *
         owners = {p for d in directives if d.kind is SeamDirectiveKind.JOIN
                   for p in (d.first_patch_id, d.second_patch_id)}
         scope = proposal_scope(topology, "JOIN_BEVELS", owners | {patch}, {d.chain_id for d in directives})
-        proposals.append(SeamProposal(scope, tuple(directives), tuple(tries.get(patch, ()))))
+        proposals.append(SeamProposal(scope, tuple(directives), tuple(tries.get(patch, ())), excluded=binding.excluded_patches))
     return tuple(proposals)
 
 
@@ -311,8 +334,9 @@ def check_bevel_joins(result: QuiltTopology, binding: BevelBinding, *, notes=Non
 
     What the assembly did not sew because of the user's cut lies apart. It is noted by name, with the outcome of each
     seam the plan joins. That is a strip with a cut rail, a junction where one ends, or another strip that ends there,
-    and a junction with a cut contact. A junction without a cut lies apart too, by name, when the assembly tried
-    every contact of it and none had a place. Only a border the user excluded holds a junction in place of a contact.
+    and a junction with a cut contact. Without a cut a junction lies apart too, by name, when the assembly tried
+    every contact of it and none had a place, and a strip, with the reasons, when both its rails were tried and neither
+    had room. Any other loss is an error. Only a border the user excluded holds a junction in place of a contact.
     """
     def note(message):
         if notes is None:
@@ -338,11 +362,19 @@ def check_bevel_joins(result: QuiltTopology, binding: BevelBinding, *, notes=Non
                     if d.chain_id in seams[patch] and d.directive and d.directive.kind is SeamDirectiveKind.JOIN)
         note(" ".join(("BEVEL_JOIN_APART_BY_USER", patch, *outcomes)))
 
+    # No room for a bevel. An angle defect is the shape of its wall; an angle that was not measured is no answer.
+    no_room = {d.chain_id: f"{d.outcome.value} {d.reason}" for d in result.assembly.decisions
+               if d.outcome in (StitchOutcome.OVERLAP, StitchOutcome.FRAME_BARRIER, StitchOutcome.CUT_BEFORE_DETACH)
+               or d.outcome is StitchOutcome.GATE and d.angles_measured}
+    unproved = {patch for patch, reason in result.assembly.transfer_refusals if reason == "METRIC_OR_WINDING"}
     degree = Counter()
     for strip in binding.strips:
         rails = [{r.use.chain_id for r in rail} for rail in (strip.rail_a, strip.rail_b)]
         if not any(rail & sewn for rail in rails):
-            apart(strip.patch.id, f"BEVEL_JOIN_DETACHED {strip.patch.id}")
+            if strip.patch.id in beside | unproved or not seams[strip.patch.id] <= no_room.keys():
+                apart(strip.patch.id, f"BEVEL_JOIN_DETACHED {strip.patch.id}")
+            else:
+                note(" ".join(("BEVEL_JOIN_APART", strip.patch.id, *(f"{c} {no_room[c]}" for c in sorted(seams[strip.patch.id])))))
         for rail in rails:
             if rail & sewn and rail - sewn:
                 note(f"BEVEL_JOIN_PARTIAL_RAIL {strip.patch.id} "
@@ -358,11 +390,9 @@ def check_bevel_joins(result: QuiltTopology, binding: BevelBinding, *, notes=Non
             if d.chain_id not in binding.excluded_places:
                 raise ValueError(error)
             degree.update(pair & nodes)
-    no_place = {d.chain_id for d in result.assembly.decisions
-                if d.outcome in (StitchOutcome.OVERLAP, StitchOutcome.FRAME_BARRIER)}
     for junction in binding.joined_junctions:
         if not degree[junction.id]:
-            if junction.id not in beside and seams[junction.id] <= no_place:
+            if junction.id not in beside and seams[junction.id] <= no_room.keys():
                 note(f"BEVEL_JOIN_APART {junction.id}")
             else:
                 apart(junction.id, error)

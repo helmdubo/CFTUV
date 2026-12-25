@@ -10,9 +10,10 @@ from types import SimpleNamespace
 import bpy
 from mathutils import Vector
 
-from . import envelope_wall_cut as bridge
+from . import envelope_wall_cut as bridge, scaffold_bevel
 from .envelope_decal_rebind import local_editable
 from .envelope_wall_records import RECORDS, follow_unwrap
+from .scaffold_bevel import RoleReview, UVTrace, _faces, _some
 
 
 _MAP_MODES = "_cftuv_scaffold_modes_v1"
@@ -81,7 +82,7 @@ def _checked(pipeline):
     return pipeline
 
 
-def _relations(context, api, roles, warnings, review=None, source=None, joins=True):
+def _relations(context, api, roles, warnings, review=None, source=None, known=None, joins=True):
     # Exactly one source of bevel evidence. Never interpret the same Blender
     # attribute a second time as an instruction to join UV islands.
     # Without joins the reader sews nothing (G0 DD-59): the bevels are bound all the same, a mesh that Unwrap refuses answers.
@@ -90,13 +91,16 @@ def _relations(context, api, roles, warnings, review=None, source=None, joins=Tr
     if joins and (not source.faces or len(source.selected_face_ids) != len(source.faces)):
         raise ValueError("SCAFFOLD_UV_EXPECTED_WHOLE_MESH")
     if roles is not None:
-        from . import scaffold_bevel
         if review and (existing := review.existing_network(api, source)):
             return existing
         source, added = scaffold_bevel.prepare(api, source, roles)
-    if joins:
+    if known and source.marks in known:  # A marked network that left keeps its borders: the patches are the same.
+        base = known[source.marks]
+    elif joins:
         first = _checked(review.prepare(api, source) if review else api.passes.run_pass_0(source))
         base = _checked(api.passes.run_pass_1_relations(first))
+        if known is not None:
+            known[source.marks] = base
     else:
         first = api.passes.run_pass_0(source)
         # Of Pass 1 what binds a bevel and measures a corner, and nothing empty: a reader of another relation fails here.
@@ -109,6 +113,8 @@ def _relations(context, api, roles, warnings, review=None, source=None, joins=Tr
     base = replace(base, bound_bevel_roles=getattr(binding, "feature_roles", ()))
     if roles.ambiguous:
         warnings.append(f"{len(roles.ambiguous)} ambiguous bevel faces skipped")
+    if review and (more := review.unsaid()):
+        warnings.append(f"A bevel role speaks for its whole network, {more} more bevels")
     return base, scaffold_bevel.status(binding, roles, added), binding
 
 
@@ -124,22 +130,21 @@ def _build(context, straighten_strips, *, capture=None, said=(), word=(), grow=N
         raise ValueError("REOPEN_WIDTH_BUSY")
     trace = None
     if capture is not None:
-        from .scaffold_bevel import UVTrace
         trace = UVTrace(capture)
     return _unwrap(context, straighten_strips, trace, said, word, grow)
 
 
 def with_bevel_roles(context, action, *, trace=None):
     """Inspection and unwrap use identical source marks and retry rules."""
-    from . import scaffold_bevel
     warnings = []
     roles, inferred = scaffold_bevel.query(context.active_object, warnings, trace=trace)
-    try:
-        return action(roles, inferred, warnings)
-    except ValueError as exc:
-        if roles is None:
-            raise
-        return scaffold_bevel.retry_local(roles, inferred, action, warnings, exc, trace)
+    while True:
+        try:
+            return action(roles, inferred, [*warnings])
+        except ValueError as exc:
+            if roles is None:
+                raise
+            roles, inferred, warnings = scaffold_bevel.retry_local(roles, inferred, warnings, exc, trace)
 
 
 def _unwrap_status(name, info, bevel_status, rows_info, warnings, scaled):
@@ -233,12 +238,17 @@ def _verify(api, mesh, plan, result, info, notes, trace):
     def across(q):
         return sum(len({result.patch_by_source_face[f] for f in pair}) > 1 for pair in q.overlap_pairs)
 
+    # A mark or a role gives no map of the bevels alone: with every quilt of a wall broken the object is refused, also where
+    # the borders of a network that left broke the last one. Where the user named every face there is no wall to ask for.
+    said, patches = info.pop("marked_faces", ()), plan.context.topology_snapshot.patches
+    walls = wanted if not said else {
+        q.id for q in result.assembly.islands if any(not said.issuperset(patches[p].source_face_ids) for p in q.patch_ids)}
     unmeasured = (wanted ^ quality.keys()) | ((checked | errors.keys()) - wanted)
     bad = errors.keys() | {key for key, q in quality.items() if (
         q.flipped or q.collapsed > q.unresolved or q.triangle_count <= q.source_degenerate
         or (key in plan.walls and across(q)) or (key in checked and not q.valid)
         or (key in plan.belt_islands and q.source_degenerate))}
-    refused = unmeasured or bad >= wanted
+    refused = unmeasured or bad >= (walls or wanted)
     coupled = checked | plan.walls | set(plan.belt_islands) | {
         c.island_id for c in result.constraints if getattr(c, "station_axis", None)}
     retained = {}
@@ -308,12 +318,8 @@ def _verify(api, mesh, plan, result, info, notes, trace):
 _APART = {  # What became of the user's cuts, and what found no place, in the words of the report.
     "APART_MIXED": "Patches detached only in part, the larger area decides: {}",
     "BEVEL_JOIN_APART_BY_USER": "Bevels beside a cut lie apart: {}",
-    "BEVEL_JOIN_APART": "Bevel junctions without a place lie apart: {}",
+    "BEVEL_JOIN_APART": "Bevels without a place lie apart: {}",
 }
-
-
-def _some(faces):
-    return ", ".join(faces[:5]) + (f" +{len(faces) - 5} more" if len(faces) > 5 else "")
 
 
 def _apart_lines(notes, patches, detached):
@@ -425,18 +431,18 @@ def _prepare(context, straighten_strips, *, trace=None, inspection_api=None, gro
     except ValueError as exc:
         raise ValueError("SCAFFOLD_UV_INVALID_TRANSFORM zero scale: the object has no vertical") from exc
 
-    original = None
+    original, known, said = None, {}, set()
 
     def read(roles, _inferred, warnings):
         nonlocal original
         api = inspection_api or bridge._scaffold(bevels=roles is not None, bands=True)
         review = None
         if roles is not None and hasattr(roles, "split"):
-            from .scaffold_bevel import RoleReview
             review = RoleReview(obj.data, roles)
+            said.update(f"f{i}" for i in _faces(roles.split.topology, *review.marked))  # later some of these have left
             if original is None:
                 original = api.read(context, include_face_strength=False)
-        base, status, binding = _relations(context, api, roles, warnings, review, original)
+        base, status, binding = _relations(context, api, roles, warnings, review, original, known)
         features = api.features(straighten_strips=straighten_strips)
         second = _checked(api.passes.run_pass_2_features(base, features))
         if grow:  # The word of a press waits for the patches, and the filters read it first.
@@ -451,7 +457,7 @@ def _prepare(context, straighten_strips, *, trace=None, inspection_api=None, gro
             if review:
                 review.finish()
             prepared = api.prepare_quilts(pipeline, binding)
-        return api, prepared, status, binding, warnings
+        return api, prepared, status, binding, warnings, said
 
     return with_bevel_roles(context, read, trace=trace)
 
@@ -461,7 +467,7 @@ def _unwrap(context, straighten_strips, trace, said=(), word=(), grow=None):
     mesh = obj.data
     _, scale = bridge.height_settings(context)
     density = context.scene.hotspotuv_decal_mesh.keep_texel_density
-    api, prepared, bevel_status, binding, warnings = _prepare(context, straighten_strips, trace=trace, grow=grow)
+    api, prepared, bevel_status, binding, warnings, said_faces = _prepare(context, straighten_strips, trace=trace, grow=grow)
     plan = api.assemble_quilts(prepared)
     if trace is not None:
         trace.start(plan.route)
@@ -491,7 +497,7 @@ def _unwrap(context, straighten_strips, trace, said=(), word=(), grow=None):
         name = target.name
         maps.active = target
         with api.stage(context, result, preserve_flags=True, layout=layout, **fill_options) as info:
-            info["previous_map"] = prior
+            info.update(previous_map=prior, marked_faces=said_faces)
         if maps.active is None or maps.active.name != name:
             raise ValueError("SCAFFOLD_UV_LAYER_CHANGED")
         if plan.binding:

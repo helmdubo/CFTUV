@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from math import fsum, isfinite, nan, pi
+from math import fsum, pi
 
 from scaffold_core.layer_3_relations.line_lattice import MeshLattice, walks
 from scaffold_core.layer_3_relations.model import PatchChainEndpointRole, PatchChainShapeKind
@@ -187,8 +187,7 @@ def inspect_joints(context, assembly, accepted=(), across=()) -> tuple[tuple[str
     for d in assembly.decisions:
         if d.accepted:
             style, why = "Sewn", ""
-        elif (not d.gate_accepted and d.outcome is not StitchOutcome.CYCLE
-              and all(isfinite(d.vertex_defects.get(v, nan)) for v in d.gate_vertex_ids)):
+        elif not d.gate_accepted and d.outcome is not StitchOutcome.CYCLE and d.angles_measured:
             style, why = "Must cut", "angles"
         elif d.chain_id in rings:
             style, why = "Cut by layout", "panel cut off: second frame of the ring"

@@ -22,7 +22,7 @@ from scaffold_core.layer_3_relations.run_corners import turns
 from scaffold_core.layer_5_runtime.islands import find_root, is_rigid_seam
 from scaffold_core.user_filters.build import rib_preference
 from scaffold_core.user_filters.model import (
-    RULE_BEVEL_WITH_ITS_SURFACES, RULE_VERTICAL_APART_FROM_HORIZONTAL,
+    RULE_BEVEL_WITH_ITS_SURFACES, RULE_VERTICAL_APART_FROM_HORIZONTAL, RULE_WALL_FRAME,
     FilterSnapshot, SeamDirective, SeamDirectiveKind,
 )
 
@@ -51,6 +51,7 @@ class SeamProposal:
     evidence: object
     releases: tuple[SeamDirective, ...] = ()
     refusal: Diagnostic | None = None
+    excluded: frozenset[str] = frozenset()  # the patches with faces the user excluded: the wall-frame rule gives way there
 
 
 _STAGES = {
@@ -58,13 +59,14 @@ _STAGES = {
 }
 
 
-def _can_replace(kind, prior, new):
+def _can_replace(kind, prior, new, excluded):
     if prior.seam != new.seam:
         return False
     if kind == "JOIN_BEVELS":
         return (prior.rule, prior.kind) in (
             (RULE_VERTICAL_APART_FROM_HORIZONTAL, SeamDirectiveKind.SPLIT),
             (RULE_BEVEL_WITH_ITS_SURFACES, SeamDirectiveKind.JOIN),
+            *(((RULE_WALL_FRAME, SeamDirectiveKind.SPLIT),) if prior.seam[1] & excluded else ()),
         )
     return (kind == "BELT_CUT" and new.kind is SeamDirectiveKind.SPLIT
             and prior.kind is SeamDirectiveKind.JOIN and prior.rule == RULE_BEVEL_WITH_ITS_SURFACES)
@@ -121,9 +123,11 @@ def resolve_seams(context, proposals):
             k = d.chain_id
             if k not in scope.chain_ids or (k in claimed and claimed[k] != d):
                 raise ValueError(f"SEAM_PROPOSAL_CONFLICT {k}")
-            if k in rules and rules[k] != d and not _can_replace(kind, rules[k], d):
+            if k in rules and rules[k] != d and not _can_replace(kind, rules[k], d, proposal.excluded):
                 reason = "BEVEL_JOIN_CONFLICT" if kind == "JOIN_BEVELS" else "SEAM_DIRECTIVE_CONFLICT"
-                raise ValueError(f"{reason} {k}")
+                error = ValueError(f"{reason} {k}")
+                error.patch_ids = d.seam[1]
+                raise error
             claimed[k] = updates[k] = d
         accepted.append(proposal)
     for kind, stage in _STAGES.items():

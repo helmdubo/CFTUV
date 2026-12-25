@@ -401,7 +401,8 @@ def the_patches():
 
 def the_bevels():
     """A bevel without a seam is a patch for the cursor, each strip and each junction, whether Unwrap cuts it or not. A seam
-    of the artist ends a strip. The bevels are read once, on entry; where a marked one is refused, the seams answer."""
+    of the artist ends a strip. The bevels are read once, on entry, also with a role on a wall: it is no such bevel, and Unwrap
+    does not use it. Where the roles are of an older mesh, the seams answer."""
     row()
     mesh, roles = word.partial._bevelled_corners()
     obj, found = bpy.data.objects["bevelled"], roles.split.topology
@@ -421,10 +422,12 @@ def the_bevels():
     between, = {*mesh.polygons[a].edge_keys} & {*mesh.polygons[b].edge_keys}
     mesh.edges[mesh.edge_keys.index(between)].use_seam = True
     edit(obj)
-    with read, picking(obj) as run:
-        assert groups(run.pick.labels["patch"]) >= {frozenset((a,)), frozenset((b,)), found.chains[1]}
     strange = replace(roles, overrides={min(walls[0]): 1})
-    with patch.object(word.bevel_native, "whole_mesh_roles", return_value=strange), picking(obj) as run:
+    for read in (read, patch.object(word.bevel_native, "whole_mesh_roles", return_value=strange)):
+        with read, picking(obj) as run:
+            assert groups(run.pick.labels["patch"]) >= {frozenset((a,)), frozenset((b,)), found.chains[1]}
+    stale = patch.object(word.bevel_native, "whole_mesh_roles", side_effect=ValueError("BEVEL_ROLE_STALE"))
+    with stale, picking(obj) as run:
         assert len(groups(run.pick.labels["patch"])) == 2
     bpy.ops.object.mode_set(mode="OBJECT")
 

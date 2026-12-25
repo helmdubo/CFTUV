@@ -6,8 +6,10 @@ Rules:
 - An unresolved component keeps the ordinary pipeline and its topology.
 """
 
+from collections import Counter
 from dataclasses import replace
-from math import cos, radians, sin
+from itertools import pairwise
+from math import cos, radians, sin, sqrt
 from unittest.mock import patch
 
 import pytest
@@ -16,11 +18,14 @@ from scaffold_core.layer_0_source.marks import SourceMark, SourceMarkKind
 from scaffold_core.pipeline import passes
 from scaffold_core.pipeline.bevel_binding import bind_bevels
 from scaffold_core.pipeline.bevel_joins import check_bevel_joins
+from scaffold_core.pipeline.quilt_plan import prepare_quilts
 from scaffold_core.tests.fixtures.planning import plan_bevel_joins
 from scaffold_core.tests.fixtures.quad_ladders import make_quad_grid_source
 from scaffold_core.tests.test_bevel_belt_loops import _cube
-from scaffold_core.tests.test_bevel_joins import _apart, _cross, _inner, _planned, _sewn
-from scaffold_core.user_filters.model import RULE_BEVEL_WITH_ITS_SURFACES, FilterOptions, SeamDirective, SeamDirectiveKind
+from scaffold_core.tests.test_bevel_joins import _apart, _cross, _cubed, _inner, _planned, _sewn
+from scaffold_core.user_filters.model import (
+    RULE_BEVEL_WITH_ITS_SURFACES, RULE_WALL_FRAME, FilterOptions, SeamDirective, SeamDirectiveKind,
+)
 
 
 def _request(binding):
@@ -104,6 +109,122 @@ def test_a_split_role_cannot_hide_a_blocking_loop_error():
     assert first.diagnostics == passes.run_pass_0(source).diagnostics
 
 
+def _long_cross(quarter=0, side=0, bend=0., cut=True, short=False, each=1, row=None):
+    """Four strips of two faces on one junction, in a flat grid of five by five. One of the eight rails is under test.
+
+    `cut` parts the surface beside it, so it is two Chains; `bend` lifts it there; `cut=False` leaves it one Chain. With
+    `short` its strip has one face, and the other lies with the surface: one Chain runs along the rail and the end.
+    `each`: the edges of each of the two Chains. `row`: how many edges from the outer end the bend lies, if not at the cut.
+    """
+    m = 2 * each
+    grid = make_quad_grid_source(2 * m + 1, 2 * m + 1)
+    edges = {frozenset(e.vertex_ids): k for k, e in grid.edges.items()}
+    faces = {frozenset(f.vertex_ids): k for k, f in grid.faces.items()}
+
+    def at(n, x, y):
+        for _ in range(n):
+            x, y = 2 * m + 1 - y, x
+        return f"v{x}_{y}"
+
+    def line(n, *points):
+        return tuple(edges[frozenset((at(n, *p), at(n, *q)))] for p, q in pairwise(points))
+
+    def face(n, x, y):
+        return faces[frozenset(at(n, x + i, y + j) for i in (0, 1) for j in (0, 1))]
+
+    rows, strips = [], []
+    for n in range(4):
+        first = int(short and n == quarter)
+        rows.append(("OPEN", *(line(n, *((x, y) for y in range(first, m + 1))) for x in (m, m + 1)),
+                     line(n, (m, first), (m + 1, first)), line(n, (m, m), (m + 1, m))))
+        strips.append(frozenset(face(n, m, y) for y in range(first, m)))
+    seams = {e for row in rows for part in row[1:] for e in part}
+    if short:
+        seams.update(line(quarter, (m + 1 - side, 0), (m + 1 - side, 1)))
+    if cut:
+        seams.update(line(quarter, *((x + (m + 1) * side, each) for x in range(m + 1))))
+    middle = at(quarter, m + side, each if row is None else row)
+    x, y, _ = grid.vertices[middle].position
+    source = replace(grid, vertices={**grid.vertices, middle: replace(grid.vertices[middle], position=(x, y, bend))},
+                     marks=tuple(SourceMark(SourceMarkKind.SEAM, e) for e in sorted(seams)))
+    request = dict(strips=tuple(strips), junctions=(frozenset({face(0, m, m)}),), rails=tuple(rows),
+                   contacts=tuple((i, 0, row[4]) for i, row in enumerate(rows)))
+    return source, request
+
+
+def _early(source, *requests):
+    """What is refused before the geometry is measured."""
+    with patch.object(passes, "build_geometry_facts", wraps=passes.build_geometry_facts) as geometry:
+        first, failures = passes.prepare_inferred_joins(source, requests)
+    assert geometry.called is (first is not None) is not failures
+    return list(map(str, failures))
+
+
+def _sewn_chains(source, request, quarter, side):
+    """The whole way: how many Chains of the rail under test are sewn."""
+    base = passes.run_pass_1_relations(passes.run_pass_0(source))
+    binding = bind_bevels(base, **request)
+    full = passes.run_pass_3_filters(passes.run_pass_2_features(replace(base, bound_bevel_roles=binding.feature_roles)),
+                                     FilterOptions((0, 0, 1)))
+    strip = binding.strips[quarter]
+    return len({s.use.chain_id for s in (strip.rail_a, strip.rail_b)[side]} & _sewn(_planned(full, binding)[1]))
+
+
+RAILS = [(quarter, side) for quarter in range(4) for side in (0, 1)]
+
+
+@pytest.mark.parametrize("quarter,side", RAILS)
+def test_a_rail_that_turns_from_chain_to_chain_is_refused_before_geometry_and_a_straight_one_is_sewn(quarter, side):
+    for bend in (6e-5, 1.):  # the turn is twice the bend, the tolerance is 1e-4
+        source, request = _long_cross(quarter, side, bend)
+        with pytest.raises(ValueError, match="^BEVEL_JOIN_INCOMPATIBLE_SIDE patch:seed:") as whole:
+            _sewn_chains(source, request, quarter, side)
+        assert _early(source, request) == [str(whole.value)]
+    for bend in (0., 4e-5):
+        source, request = _long_cross(quarter, side, bend)
+        assert not _early(source, request) and _sewn_chains(source, request, quarter, side) == 2
+
+
+@pytest.mark.parametrize("quarter,side", RAILS)
+def test_the_turn_is_read_where_the_two_chains_meet_and_not_inside_one_of_them(quarter, side):
+    for bend, row, refused in ((.001, None, True), (.001, 0, False)):
+        source, request = _long_cross(quarter, side, bend, each=2, row=row)
+        assert [text.split()[0] for text in _early(source, request)] == ["BEVEL_JOIN_INCOMPATIBLE_SIDE"] * refused
+        if refused:
+            with pytest.raises(ValueError, match="^BEVEL_JOIN_INCOMPATIBLE_SIDE patch:seed:"):
+                _sewn_chains(source, request, quarter, side)
+        else:
+            assert _sewn_chains(source, request, quarter, side) == 2
+
+
+@pytest.mark.parametrize("quarter,side", RAILS)
+def test_a_rail_on_a_part_of_a_chain_is_refused_before_geometry_and_a_bent_one_of_one_chain_is_sewn(quarter, side):
+    source, request = _long_cross(quarter, side, cut=False, short=True)
+    with pytest.raises(ValueError, match=f"^BEVEL_JOIN_PARTIAL_SIDE patch:seed:f[0-9]+ RAIL_{'AB'[side]}$") as whole:
+        _sewn_chains(source, request, quarter, side)
+    assert _early(source, request) == [str(whole.value)]
+    source, request = _long_cross(quarter, side, bend=.001, cut=False)  # twenty tolerances
+    assert not _early(source, request) and _sewn_chains(source, request, quarter, side) == 1
+
+
+@pytest.mark.parametrize("corner", range(4))
+def test_the_corner_a_face_starts_with_does_not_decide(corner):
+    """A loop of a patch starts at the first side of its first face, so it may start inside the rail."""
+    for quarter, side in RAILS:
+        for bend in (0., 1.):
+            source, request = _long_cross(quarter, side, bend)
+            turned = {k: replace(f, vertex_ids=f.vertex_ids[corner:] + f.vertex_ids[:corner],
+                                 edge_ids=f.edge_ids[corner:] + f.edge_ids[:corner]) for k, f in source.faces.items()}
+            assert bool(_early(replace(source, faces=turned), request)) is bool(bend), (quarter, side)
+
+
+def test_a_bent_rail_does_not_answer_for_another_network_or_for_a_named_face():
+    source, request = _long_cross(bend=1.)
+    named = {**request, "authored_faces": frozenset({"f2"})}
+    assert len(_early(source, request, request)) == 2
+    assert not _early(source, named) and not _early(source, request, named) and not _early(source, named, request)
+
+
 def _far(x, y, z):
     turn = radians(37)
     return x * cos(turn) - y * sin(turn) + 60, x * sin(turn) + y * cos(turn) + 60, z
@@ -154,6 +275,25 @@ def test_a_junction_beside_an_excluded_strip_keeps_its_group_and_beside_a_strip_
     assert len(plan.topology.assembly.islands) == 3 and not _apart(plan)
 
 
+@pytest.mark.parametrize("name", UPRIGHT)
+def test_a_junction_of_a_network_the_user_marked_ends_at_a_plain_patch_with_a_cut(name):
+    """The strip is not found and nobody excluded it. The caller says all the faces of the network: its word is about them all."""
+    lost, faces = frozenset(name.split()), {f for row in ("strips", "junctions") for part in _request(_cube()[1])[row] for f in part}
+    ctx, binding, failures = _without(name, excluded=False, authored=faces - lost)
+    assert not failures and (len(binding.strips), len(binding.junctions)) == (11, 8) and not binding.excluded_patches
+    plan, decisions = _planned(ctx, binding)
+    assert len(plan.topology.assembly.islands) == 3 and not _apart(plan)
+    nodes, bevels = {p.id for p in binding.junctions}, {p.id for p in binding.junctions} | {s.patch.id for s in binding.strips}
+    plain = {a.chain_id for a in ctx.relation_snapshot.patch_adjacencies.values()
+             if len(nodes & {a.first_patch_id, a.second_patch_id}) == 1 and not {a.first_patch_id, a.second_patch_id} <= bevels}
+    assert len(plain) == 2 and binding.excluded_borders == plain and not binding.excluded_places
+    assert {decisions[k].directive.kind.value for k in plain} == {"SPLIT"}
+    # A role on one strip alone says nothing of the junctions, unless the caller says it does.
+    ctx, binding, _ = _without(name, excluded=False, authored=("strip210",))
+    with pytest.raises(ValueError, match="^BEVEL_JOIN_INCOMPLETE"):
+        plan_bevel_joins(ctx, binding)
+
+
 def test_a_named_strip_beside_an_excluded_one_is_unwrapped():
     ctx, binding, _ = _without("strip000", excluded=True, authored=("strip010",))
     plan, _ = _planned(ctx, binding)
@@ -187,6 +327,63 @@ def test_a_junction_without_room_at_its_strips_hangs_on_the_excluded_one_or_lies
     ctx, binding, _ = _without("strip201", excluded=True, transform=_inner)
     plan, decisions = _planned(ctx, binding)
     assert _apart(plan) == ["BEVEL_JOIN_APART patch:seed:node3"] and not _sewn(decisions) & binding.excluded_borders
+
+
+@pytest.mark.parametrize("walls_apart", [True, False])
+@pytest.mark.parametrize("name", [f"strip{i}{side}{other}" for i in (1, 2) for side in (0, 1) for other in (0, 1)])
+def test_a_wall_and_a_floor_in_one_patch_through_an_excluded_strip_have_no_voice(name, walls_apart):
+    """Such a patch leans at 45 degrees and has no class. A wall that leans so by itself still refuses the bevel."""
+    ctx, binding, _ = _without(name, excluded=True, walls_apart=walls_apart)
+    kinds = {c.patch_id: c.patch_class.value for c in ctx.filter_snapshot.patch_classes}
+    bent, = binding.excluded_patches
+    assert kinds[bent] == "UNRESOLVED" and len(ctx.topology_snapshot.patches[bent].source_face_ids) == 3
+    plan, decisions = _planned(ctx, binding)
+    assert len(binding.strips) == 11 and not _apart(plan)
+    with pytest.raises(ValueError, match="^BEVEL_JOIN_OWNER patch:seed:strip"):
+        _planned(ctx, replace(binding, excluded_patches=frozenset()))
+
+
+def test_a_leaning_wall_refuses_the_bevel_as_before():
+    c = sqrt(.5)
+    ctx, binding = _cubed(lambda x, y, z: (x, c * (y - z), c * (y + z)))
+    assert sum(k.patch_class.value == "UNRESOLVED" and not k.is_bevel for k in ctx.filter_snapshot.patch_classes) == 4
+    with pytest.raises(ValueError, match="^BEVEL_JOIN_OWNER patch:seed:strip"):
+        _planned(ctx, binding)
+
+
+def test_the_rule_of_the_wall_axes_gives_way_to_a_bevel_beside_excluded_faces_and_nowhere_else():
+    ctx, binding, _ = _without("strip000", excluded=True)
+    bent, = binding.excluded_patches
+    joins = {d.chain_id: d for p in prepare_quilts(ctx, binding).proposals if p.scope.kind == "JOIN_BEVELS" for d in p.directives
+             if d.kind is SeamDirectiveKind.JOIN}
+
+    def planned(chain, rule, patches=binding.excluded_patches):
+        said = {d.chain_id: d for d in ctx.filter_snapshot.directives}
+        said[chain] = replace(joins[chain], kind=SeamDirectiveKind.SPLIT, rule=rule)
+        filters = replace(ctx.filter_snapshot, directives=tuple(said.values()))
+        prepared = prepare_quilts(replace(ctx, filter_snapshot=filters), replace(binding, excluded_patches=patches))
+        return {d.chain_id: d for d in prepared.context.filter_snapshot.directives}[chain].kind
+
+    rails = {rail[0].use.chain_id: rail[0].opposite.patch_id == bent for s in binding.strips for rail in (s.rail_a, s.rail_b)}
+    assert Counter(rails[chain] for chain in rails.keys() & joins) == {True: 2, False: 12}
+    for chain in rails.keys() & joins:
+        if rails[chain]:
+            assert planned(chain, RULE_WALL_FRAME) is SeamDirectiveKind.JOIN
+        for rule, patches in ((RULE_WALL_FRAME, frozenset()), ("a rule of tomorrow", binding.excluded_patches),
+                              *([] if rails[chain] else [(RULE_WALL_FRAME, binding.excluded_patches)])):
+            with pytest.raises(ValueError, match=f"^BEVEL_JOIN_CONFLICT {chain}$") as refused:
+                planned(chain, rule, patches)
+            assert refused.value.patch_ids == joins[chain].seam[1]  # whose seam it is, for the caller
+
+
+def test_a_strip_without_room_lies_apart_with_the_junctions_that_hang_on_it():
+    """Round an inner corner, with every surface sewn to the next."""
+    ctx, binding, _ = _without("strip110", excluded=True, transform=_inner, walls_apart=False)
+    plan, _ = _planned(ctx, binding)
+    note, = _apart(plan)
+    assert note.startswith("BEVEL_JOIN_APART patch:seed:strip011 ") and "OVERLAP" in note and "FRAME_BARRIER" in note
+    quilt, = (set(q.patch_ids) for q in plan.topology.assembly.islands if "patch:seed:strip011" in q.patch_ids)
+    assert quilt == {"patch:seed:strip011", "patch:seed:node3", "patch:seed:node7"}
 
 
 def test_a_cut_of_the_user_at_the_border_to_an_excluded_strip_stays_and_is_not_tried():

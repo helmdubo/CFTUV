@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from array import array
 from collections import Counter, defaultdict
 from dataclasses import replace
 from itertools import islice
@@ -37,6 +38,7 @@ class UVTrace:
         self.attempts = []
         self.choice = None
         self.found = None  # the faces of every strip the detector finds, read or not
+        self.told = []  # what became of the marks and the roles of the user, as the status says it
 
     def start(self, name):
         self.attempts.append(dict(name=name, status="PENDING"))
@@ -107,11 +109,22 @@ def _components(topology):
         yield {i for i in component if i < n}, {i - n for i in component if i >= n}
 
 
+def _faces(topology, *groups):
+    return frozenset().union(*(topology.chains[i] for strips, _ in groups for i in strips),
+                             *(topology.junctions[j] for _, junctions in groups for j in junctions))
+
+
+def _marked(roles):
+    """The networks the user speaks of: a mark or a role on one piece is said of the whole network."""
+    said, t = _authored(roles), roles.split.topology
+    return [group for group in _components(t) if not said.isdisjoint(_faces(t, group))] if said else []
+
+
 def _scope_index(mesh, roles):
     """Index the original contact order and incident faces once per review."""
     split = roles.split
     t = split.topology
-    if (t.interrupted or t.opened or t.bisected or len(t.rails) != len(t.chains)
+    if (t.opened or t.bisected or len(t.rails) != len(t.chains)
             or roles.cuts != {e for _, _, shared in t.contacts for e in shared}):
         return None
     by_strip, by_node = defaultdict(list), defaultdict(list)
@@ -127,8 +140,9 @@ def _scope_index(mesh, roles):
     return by_strip, by_node, by_face, incident, unknown
 
 
-def _subset(mesh, roles, keep, nodes, index=None):
-    """Keep complete components only. Never carry a removed role's virtual seam."""
+def _subset(mesh, roles, keep, nodes, index=None, left=frozenset()):
+    """Keep complete components only. Never carry a removed role's virtual seam, but for the faces in left: the user marked
+    a bevel there. They count as excluded and their borders stay, as those of the networks that left before."""
     split, t = roles.split, roles.split.topology
     lookup = index if index is not None else _scope_index(mesh, roles)
     if lookup is None:
@@ -150,26 +164,37 @@ def _subset(mesh, roles, keep, nodes, index=None):
     selected = (t.contacts[k] for k in sorted(contacts))
     kept = replace(t, chains=tuple(t.chains[i] for i in ids), rails=tuple(t.rails[i] for i in ids),
                    junctions=tuple(t.junctions[j] for j in js),
-                   contacts=tuple((ids[i], js[j], side) for i, j, side in selected))
+                   contacts=tuple((ids[i], js[j], side) for i, j, side in selected),
+                   interrupted=tuple(e for e in t.interrupted if e in boundary))
     cuts = frozenset(e for _, _, shared in kept.contacts for e in shared)
     if cuts != roles.cuts & boundary:
         return None
     # The excluded faces lie outside the strips: a junction beside one of them asks for it in any part.
-    overrides = {f: role for f, role in roles.overrides.items() if f in active or role < 0}
+    overrides = {f: role for f, role in roles.overrides.items() if f in active or role < 0} | dict.fromkeys(left, -1)
+    stay = (roles.boundary | roles.cuts).difference(*(by_face[f] for f in (split.strip | split.node) - left))
     return replace(roles, split=replace(split, strip=strips, node=junctions, topology=kept, unresolved=frozenset()),
-                   overrides=overrides, cuts=cuts, boundary=roles.boundary & boundary, ambiguous=unknown)
+                   overrides=overrides, cuts=cuts, boundary=(roles.boundary & boundary) | stay, ambiguous=unknown)
 
 
-_LOCAL_FAILURE = ("BEVEL_BIND_", "BEVEL_JOIN_", "SCAFFOLD_UV_INVALID_STRUCTURE ")
+_STRONG = 16384  # the mark that Blender gives a face that is no bevel
+_BELT = "WALL_BELT_SCOPE_CONFLICT"
+_LOCAL_FAILURE = ("BEVEL_BIND_", "BEVEL_JOIN_", "SCAFFOLD_UV_INVALID_STRUCTURE ", _BELT)
+_WHY = {  # Why a network of the user is not read, in the words of the report. The console has the code.
+    _BELT: "with them the outer and the inner walls would lie on each other",
+    "BEVEL_JOIN_CLOSED": "a bevel runs in a ring", "BEVEL_JOIN_INCOMPLETE": "a junction has a side that no bevel ends at",
+    "BEVEL_JOIN_PARTIAL_SIDE": "a side of a bevel ends inside a border of a patch",
+    "BEVEL_JOIN_INCOMPATIBLE_SIDE": "a side of a bevel turns, or walls and floors share it",
+}
 
 
 class LocalRefusals(ValueError):
-    """One batch of independently rejected virtual boundaries before solve."""
+    """One batch of independently rejected virtual boundaries before solve. left: the networks of the user, each with its refusal."""
 
-    def __init__(self, subset, failures):
-        super().__init__(str(failures[0]))
+    def __init__(self, subset, failures, left=()):
+        super().__init__(str((*failures, *(why for _, why in left))[0]))
         self.subset = subset
         self.failures = failures
+        self.left = left
 
 
 class RoleReview:
@@ -179,8 +204,20 @@ class RoleReview:
         self.mesh = mesh
         self.roles = roles
         self.groups = list(_components(roles.split.topology))
+        self.marked = _marked(roles)
         self.accepted = []
         self.failures = []
+        self.left = []  # the marked networks that are refused, each with its refusal
+
+    def unsaid(self):
+        """How many bevels have no role of their own: that of another one in the network speaks for them."""
+        chains = self.roles.split.topology.chains
+        return sum(_authored(self.roles).isdisjoint(chains[i]) for strips, _ in self.marked for i in strips)
+
+    def _refuse(self, group, error):
+        if not str(error).startswith(_LOCAL_FAILURE):
+            raise error
+        self.left.append((group, error)) if group in self.marked else self.failures.append(error)
 
     def existing_network(self, api, source):
         """A truncated strip can end at a triangle inside a complete artist seam loop."""
@@ -212,27 +249,29 @@ class RoleReview:
 
     def prepare(self, api, source):
         """Only discard a whole set of independently refuted, inferred joins."""
-        if self.roles.source == _SEAM_NETWORK or self.roles.ambiguous or _authored(self.roles):
+        if self.roles.source == _SEAM_NETWORK or self.roles.ambiguous:
             return api.passes.run_pass_0(source)
-        parts = [self.roles]
+        parts = [self.roles] * (not self.marked)
         if len(self.groups) > 1:
             lookup = _scope_index(self.mesh, self.roles)
             if lookup is None:
                 return api.passes.run_pass_0(source)
-            parts = [_subset(self.mesh, self.roles, strips, nodes, lookup) for strips, nodes in self.groups]
+            parts = [_subset(self.mesh, self.roles, *group, lookup) for group in self.groups if group not in self.marked]
             if None in parts:
                 return api.passes.run_pass_0(source)
         components = [_binding_arguments(part) for part in parts]
         first, failures = api.passes.prepare_inferred_joins(source, components)
         if failures:
-            raise LocalRefusals(None, failures)
+            self.accepted, self.failures = [(*group, None) for group in self.marked], failures
+            self.finish()
         return first
 
     def _review(self, api, error, pipeline=None):
-        if len(self.groups) < 2 or not str(error).startswith(_LOCAL_FAILURE):
+        if not self.groups or not str(error).startswith(_LOCAL_FAILURE):
             raise error
-        authored, rigidity = _authored(self.roles), None
-        self.accepted = []
+        rigidity, self.accepted = None, []
+        if len(self.groups) == 1:
+            return self._refuse(self.groups[0], error)
         lookup = _scope_index(self.mesh, self.roles)
         if lookup is None:
             raise error
@@ -246,21 +285,22 @@ class RoleReview:
                     rigidity = rigidity or api.rigidity(pipeline)
                     api.check_bevel_scope(pipeline, binding, rigidity)
             except ValueError as exc:
-                if (not authored.isdisjoint(part.split.strip | part.split.node)
-                        or not str(exc).startswith(_LOCAL_FAILURE)):
-                    raise
-                self.failures.append(exc)
+                self._refuse((strips, junctions), exc)
             else:
                 self.accepted.append((strips, junctions, binding))
-        if not self.failures:
+        if self.marked and not self.failures and not self.left:  # each is sound alone: the plan says whose the seam is
+            self._leave(self.base, getattr(error, "patch_ids", ()), self.groups, error)
+            self.finish()  # the rest is asked again, it has no bindings of its own yet
+        if not self.failures and not self.left:
             raise error
 
     def _kept(self):
-        if not self.accepted:
-            return None
         strips = set().union(*(s for s, _, _ in self.accepted))
         nodes = set().union(*(j for _, j, _ in self.accepted))
-        subset = _subset(self.mesh, self.roles, strips, nodes)
+        left = _faces(self.roles.split.topology, *(group for group, why in self.left if str(why) != _BELT))
+        subset = _subset(self.mesh, self.roles, strips, nodes, left=left)
+        if not self.accepted and not (subset and subset.boundary):  # no network is left, nor the borders of one
+            return None
         if subset is None:
             raise ValueError("BEVEL_BIND_COMPONENT_SCOPE")
         return subset
@@ -272,18 +312,34 @@ class RoleReview:
             return bind(api, base, self.roles, self.index)
         except ValueError as exc:
             self._review(api, exc)
-        if not self.accepted:
+        if self.left or not self.accepted:
             self.finish()
         return bind(api, base, self._kept(), self.index)
+
+    def _leave(self, context, patches, groups, error):
+        """Refuse those of the groups that have a bevel among these patches."""
+        faces = {f for p in patches for f in context.topology_snapshot.patches[p].source_face_ids}
+        guilty = [g for g in groups if not faces.isdisjoint(f"f{i}" for i in _faces(self.roles.split.topology, g))]
+        for group in guilty:
+            self._refuse(group, error)
+        self.accepted = [(*group, None) for group in self.groups if group not in guilty]
 
     def prepare_quilts(self, api, pipeline, binding):
         if not self.failures:
             try:
-                return api.prepare_quilts(pipeline, binding)
+                prepared = api.prepare_quilts(pipeline, binding)
             except ValueError as exc:
                 self._review(api, exc, pipeline)
+            else:
+                # Beside a pair of walls that the plan gave up a marked network leaves: the pair lies as without the word.
+                plan = prepared.unsaid or prepared  # the pair is given up before the plan hears what lies apart
+                lost = {p for d in plan.context.filter_snapshot.diagnostics if d.code == _BELT for p in d.entity_ids}
+                scopes = [q.scope.patch_ids for q in plan.proposals if q.scope.kind == "JOIN_BEVELS"]
+                near = set().union(*(patches for patches in scopes if lost.intersection(patches)))
+                self._leave(plan.context, near, self.marked, ValueError(_BELT))
+                if not self.left:
+                    return prepared
         else:
-            authored = _authored(self.roles)
             checked = [item for item in self.accepted if item[2].strips]
             rigidity = api.rigidity(pipeline) if checked else None
             for item in checked:
@@ -291,29 +347,34 @@ class RoleReview:
                 try:
                     api.check_bevel_scope(pipeline, part, rigidity)
                 except ValueError as exc:
-                    t = self.roles.split.topology
-                    if (not str(exc).startswith(_LOCAL_FAILURE)
-                            or any(not authored.isdisjoint(t.chains[i]) for i in strips)
-                            or any(not authored.isdisjoint(t.junctions[j]) for j in nodes)):
-                        raise
-                    self.failures.append(exc)
+                    self._refuse((strips, nodes), exc)
                     self.accepted.remove(item)
         self.finish()
 
     def finish(self):
-        if self.failures:
-            raise LocalRefusals(self._kept(), self.failures)
+        if self.failures or self.left:
+            raise LocalRefusals(self._kept(), self.failures, self.left)
 
 
-def retry_local(roles, inferred, action, warnings, error, trace):
-    """Rebuild once, only after subtracting all failed inferred scopes."""
+def _some(faces):
+    return ", ".join(faces[:5]) + (f" +{len(faces) - 5} more" if len(faces) > 5 else "")
+
+
+def _tell(line, warnings, trace):
+    warnings.append(line)
+    if trace is not None:
+        trace.told.append(line)
+
+
+def retry_local(roles, inferred, warnings, error, trace):
+    """What to ask next, without all the failed networks: fewer at every step, so the steps before the assembly end."""
     if isinstance(error, LocalRefusals):
-        subset, failures = error.subset, error.failures
+        subset, failures, left = error.subset, error.failures, error.left
     else:
         # No network owns this refusal, so the whole guess goes. It never takes the unwrap with it.
         if not inferred or not str(error).startswith(_LOCAL_FAILURE):
             raise error
-        subset, failures = None, [error]
+        subset, failures, left = None, [error], ()
     counts = Counter(str(exc) for exc in failures)
     notes = []
     for reason, count in counts.items():
@@ -323,7 +384,16 @@ def retry_local(roles, inferred, action, warnings, error, trace):
             trace.reject(message)
         print(f"[CFTUV][Scaffold] Skipped inferred bevel component: {message}")
         notes.append(message)
-    return action(subset, inferred and subset is not None, [*warnings, *notes])
+    warnings, told = [*warnings, *notes], defaultdict(list)
+    for (strips, junctions), why in left:  # one face of each piece, those with a role first
+        t, said = roles.split.topology, _authored(roles)
+        pieces = [*(t.chains[i] for i in sorted(strips)), *(t.junctions[j] for j in sorted(junctions))]
+        names = [f"f{min(p & said or p)}" for p in sorted(pieces, key=said.isdisjoint)]
+        print(f"[CFTUV][Scaffold] Skipped marked bevels {' '.join(names)}: {why}")
+        told[_WHY.get(str(why).split()[0], "their sides and ends do not fit the faces beside them")] += names
+    for why, names in told.items():
+        _tell(f"Bevels not read, laid as plain faces: {_some(names)} ({why})", warnings, trace)
+    return subset, inferred and subset is not None, warnings
 
 
 def _candidate_scope(mesh, topology, confirmed, warnings):
@@ -333,9 +403,7 @@ def _candidate_scope(mesh, topology, confirmed, warnings):
     components, declined = [], Counter()
     for strips, junctions in _components(topology):
         explicit = bool(strips & marked or junctions & authored_nodes)
-        if any(i < len(topology.rails) and topology.rails[i][0] == "BRANCHED" for i in strips):
-            if explicit:
-                raise ValueError("BEVEL_CHAIN_RAILS_UNRESOLVED authored network")
+        if not explicit and any(i < len(topology.rails) and topology.rails[i][0] == "BRANCHED" for i in strips):
             declined["BEVEL_CHAIN_RAILS_UNRESOLVED"] += 1
             continue
         if not explicit and not (strips and junctions):
@@ -360,8 +428,18 @@ def _candidate_scope(mesh, topology, confirmed, warnings):
     return keep, nodes, bool(marked or authored_nodes), len(marked)
 
 
+def _unread(obj, roles):
+    """The marked faces at a junction or at the end of a strip that are read as neither. Blender marks a wall beside a new
+    bevel STRONG, so these are bevels too; a wall far from every bevel can have no mark at all."""
+    split, marks = roles.split, array("i", bevel_native._attributes(obj)[0])
+    edges = [{obj.data.loops[k].edge_index for k in p.loop_indices} for p in obj.data.polygons]
+    ends = {e for *_, start, end in split.topology.rails for e in (*start, *end)}.union(*(edges[f] for f in split.node))
+    known = split.strip | split.node | roles.overrides.keys()
+    return [f for f, mark in enumerate(marks) if mark < _STRONG and f not in known and not ends.isdisjoint(edges[f])]
+
+
 def query(obj, warnings, *, trace=None):
-    """Only an inferred network may be retried without virtual cuts."""
+    """What Unwrap asks about. Networks that are refused later are here too: the borders of those the user marked stay."""
     try:
         roles = bevel_native.whole_mesh_roles(obj)
     except RuntimeError as exc:
@@ -375,12 +453,10 @@ def query(obj, warnings, *, trace=None):
     split = roles.split
     if trace is not None:
         trace.found = split.topology.chains
+    if wrong := sorted(f for f, role in roles.overrides.items() if role > 0 and f not in (split.strip if role == 1 else split.node)):
+        _tell(f"Not a bevel, its role is not used: {_some([f'f{f}' for f in wrong])}", warnings, trace)
+        roles = replace(roles, overrides={f: role for f, role in roles.overrides.items() if f not in wrong})
     confirmed = _authored(roles)
-    if missing := confirmed - split.strip - split.node:
-        raise ValueError(f"BEVEL_BIND_AUTHORED_SCOPE face={min(missing)}")
-    for f, role in roles.overrides.items():
-        if role == 1 and f not in split.strip or role == 2 and f not in split.node:
-            raise ValueError(f"BEVEL_BIND_AUTHORED_ROLE face={f}")
     if not (split.strip or split.node):
         if request := _seam_request(roles):
             return request, True
@@ -388,6 +464,11 @@ def query(obj, warnings, *, trace=None):
             trace.skip("JOIN_BEVELS", "No bevel strips or junctions detected")
         return None, False
     if roles.source == BEVEL_SELECT_FACE_STRENGTH:
+        if split.unresolved:  # read as neither beside a strip that the user excluded: the others are asked about without it
+            roles = replace(roles, split=replace(split, unresolved=frozenset()), ambiguous=roles.ambiguous | split.unresolved)
+        if left := _unread(obj, roles):
+            _tell(f"Bevels not read, laid as plain faces: {_some([f'f{f}' for f in left])}", warnings, trace)
+            roles = replace(roles, overrides=roles.overrides | dict.fromkeys(left, -1))  # as those of a network that left
         return roles, False
     topology = split.topology
     contacts = {strip for strip, _, _ in topology.contacts}
@@ -398,9 +479,9 @@ def query(obj, warnings, *, trace=None):
             return roles, False
         if not bevel_native.selection_problem(split):
             return roles, True
-    elif keep or nodes:
+    elif (keep or nodes) and (authored or not topology.interrupted):  # without a word the seams answer for a strip cut through
         subset = _subset(obj.data, roles, keep, nodes)
-        if subset is not None and not bevel_native.selection_problem(subset.split):
+        if subset is not None and (authored or not bevel_native.selection_problem(subset.split)):
             if authored:
                 warnings.append("Skipped unconfirmed bevel strips")
             if trace is not None:
@@ -422,7 +503,7 @@ def query(obj, warnings, *, trace=None):
 
 def asked(obj):
     """The faces of every strip and junction that Unwrap asks about and Select Corners reads, whether a seam runs around them or
-    not. None where their reading is refused, as for a wrong role of the user: the seams answer, and Unwrap says why."""
+    not. None where their reading is refused, as for roles of an older mesh: the seams answer, and Unwrap says why."""
     try:
         roles, _ = query(obj, [])
     except ValueError as exc:
@@ -433,7 +514,9 @@ def asked(obj):
 
 def prepare(api, source, roles):
     """Project missing boundaries onto the immutable input. Keep every artist seam."""
-    if problem := bevel_native.selection_problem(roles.split):
+    # A strip that branches, or beside a word of the user one that is cut through, is refused with its network when it is bound.
+    owned = {"BEVEL_CHAIN_RAILS_UNRESOLVED"} | ({"BEVEL_INTERRUPTED_STRIP"} if _authored(roles) else set())
+    if (problem := bevel_native.selection_problem(roles.split)) and problem[0] not in owned:
         raise ValueError(f"{problem[0]} - {problem[1]}")
     boundary = roles.boundary | roles.cuts
     kinds = api.mark_kind
@@ -458,7 +541,7 @@ def _binding_arguments(roles):
 
     return dict(
         strips=faces(topology.chains), junctions=faces(topology.junctions),
-        authored_faces=frozenset(f"f{i}" for i in _authored(roles)),
+        authored_faces=frozenset(f"f{i}" for i in _faces(topology, *_marked(roles))),
         excluded_faces=frozenset(f"f{f}" for f, role in roles.overrides.items() if role < 0),
         rails=tuple((kind, edges(a), edges(b), edges(start), edges(end))
                     for kind, a, b, start, end in topology.rails),
@@ -468,6 +551,8 @@ def _binding_arguments(roles):
 
 def bind(api, base, roles, index=None):
     """Translate source IDs only. A mismatch must fail before any UV write."""
+    if cut := roles.split.topology.interrupted:
+        raise ValueError(f"BEVEL_BIND_INTERRUPTED edge=e{cut[0]}")
     arguments = _binding_arguments(roles)
     if roles.source == _SEAM_NETWORK:
         arguments["infer_from_seams"] = True

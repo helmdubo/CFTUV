@@ -58,8 +58,9 @@ class BevelBinding:
     junctions: tuple[Patch, ...]
     contacts: tuple[ContactBinding, ...]
     feature_roles: tuple[BoundBevelRole, ...] = ()
-    excluded_borders: frozenset[str] = frozenset()  # the two answers of `excluded_borders`
+    excluded_borders: frozenset[str] = frozenset()  # the three answers of `excluded_borders`
     excluded_places: frozenset[str] = frozenset()
+    excluded_patches: frozenset[str] = frozenset()
 
     @property
     def joined_junctions(self):
@@ -440,12 +441,14 @@ def patch_owners(source, topology):
 def excluded_borders(source, topology, junctions, excluded):
     """The Chains of these junctions with a face the user excluded (Bevel Review) across every edge: each is a cut, not a
     missing contact. Then those of them where the patch across is made of such faces alone: a junction has a place there.
+    Last every patch with such a face: it is what the word of the user made it.
     """
     chains = {topology.patch_chains[use].chain_id for patch in junctions for loop in patch.loop_ids
               for use in topology.loops[loop].patch_chain_ids}
     alone = {f for p in topology.patches.values() if excluded.issuperset(p.source_face_ids) for f in p.source_face_ids}
     across = ({e for f in faces for e in source.faces[f].edge_ids} for faces in (excluded, alone))
-    return tuple(frozenset(c for c in chains if edges.issuperset(topology.chains[c].source_edge_ids)) for edges in across)
+    said = frozenset(p.id for p in topology.patches.values() if not excluded.isdisjoint(p.source_face_ids))
+    return *(frozenset(c for c in chains if edges.issuperset(topology.chains[c].source_edge_ids)) for edges in across), said
 
 
 def bevel_index(context: PipelineContext) -> BevelIndex:
@@ -509,7 +512,9 @@ def bind_bevels(context: PipelineContext, *, strips, junctions, rails, contacts,
         sides = tuple(_side(patch, edges, ids, uses, adjacent, topology) for edges, ids in zip(request[1:], expected))
         for side in sides[0] + sides[1]:
             if side.neighbor and side.neighbor.id in bevel_ids:
-                raise ValueError(f"BEVEL_BIND_RAIL_NEIGHBOR patch={patch.id} edge={side.edge_id}")
+                error = ValueError(f"BEVEL_BIND_RAIL_NEIGHBOR patch={patch.id} edge={side.edge_id}")
+                error.patch_ids = patch.id, side.neighbor.id
+                raise error
         result.append(StripBinding(patch, reading, *sides))
     nodes = patches[len(strips):]
     roles = []
@@ -523,5 +528,9 @@ def bind_bevels(context: PipelineContext, *, strips, junctions, rails, contacts,
                 origin = BevelEvidenceSource.SEAM_NETWORK
             roles.append(BoundBevelRole(patch.id, reading_index, origin,
                                         reading if isinstance(reading, BevelBoundary) else None))
-    return BevelBinding(tuple(result), nodes, tuple(_contacts(contacts, result, nodes, adjacent)), tuple(roles),
-                        *excluded_borders(context.source_snapshot, topology, nodes, excluded_faces))
+    borders, *excluded = excluded_borders(context.source_snapshot, topology, nodes, excluded_faces)
+    # The user marked these junctions: a side of them without a bevel is a cut, not a missing contact.
+    if marked := [p for p in nodes if authored_faces and not authored_faces.isdisjoint(p.source_face_ids)]:
+        plain = index.owner.keys() - {f for p in patches for f in p.source_face_ids}
+        borders |= excluded_borders(context.source_snapshot, topology, marked, plain)[0]
+    return BevelBinding(tuple(result), nodes, tuple(_contacts(contacts, result, nodes, adjacent)), tuple(roles), borders, *excluded)

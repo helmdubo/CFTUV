@@ -255,14 +255,20 @@ def _straight_contacts(group, opposite, fans, continuations, geometry, junctions
         if not structural_match(*surface):
             return False
         # A fold can be straight intrinsically and still turn in space.
-        left = geometry.chain_facts[a.chain_id].segments[-1 if a.orientation_sign > 0 else 0]
-        right = geometry.chain_facts[b.chain_id].segments[0 if b.orientation_sign > 0 else -1]
-        delta = subtract(scale(left.direction, a.orientation_sign), scale(right.direction, b.orientation_sign))
-        space = length(delta), left.direction_error + right.direction_error
+        straight, space = straight_in_space(a, b, {u.chain_id: geometry.chain_facts[u.chain_id].segments for u in (a, b)})
         contact_marks.append((a.id, uncertain_near(*space)))
-        if not structural_match(*space):
+        if not straight:
             return False
     return True
+
+
+def straight_in_space(a, b, segments):
+    """Whether the use b goes on from the use a without a turn, and that turn with its error."""
+    left = segments[a.chain_id][-1 if a.orientation_sign > 0 else 0]
+    right = segments[b.chain_id][0 if b.orientation_sign > 0 else -1]
+    delta = subtract(scale(left.direction, a.orientation_sign), scale(right.direction, b.orientation_sign))
+    space = length(delta), left.direction_error + right.direction_error
+    return structural_match(*space), space
 
 
 def _use_chord_area_vector(facts, pc) -> tuple[float, float, float] | None:

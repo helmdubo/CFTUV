@@ -56,6 +56,7 @@ def _read_mesh(api, obj):
     except ValueError as exc:  # a bevel the user marked is refused with all the others
         context, bevels = read(None, False, [])
         notes.append(f"{obj.name}: no bevel is read, {exc}")
+    notes += [f"{obj.name}: {line}" for line in trace.told]
     if trace.found is None and not notes:
         notes.append("Bevel detection unavailable")
     return (context, to_scene, *bevels), trace.found or (), notes
