@@ -25,7 +25,7 @@ from scaffold_core.layer_5_runtime.constraints import RESIDUAL_TOLERANCE, run_tr
 from scaffold_core.layer_5_runtime.lines import LineOutcome, lay_lines, side_ways
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.quilt_plan import solve_quilts
-from scaffold_core.tests.fixtures.bevel_patches import _mesh
+from scaffold_core.tests.fixtures.bevel_patches import MEDIUM, STRONG, _mesh
 from scaffold_core.tests.fixtures.capped_prism import make_capped_decagon_prism_odd_strips_source
 from scaffold_core.tests.fixtures.perforated_wall import make_perforated_wall_source
 from scaffold_core.tests.fixtures.planning import plan_quilts, run_skeleton_solve
@@ -360,6 +360,146 @@ def test_a_line_whose_vertices_would_meet_or_go_back_is_by_length_and_so_is_its_
     if not by_shape:
         for path in (top, foot):
             _check_by_length(source, result, [*path], 2)
+
+
+def test_a_wall_below_one_by_length_is_by_length_with_it():
+    """Two storeys. The top of the upper one goes back; no vertex of the seam between them or of the lower foot does."""
+    ways = [cmath.rect(.5, radians(way)) for way in (0., 30., 60., 96., 60., 30., 0., 0.)]
+    top = _row("t", [(way.real, 4. + way.imag) for way in accumulate(ways, initial=0j)])
+    seam, foot = (_row(letter, [(0., z), (1., z + .15), (2., z - .1), (top["t8"][0], z)]) for letter, z in (("s", 2.), ("f", 0.)))
+    source = _panels(top | seam | foot, [*seam, *[*top][::-1]], [*foot, *[*seam][::-1]], seams=[*pairwise(seam)])
+    paths = [[*row] for row in (top, seam, foot)]
+    assert all(outcome.slide for outcome in _solved(_marked(source, *paths[1:])).line_outcomes)
+    for path in paths:
+        _check_by_length(source, _solved(_marked(source, *paths)), path, 4)
+
+
+# ------------------------------------------------------------------------------------------ a line on both sides of a seam
+
+
+def _along(result, path, patches=()):
+    """How far every vertex of the path is from its start, in steps of an even line."""
+    (a, b), *_, (c, d) = at = [_at(result, vertex, patches) for vertex in path]
+    return [((u - a) * (c - a) + (v - b) * (d - b)) / ((c - a) ** 2 + (d - b) ** 2) * (len(path) - 1) for u, v in at]
+
+
+def _flight(angle):
+    """A flat wall under a landing and a steep flight of steps. Under the flight the wall ends in an upright side, over it
+    in a level one."""
+    rise, path = 6. * tan(radians(angle)), [f"l{c}" for c in range(13)]
+    line = _row("l", [(c / 2., 2. + rise * c / 12. + (.06 * sin(pi * c / 3.) if 0 < c < 12 else 0.)) for c in range(13)])
+    points = line | {"a": (-4., 0.), "b": (6., 0.), "p": (-4., 2.), "q": (-4., line["l12"][1])}
+    return points, [["a", "b", *path[::-1], "p"], ["p", *path, "q"]], [*pairwise(path), ("p", "l0")], path
+
+
+@pytest.mark.parametrize("angle, shift", POSES)
+@pytest.mark.parametrize("steep", (46., 50., 60.))
+def test_the_upright_side_under_a_sewn_seam_says_the_columns_of_the_line_whichever_patch_comes_first(steep, angle, shift):
+    points, faces, seams, path = _flight(steep)
+    for order, mode in product((1, -1), "US"):
+        source = moved(_panels(points, *faces[::order], seams=seams), angle, shift)
+        result = _solved(_marked(source, path), mode, up=turned(UP, angle))
+        (first, second), sewn = result.line_outcomes, not result.uv_cut_source_edge_ids
+        assert sewn and first.reason == second.reason == "" and first.slide == second.slide != ""
+        assert _along(result, path) == pytest.approx([2. * points[vertex][0] for vertex in path], abs=1.e-4)
+
+
+def _strip(wave, tilt=45., rise=0., place=lambda along, out, up: (along, out, up)):
+    """A wall, a marked bevel strip over its wavy top and a wall set back over the strip; place: where a point of the flat
+    ones stands in space. The strip is not flat. If the strip climbs, the wall over it is one face with level sides."""
+    points, out, up = {}, .15 * sin(radians(tilt)), .15 * cos(radians(tilt))
+    for c in range(11):
+        top = 2. + rise * c + (wave * sin(4.4 * pi * c / 10.) if 0 < c < 10 else 0.)
+        for letter, at in zip("alms", ((0., 0.), (0., top), (out, top + up), (out, 4.5))):
+            points[f"{letter}{c}"] = place(.4 * c, *at)
+    rails = [[f"{letter}{c}" for c in range(11)] for letter in "lm"]
+    faces = [(f"{a}{c}", f"{a}{c + 1}", f"{b}{c + 1}", f"{b}{c}") for a, b in ("al", "lm", "ms") for c in range(10)]
+    if rise:
+        points |= {name: (-3., *points[end][1:]) for name, end in (("p", "m0"), ("q", "m10"))}
+        faces[20:] = [("p", *rails[1], "q")]
+    strengths = {i: MEDIUM if 10 <= i < 20 else STRONG for i in range(len(faces))}
+    return _marked(_mesh("strip", points, faces, tuple(pair for rail in rails for pair in pairwise(rail)), strengths), *rails), rails
+
+
+STRIPS = {  # and how many edges of the two rails are cut
+    "lying": (_strip(.1), 10),
+    "standing": (_strip(.1, place=lambda along, out, up: (up, out, along)), 10),
+    "round two walls bent about one upright axis": (_strip(.2, place=lambda along, out, up: (
+        (6. - out) * sin(along / 6.), 6. - (6. - out) * cos(along / 6.), up)), 0),
+    "almost upright under a wall with level sides": (_strip(.1, 4., .4 * tan(radians(30.))), 0),
+}
+
+
+@pytest.mark.parametrize("strip, cut", STRIPS.values(), ids=STRIPS)
+def test_the_wall_beside_a_bevel_strip_says_the_columns_whichever_patch_comes_first(strip, cut):
+    (source, rails), seen = strip, 0
+    for mesh in _orders(source):
+        result = _solved(mesh)
+        assert len(result.uv_cut_source_edge_ids) == cut and [bool(o.slide) for o in result.line_outcomes] == [True] * 4
+        beside = {patch for face, patch in result.patch_by_source_face.items() if {"l5", "m5"} <= {*mesh.faces[face].vertex_ids}}
+        for rail in rails:
+            walls = {patch for vertex, patch in _sites(result) if vertex == rail[5]} - (beside if cut else set())
+            assert _along(result, rail, walls) == pytest.approx(range(11), abs=1.e-6)
+        seen += 1
+    assert seen == 5
+
+
+def test_two_rough_walls_over_one_sewn_seam_have_it_halfway_whichever_comes_first():
+    """Neither border is flat and both walls have upright sides: the two shapes part by .03 per cent of a step."""
+    rough = lambda c, r: .01 * sin(7. * c + 3. * r) if 0 < c < 12 and 0 < r < 4 else 0.
+    points = {f"v{c}_{r}": (c / 2., rough(c, r), 1.25 * r + (.1 * sin(4.4 * pi * c / 12.) if r == 2 and 0 < c < 12 else 0.))
+              for c in range(13) for r in range(5)}
+    faces = [(f"v{c}_{r}", f"v{c + 1}_{r}", f"v{c + 1}_{r + 1}", f"v{c}_{r + 1}") for r in range(4) for c in range(12)]
+    path = [f"v{c}_2" for c in range(13)]
+    both = _marked(_mesh("rough", points, faces, tuple(pairwise(path))), path)
+    seen = [_along(_solved(mesh), path) for mesh in _orders(both)]
+    assert len(seen) == 5 and all(one == pytest.approx(seen[0], abs=1.e-9) for one in seen)
+    # A wall alone has the shape of its own side of the seam.
+    low, high = (_along(_solved(_marked(_mesh("one", points, rows, ()), path)), path) for rows in (faces[:24], faces[24:]))
+    assert max(abs(a - b) for a, b in zip(low, high)) > 1.e-4
+    assert seen[0] == pytest.approx([(a + b) / 2. for a, b in zip(low, high)], abs=1.e-6)
+
+
+def test_the_parts_of_a_line_under_a_seam_have_the_axis_of_the_whole_one():
+    """The wall under the flight is cut below its middle, and only the far part of it ends at the upright side."""
+    points, (_, high), seams, path = _flight(50.)
+    points["j"] = (2.5, 0.)
+    source = _panels(points, ["a", "j", *path[6::-1], "p"], ["j", "b", *path[:5:-1]], high, seams=[*seams, ("j", "l6")])
+    plan, base = _planned(_marked(source, path)), _solved(source)
+    cut, = (chain.id for chain in plan.context.topology_snapshot.chains.values()
+            if any({*source.edges[edge].vertex_ids} == {"j", "l6"} for edge in chain.source_edge_ids))
+    evidence, lines = {e.id: e for e in plan.relations.patch_chain_directional_evidence}, plan.context.filter_snapshot.lines
+    seen = []
+    for order in (lines, lines[::-1]):
+        (skeleton,), outcomes = lay_lines(
+            base.skeletons, order, plan.relations, evidence, base.stitched_chain_ids - {cut}, plan.context.geometry_facts)
+        assert sorted((o.reason, len(o.source_edge_ids)) for o in outcomes) == [("", 6), ("", 6), ("", 12)]
+        assert len({o.slide for o in outcomes}) == 1
+        seen.append((skeleton.station_shares_by_run, _ends(skeleton, evidence)["l6"]))
+    assert seen[0] == seen[1] and [*map(len, seen[0][0].values())] == [5] * 4
+    for shares in seen[0][0].values():
+        assert shares == pytest.approx([k / 6. for k in range(1, 6)], abs=1.e-6)
+
+
+def test_over_a_cut_inside_a_quilt_each_wall_keeps_its_own_shape():
+    """Four walls round a room. The quilt opens at the one corner that is not upright."""
+    corners, path = [(0., 0.), (4., 0.), (4., 4.), (0., 4.)], [f"v0_{r}" for r in range(9)]
+    points = {}
+    for k, ((x, y), (u, v)) in enumerate(pairwise([*corners, corners[0]])):
+        for c, r in product(range(4), range(9)):
+            wave = .1 * sin(4.4 * pi * r / 8.) if 0 < r < 8 else 0.
+            near = (1. - c / 4.) * (k == 0) + c / 4. * (k == 3)
+            points[f"v{4 * k + c}_{r}"] = (x + (u - x) * c / 4. - near * wave, y + (v - y) * c / 4. + near * wave * .5, 3. * r / 8.)
+    faces = [(f"v{c}_{r}", f"v{(c + 1) % 16}_{r}", f"v{(c + 1) % 16}_{r + 1}", f"v{c}_{r + 1}") for c in range(16) for r in range(8)]
+    room = _mesh("room", points, faces, tuple(pair for k in range(4) for pair in pairwise(f"v{4 * k}_{r}" for r in range(9))))
+    alone = [_along(_solved(_marked(_mesh("one", points, faces[32 * k:32 * k + 32], ()), path)), path) for k in (0, 3)]
+    assert max(abs(a - b) for a, b in zip(*alone)) > .01
+    for mesh in _orders(_marked(room, path)):
+        result = _solved(mesh)
+        assert len(result.assembly.islands) == 1 and len(result.uv_cut_source_edge_ids) == 8
+        assert _reasons(result) == [""] * 2 and all(outcome.slide for outcome in result.line_outcomes)
+        sides = sorted(_along(result, path, {patch}) for vertex, patch in _sites(result) if vertex == path[4])
+        assert sides == [pytest.approx(one, abs=1.e-6) for one in sorted(alone)]
 
 
 # ------------------------------------------------------------------------------------------ one wall

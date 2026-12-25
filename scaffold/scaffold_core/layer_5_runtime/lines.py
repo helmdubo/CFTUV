@@ -7,8 +7,11 @@ Rules:
 - A line is a spring between its two ends, which stay where the solve put them. A side that ends inside the path
   slides along its own line, a wavy one along its last edge; where the sides at a node cannot, or one would turn round,
   the path is refused. Every other vertex has its place in the shape of the wall, laid on the chord of the solve, and
-  slides from there along one axis: that of the upright sides at the ends of the path, else the one across the axis nearer
-  to the line. Where a patch beside a path gives no such place, the vertices divide the path by measured length.
+  slides from there along one axis: that of the upright sides at the ends of the line, else the one across the axis nearer
+  to it. Where a patch beside a path gives no such place, the vertices divide the path by measured length.
+- The paths on both sides of a sewn seam are one line, and no order of the faces decides between them. The flat patch says
+  the places, of two flat ones or none the one with an upright side at an end of the line. Of two such ones or none, every
+  vertex is halfway between the places of both.
 - A corner of the surface beside a run that stands in the solve ends the path. Where no run stands, a turn as large is a
   bend of the wave: the path goes on, and its outcome names the vertex.
 - The other sides of a patch with a line hold: their ends where the solve or else the rigid frame puts them, and between
@@ -23,6 +26,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
 from itertools import accumulate, pairwise
 from math import dist, nan, pi
+from statistics import fmean
 
 from scaffold_core.layer_2_geometry.measures import dot
 from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind, boundary_normals, walks
@@ -54,8 +58,8 @@ class LineOutcome:
 class _Quilt:
     """One solved skeleton by its nodes."""
 
-    def __init__(self, skeleton, evidence_by_id, flat, geometry, beside):
-        self.skeleton, self.flat, self.geometry, self.beside = skeleton, flat, geometry, beside
+    def __init__(self, skeleton, evidence_by_id, flat, geometry, beside, sewn):
+        self.skeleton, self.flat, self.geometry, self.beside, self.sewn = skeleton, flat, geometry, beside, sewn
         self.runs = {run: evidence_by_id[run] for run in skeleton.axis_role_by_run}  # in source order
         kinds = {run: run_kind(skeleton, run) for run in self.runs}
         self.standing = {run: kind for run, kind in kinds.items() if kind in ("SHARED_A", "SHARED_B", "BRIDGE")}
@@ -76,7 +80,7 @@ def lay_lines(skeletons, directives, relations, evidence_by_id, sewn, geometry):
     flat = boundary_normals(evidence_by_id.values(), geometry)
     upright = {run for d in directives for run in d.upright_run_ids}
     beside = {key: run for a, b in turns(relations.run_corner_relations) for key, run in (((a, 1), b), ((b, 0), a))}
-    quilts, result, outcomes = [_Quilt(skeleton, evidence_by_id, flat, geometry, beside) for skeleton in skeletons], [], []
+    quilts, result, outcomes = [_Quilt(skeleton, evidence_by_id, flat, geometry, beside, sewn) for skeleton in skeletons], [], []
     paths, bends = _paths(words, relations, evidence_by_id, sewn, {run for quilt in quilts for run in quilt.standing})
     for skeleton, quilt in zip(skeletons, quilts):
         reasons = {path: reason for path, reason in paths.items() if path[0] in skeleton.axis_role_by_run}
@@ -195,32 +199,42 @@ def _by_shape(paths, quilt, places, firm, upright):
     """The axis along which each laid path slid, empty for one by length, and the shares of the stations of the runs over
     them, on either side of a sewn seam; the nodes go into places. Where one path beside a patch is by length, all are:
     the columns of a patch stand, or it is laid by length alone."""
-    runs, ends, slides, laid = quilt.runs, quilt.ends, {}, {}
-    for path in paths:
-        slides[path] = _slide(path, quilt, places, upright)
-        laid[path] = _in_shape(path, quilt, places, firm, slides[path] == "AXIS_A")
+    runs, ends = quilt.runs, quilt.ends
+    # The edges of every run in its walk. A cut one is another edge on its other side: the vertices have two places there.
+    walked = {run: [edge if e.parent_chain_id in quilt.sewn else (edge, e.patch_chain_id) for edge in e.source_edge_ids[::e.orientation_sign]]
+              for run, e in runs.items()}
+    over = defaultdict(list)
+    for edge, path in ((edge, path) for path in paths for run in path for edge in walked[run]):
+        over[edge].append(path)
+    line = component_roots((pair for some in over.values() for pair in pairwise(some)), paths)
+    stand = {path: {quilt.skeleton.axis_role_by_run[run] for side in _sides(path, quilt) for run in side if run in upright} for path in paths}
+    slides = {path: _slide(path, quilt, places, set().union(*(stand[one] for one in paths if line[one] == line[path]))) for path in paths}
+    laid = {path: _in_shape(path, quilt, places, firm, slides[path] == "AXIS_A") for path in paths}
     beside = {path: _beside([path], ends, runs) for path in paths}
     while mixed := [path for path in paths if laid[path] and any(not laid[one] and beside[one] & beside[path] for one in paths)]:
         laid.update(dict.fromkeys(mixed, ()))
-    walked, shares = {run: e.source_edge_ids[::e.orientation_sign] for run, e in runs.items()}, {}
-    for path in (path for path in paths if laid[path]):
-        # A vertex by its two edges: on the other side of a sewn seam the runs may end elsewhere.
-        spots = dict(zip(map(frozenset, pairwise(edge for run in path for edge in walked[run])), laid[path][1:-1], strict=True))
-        places.update((ends[a][1], spots[frozenset((walked[a][-1], walked[b][0]))]) for a, b in pairwise(path))
-        for run, edges in walked.items():
-            inner = [*map(frozenset, pairwise(edges))]
-            if inner and spots.keys() >= {*inner} and {*_nodes(path, ends)}.issuperset(ends[run]):
-                line = [places[node] for node in ends[run]]
-                shares[run] = tuple(_share(line, (line[0], spots[pair])) for pair in inner)
-    return {path: slides[path] if laid[path] else "" for path in paths}, shares
+    laid = {path: found for path, found in laid.items() if found}
+    said = defaultdict(lambda: defaultdict(list))  # by a vertex, that is by its two edges: over the seam the runs may end elsewhere
+    for path, found in laid.items():
+        edges = [(edge, (runs[run].patch_id in quilt.flat, bool(stand[path]))) for run in path for edge in walked[run]]
+        for ((a, trust), (b, _)), spot in zip(pairwise(edges), found[1:-1], strict=True):
+            said[frozenset((a, b))][trust].append(spot)
+    spots = {vertex: tuple(map(fmean, zip(*by_trust[max(by_trust)]))) for vertex, by_trust in said.items()}
+    places.update((ends[a][1], spots[frozenset((walked[a][-1], walked[b][0]))]) for path in laid for a, b in pairwise(path))
+    nodes, shares = {node for path in laid for node in _nodes(path, ends)}, {}
+    for run, edges in walked.items():
+        inner = [*map(frozenset, pairwise(edges))]
+        if inner and spots.keys() >= {*inner} and nodes.issuperset(ends[run]):
+            chord = [places[node] for node in ends[run]]
+            shares[run] = tuple(_share(chord, (chord[0], spots[vertex])) for vertex in inner)
+    return {path: slides[path] if path in laid else "" for path in paths}, shares
 
 
-def _slide(path, quilt, places, upright):
-    """The axis on which the upright sides of the patch at the ends of a path stand. If they name none, or are parallel to
-    the line themselves: the one across the axis nearer to the line, of two equally near across that of the seed."""
+def _slide(path, quilt, places, stand):
+    """The one of these axes, on which the upright sides at the ends of a line stand, that is not parallel to the path. If
+    there is none, or two: the one across the axis nearer to it, of two equally near across that of the seed."""
     first, *_, last = _nodes(path, quilt.ends)
     along = [b - a for a, b in zip(places[first], places[last])]
-    stand = {quilt.skeleton.axis_role_by_run[run] for side in _sides(path, quilt) for run in side if run in upright and run in quilt.standing}
     axes = [axis for axis, way in (("AXIS_A", (1., 0., 0.)), ("AXIS_B", (0., 1., 0.))) if axis in stand and not is_parallel(way, (*along, 0.))]
     level, rise = map(abs, along)
     return axes[0] if len(axes) == 1 else "AXIS_B" if relative_match(rise - level, level) else "AXIS_A"
