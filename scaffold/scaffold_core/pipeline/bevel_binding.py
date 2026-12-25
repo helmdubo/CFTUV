@@ -58,6 +58,8 @@ class BevelBinding:
     junctions: tuple[Patch, ...]
     contacts: tuple[ContactBinding, ...]
     feature_roles: tuple[BoundBevelRole, ...] = ()
+    excluded_borders: frozenset[str] = frozenset()  # the two answers of `excluded_borders`
+    excluded_places: frozenset[str] = frozenset()
 
     @property
     def joined_junctions(self):
@@ -435,6 +437,17 @@ def patch_owners(source, topology):
     return owner
 
 
+def excluded_borders(source, topology, junctions, excluded):
+    """The Chains of these junctions with a face the user excluded (Bevel Review) across every edge: each is a cut, not a
+    missing contact. Then those of them where the patch across is made of such faces alone: a junction has a place there.
+    """
+    chains = {topology.patch_chains[use].chain_id for patch in junctions for loop in patch.loop_ids
+              for use in topology.loops[loop].patch_chain_ids}
+    alone = {f for p in topology.patches.values() if excluded.issuperset(p.source_face_ids) for f in p.source_face_ids}
+    across = ({e for f in faces for e in source.faces[f].edge_ids} for faces in (excluded, alone))
+    return tuple(frozenset(c for c in chains if edges.issuperset(topology.chains[c].source_edge_ids)) for edges in across)
+
+
 def bevel_index(context: PipelineContext) -> BevelIndex:
     """Index face, edge and ladder ownership once, before validating individual scopes."""
 
@@ -466,7 +479,7 @@ def _seam_request(context, network):
 
 
 def bind_bevels(context: PipelineContext, *, strips, junctions, rails, contacts, authored_faces=None,
-                infer_from_seams=False,
+                excluded_faces=frozenset(), infer_from_seams=False,
                 index: BevelIndex | None = None) -> BevelBinding:
     """Resolve external source IDs against the selection after the relation pass."""
     if index is not None and index.context is not context:
@@ -510,4 +523,5 @@ def bind_bevels(context: PipelineContext, *, strips, junctions, rails, contacts,
                 origin = BevelEvidenceSource.SEAM_NETWORK
             roles.append(BoundBevelRole(patch.id, reading_index, origin,
                                         reading if isinstance(reading, BevelBoundary) else None))
-    return BevelBinding(tuple(result), nodes, tuple(_contacts(contacts, result, nodes, adjacent)), tuple(roles))
+    return BevelBinding(tuple(result), nodes, tuple(_contacts(contacts, result, nodes, adjacent)), tuple(roles),
+                        *excluded_borders(context.source_snapshot, topology, nodes, excluded_faces))

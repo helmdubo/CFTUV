@@ -203,6 +203,38 @@ def _unread_pieces():
         assert sum(whole) == 12 and {row["verdict"] for row in info["quality"].values()} == {"ACCEPTED"}, (case, info["quality"])
 
 
+def _exclude_a_strip(segments):
+    """Bevel Review, Exclude, on one upright strip of a box without seams. The strip is one patch with its two walls then.
+    The other bevels of its corners stay, also with one of them named, and Auto gives the first map again."""
+    obj = _cube(segments, "FSTR_NONE")
+    split = bevel_native.whole_mesh_roles(obj).split
+    upright = [chain for chain in split.topology.chains
+               if all(abs(obj.data.polygons[f].normal.z) < 1e-6 for f in chain)]
+    level = next(chain for chain in split.topology.chains if chain not in upright)
+    first = _unwrap(obj)
+    assert len(upright) == 4
+
+    def told(role, faces):
+        _enter_face_selection(obj, faces)
+        assert bpy.ops.hotspotuv.bevel_role(role=role) == {"FINISHED"}
+        assert bpy.ops.object.mode_set(mode="OBJECT") == {"FINISHED"}
+        capture = {}
+        text, _ = uv._build(bpy.context, False, capture=capture)
+        assert not any(note.startswith("BEVEL_JOIN_APART") for note in capture["quilt_plan"].notes)
+        assert "BROKEN" not in text and "Overlapping" not in text, text
+        return len(capture["binding"].strips), len(capture["binding"].junctions)
+
+    for named in (False, True):
+        if named:
+            told("STRIP", level)
+        for chain in upright:
+            assert told("EXCLUDE", chain) == (11, 8) and told("AUTO", chain) == (12, 8)
+    told("AUTO", level)
+    for layer in [layer for layer in obj.data.uv_layers if layer.name != "Artist"]:
+        obj.data.uv_layers.remove(layer)
+    assert _unwrap(obj) == first
+
+
 def _joined_roles(api, context, binding, result):
     # Read the exact binding supplied by the operator, with no second mesh analysis.
     roles = getmodule(api.bind_bevels).bevel_chain_roles(context, binding)
@@ -271,6 +303,8 @@ if __name__ == "__main__":
         _artist_cut()
         _cut_across()
         _unread_pieces()
+        for segments in (1, 3):
+            _exclude_a_strip(segments)
         _joined_and_rejected()
     finally:
         _clean()
