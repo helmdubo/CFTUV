@@ -17,8 +17,26 @@ from cftuv import operators
 
 def check_frontier():
     layers = bpy.context.object.data.layers
-    layer = next(layer for layer in layers if operators.gp_layer_name(layer) == "Frontier_Path")
+    layer = next(layer for layer in layers if layer.name == "Frontier_Path")
     assert len(layer.frames) > 1
+
+
+def a_frame_of_a_fixed_duration(replay):
+    """The user puts one into a layer, with a frame right behind it, and presses Replay. No end frame is there yet."""
+    assert bpy.ops.hotspotuv.debug_analysis() == {"FINISHED"}
+    data = bpy.context.object.data
+    data.layers.active = layer = data.layers["Loops_Chains"]
+    bpy.ops.object.mode_set(mode="EDIT")
+    for frame, duration in ((14, 0), (10, 4)):
+        bpy.context.scene.frame_set(frame)
+        assert bpy.ops.grease_pencil.insert_blank_frame(all_layers=False, duration=duration) == {"FINISHED"}
+    bpy.ops.object.mode_set(mode="OBJECT")
+    assert [(frame.frame_number, frame.drawing is None) for frame in layer.frames] == [(0, False), (10, False), (14, False)]
+    replay()
+    layers = bpy.context.object.data.layers
+    assert len(layers["Loops_Chains"].frames) == 1 and all(frame.drawing for layer in layers for frame in layer.frames)
+    check_frontier()
+    replay()
 
 
 def main():
@@ -33,6 +51,11 @@ def main():
         ops = SimpleNamespace(screen=screen, object=bpy.ops.object, mesh=bpy.ops.mesh, uv=bpy.ops.uv)
         headless = SimpleNamespace(context=bpy.context, data=bpy.data, ops=ops)
         settings = bpy.context.scene.hotspotuv_settings
+
+        def replay():
+            with patch.object(operators, "bpy", headless):
+                assert bpy.ops.hotspotuv.frontier_replay() == {"FINISHED"}
+
         for from_debug in (False, True):
             if from_debug:
                 assert bpy.ops.hotspotuv.debug_analysis() == {"FINISHED"}
@@ -45,6 +68,7 @@ def main():
                 assert bpy.ops.hotspotuv.frontier_replay() == {"FINISHED"}
             assert not settings.dbg_replay_active and not settings.dbg_active
             assert bpy.context.object == cube and not cube.hide_viewport
+        a_frame_of_a_fixed_duration(replay)
     finally:
         cftuv.unregister()
     print("FRONTIER_REPLAY_BLENDER_OK")

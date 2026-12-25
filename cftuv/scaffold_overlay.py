@@ -566,11 +566,8 @@ def _updated(_scene, depsgraph):
 
 def _hooks():
     h = bpy.app.handlers
-    hooks = [(h.load_pre, close), (h.undo_pre, close), (h.redo_pre, close), (h.depsgraph_update_post, _updated),
-             (h.save_pre, _before_save), (h.save_post, _after_save)]
-    if hasattr(h, "save_post_fail"):
-        hooks.append((h.save_post_fail, _after_save))
-    return hooks
+    return [(h.load_pre, close), (h.undo_pre, close), (h.redo_pre, close), (h.depsgraph_update_post, _updated),
+            (h.save_pre, _before_save), (h.save_post, _after_save), (h.save_post_fail, _after_save)]
 
 
 class HOTSPOTUV_OT_StructureOverlay(bpy.types.Operator):

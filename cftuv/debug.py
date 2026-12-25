@@ -53,21 +53,20 @@ def is_gp_debug_object(obj):
     return obj is not None and obj.type == 'GREASEPENCIL'
 
 
-def gp_layer_name(layer):
-    return layer.name
-
-
 def get_gp_layer(gp_data, layer_name):
     for layer in gp_data.layers:
-        if gp_layer_name(layer) == layer_name:
+        if layer.name == layer_name:
             return layer
     return None
 
 
 def _clear_gp_layer(layer):
+    # Завершающий кадр (drawing is None) Blender 4.5 не снимает, а снятие других кадров, даже соседнего слоя, портит его и роняет Blender.
+    if any(frame.drawing is None for item in layer.id_data.layers for frame in item.frames):
+        raise RuntimeError("Grease Pencil object has an end frame: press Clear and build again")
     frames = layer.frames
     while len(frames) > 0:
-        frames.remove(frames[-1].frame_number)
+        frames.remove(frames[0].frame_number)  # С первого: кадр сразу за кадром с длительностью Blender не снимает, а делает завершающим.
 
 
 def _lift_point(point, normal, offset=0.01):
@@ -941,6 +940,5 @@ __all__ = [
     'clear_visualization',
     'create_frontier_visualization',
     'get_gp_layer',
-    'gp_layer_name',
     'is_gp_debug_object',
 ]

@@ -25,8 +25,6 @@ def _source(context):
     if obj.data.users != 1 or not local_editable(obj) or not local_editable(obj.data):
         raise ValueError("WALL_CUT_SHARED_DATA")
     bm = bmesh.from_edit_mesh(obj.data)
-    if not bm.loops.layers.uv.active and not hasattr(bm.loops.layers, "bool"):
-        raise ValueError("WALL_CUT_CREATE_UV_MAP_FIRST")
     for items in (bm.verts, bm.edges, bm.faces):
         items.index_update()
         items.ensure_lookup_table()

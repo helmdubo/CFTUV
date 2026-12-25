@@ -768,7 +768,7 @@ def _original_uid(ident):
     """`session_uid` ОРИГИНАЛА датаблока: `DepsgraphUpdate.id` — вычисленная копия, и у неё `session_uid` нулевой, а у оригинала — настоящий."""
 
     original = getattr(ident, "original", None)
-    return getattr(ident if original is None else original, "session_uid", None)
+    return (ident if original is None else original).session_uid
 
 
 def note_decal_updates(controller, updates, source=None) -> str:

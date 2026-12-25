@@ -32,6 +32,8 @@ class Attributes(dict):
 
 
 class Mesh(dict):
+    session_uid = property(id)  # a copy of a datablock has its own
+
     def __init__(self):
         super().__init__(unrelated=456)
         self.attributes = Attributes()
@@ -52,7 +54,7 @@ class Mesh(dict):
 def obj(monkeypatch):
     mesh = Mesh()
     monkeypatch.setattr(bpy, "data", SimpleNamespace(meshes=[mesh]), raising=False)
-    return SimpleNamespace(type="MESH", name="Source", mode="OBJECT", data=mesh)
+    return SimpleNamespace(type="MESH", name="Source", mode="OBJECT", data=mesh, session_uid=1)
 
 
 def _faces(*indices):
@@ -325,7 +327,7 @@ def test_copy_fork_is_explicit_and_both_recipes_use_the_same_namespace(obj):
 
 def test_explicit_reparent_needs_both_override_and_fork_and_preserves_target_namespace(obj):
     foreign = identity.capture(obj, (0,), None)
-    target = SimpleNamespace(type="MESH", name="Other", mode="OBJECT", data=Mesh())
+    target = SimpleNamespace(type="MESH", name="Other", mode="OBJECT", data=Mesh(), session_uid=2)
     bpy.data.meshes.append(target.data)
     local = identity.capture(target, (1,), None)
     before = _stamp(target)

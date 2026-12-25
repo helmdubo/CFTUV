@@ -33,7 +33,6 @@ from .debug import (
     create_frontier_visualization,
     create_visualization,
     get_gp_layer,
-    gp_layer_name,
     is_gp_debug_object,
 )
 from .envelope_debug_panel import draw_envelope_debug_box
@@ -1249,7 +1248,7 @@ class HOTSPOTUV_OT_FrontierReplay(bpy.types.Operator):
                 gp_obj = bpy.data.objects.get(gp_name)
                 if is_gp_debug_object(gp_obj):
                     for layer in gp_obj.data.layers:
-                        layer.hide = (gp_layer_name(layer) != 'Frontier_Path')
+                        layer.hide = (layer.name != 'Frontier_Path')
                     # Активируем GP
                     if context.active_object and context.active_object.mode != 'OBJECT':
                         bpy.ops.object.mode_set(mode='OBJECT')
