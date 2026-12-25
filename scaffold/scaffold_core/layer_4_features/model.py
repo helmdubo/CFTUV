@@ -192,6 +192,9 @@ class Transition:
     rail_a_supports: tuple[PatchId, ...]
     rail_b_supports: tuple[PatchId, ...]
     origin: str
+    # How the strip is laid: LADDER, a rectangle of rows and columns; for a strip by role that is none but unfolds,
+    # PARALLEL_RAILS or FACE_BY_FACE, as its two rails run in space.
+    layout: str = "LADDER"
 
 
 @dataclass(frozen=True)
