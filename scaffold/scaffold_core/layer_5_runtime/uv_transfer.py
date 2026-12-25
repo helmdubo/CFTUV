@@ -264,19 +264,27 @@ def _turned(result, corners, cells):
     return cells
 
 
+def line_names(result, info):
+    """What there is to say of every line where it lies as solved: the reason it was not laid, or what the solve and its fill did
+    not give. LINE_BY_LENGTH: its vertices divide it by measured length. LINE_FILL_KEPT: a patch beside it has the fill of Blender."""
+    return [line.reason or " ".join(name for name, said in (("LINE_BY_LENGTH", not line.slide), ("LINE_FILL_KEPT", number in info["kept_fills"])) if said)
+            for number, line in enumerate(result.line_outcomes)]
+
+
 def read_lines(mesh, result, info):
     """Every line of the user by the UV as written: its outcome, a name, what the name is about. No name: straight.
 
-    A path that was not laid keeps its reason. LINE_REPAIR_LOST, straight: the faces the slope repair of its quilt stood
-    for. LINE_NOT_STRAIGHT: the verdict of the quilt and the line of its fill; a BROKEN quilt has no good map for a line,
-    and a RETAINED one was not solved with it, straight as its old map may be.
+    A line that stands has the names of line_names, and LINE_REPAIR_LOST: the faces the slope repair of its quilt stood for.
+    LINE_NOT_STRAIGHT: the verdict of the quilt and the line of its fill; a BROKEN quilt has no good map for a line, and a
+    RETAINED one was not solved with it, straight as its old map may be.
     """
     standing = set().union(*standing_lines(result, _corners(mesh, result)).values())
-    lines = [(number in standing, line, info["quality"][line.island_id], info["lost_slopes"].get(line.island_id, ()))
-             for number, line in enumerate(result.line_outcomes)]
-    return [(line, line.reason, ()) if line.reason else
-            (line, "LINE_REPAIR_LOST" if lost else "", lost) if stands and quilt["verdict"] not in ("BROKEN", "RETAINED") else
-            (line, "LINE_NOT_STRAIGHT", (quilt["verdict"], quilt["refinement"])) for stands, line, quilt, lost in lines]
+    lines = [(number, line, name, info["quality"][line.island_id], info["lost_slopes"].get(line.island_id, ()))
+             for number, (line, name) in enumerate(zip(result.line_outcomes, line_names(result, info)))]
+    return [(line, name, ()) if line.reason else
+            (line, " ".join(filter(None, (name, lost and "LINE_REPAIR_LOST"))), lost)
+            if number in standing and quilt["verdict"] not in ("BROKEN", "RETAINED") else
+            (line, "LINE_NOT_STRAIGHT", (quilt["verdict"], quilt["refinement"])) for number, line, name, quilt, lost in lines]
 
 
 def measure_quilt_uvs(
@@ -505,10 +513,27 @@ def _apply_layout(bm, result, layout, *, constrained, strip_rows, summary, wall_
     if faces.keys() != result.patch_by_source_face.keys():
         raise ValueError("UV_LAYOUT_INVALID: missing solved faces")
     uv = {key: tuple(tuple(loop[layer].uv) for loop in f.loops) for key, f in faces.items()}
-    if constrained:
-        from scaffold_core.layer_5_runtime.quilt_fill import refine_quilts
+    lines = getattr(result, "line_outcomes", ())
+    if constrained or lines:
+        from scaffold_core.layer_5_runtime.quilt_fill import fill_lines, refine_quilts
         bm.verts.index_update()
         vertices = {key: tuple(loop.vert.index for loop in f.loops) for key, f in faces.items()}
+        xyz, columns = [tuple(v.co) for v in bm.verts], {}
+        indices = {loop: i for f in faces.values() for i, loop in enumerate(f.loops)}
+        triangles = defaultdict(list)
+        cells = bm.calc_loop_triangles()
+        if lines:
+            corners = {loop: (key, vertex, point) for key in _lined_faces(result)
+                       for loop, vertex, point in zip(faces[key].loops, vertices[key], uv[key])}
+            cells = _turned(result, corners, cells)
+        for tri in cells:
+            key = f"f{tri[0].face.index}"
+            if key in faces:
+                triangles[key].append(tuple(indices[loop] for loop in tri))
+        if lines:
+            uv, columns, summary["kept_fills"] = fill_lines(
+                result, vertices, xyz, triangles, uv, set().union(*standing_lines(result, corners).values()))
+    if constrained:
         if wall_islands:
             # Edit Mode loop indices do not survive a mode switch. Face + vertex
             # identifies the corner even where two sides of a cut share a vertex.
@@ -516,24 +541,14 @@ def _apply_layout(bm, result, layout, *, constrained, strip_rows, summary, wall_
                 f: dict(zip(vertices[f], uv[f], strict=True)) for f in faces
                 if result.assembly.island_by_patch_id[result.patch_by_source_face[f]] in wall_islands
             }
-        indices = {loop: i for f in faces.values() for i, loop in enumerate(f.loops)}
-        triangles = defaultdict(list)
-        cells = bm.calc_loop_triangles()
-        if getattr(result, "line_outcomes", ()):
-            cells = _turned(result, {loop: (key, vertex, point) for key in _lined_faces(result)
-                                     for loop, vertex, point in zip(faces[key].loops, vertices[key], uv[key])}, cells)
-        for tri in cells:
-            key = f"f{tri[0].face.index}"
-            if key in faces:
-                triangles[key].append(tuple(indices[loop] for loop in tri))
         placed, report, summary["conformal"] = refine_quilts(
-            result, vertices, [tuple(v.co) for v in bm.verts], triangles, uv, layout, strip_rows=strip_rows,
+            result, vertices, xyz, triangles, uv, layout, strip_rows=strip_rows,
             released_runs=summary.setdefault("released_runs", {}), cyclic=_cyclic_triangles,
-            lost_slopes=summary.setdefault("lost_slopes", {}),
+            lost_slopes=summary.setdefault("lost_slopes", {}), columns=columns,
         )
         response = placed, report
     else:
-        response = layout(uv)
+        response = layout(uv) if layout else (uv, {})
     if not isinstance(response, tuple) or len(response) != 2 or not isinstance(response[1], dict):
         raise ValueError("UV_LAYOUT_INVALID: expected UVs and summary")
     placed, summary = response
@@ -610,10 +625,11 @@ def staged_quilt_uvs(
         # Pins are written in Edit Mode, the mode of the unwrap.
         with _staged_pins(mesh_object, result, preserve_flags=preserve_flags, reset_free=reset_free) as (summary, flags):
             summary.update(_unwrap_quilts(bpy, bmesh, mesh, result, solved))
-            if flags is not None or layout is not None or constrained:
+            laid = layout is not None or constrained or getattr(result, "line_outcomes", ())
+            if flags is not None or laid:
                 bm = bmesh.from_edit_mesh(mesh)
                 bm.faces.index_update()
-                if layout is not None or constrained:
+                if laid:
                     report = _apply_layout(bm, result, layout, constrained=constrained,
                                            strip_rows=strip_rows, summary=summary, wall_islands=wall_islands)
                     if layout is not None:

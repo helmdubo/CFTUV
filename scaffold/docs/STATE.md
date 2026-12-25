@@ -17,14 +17,14 @@ file when a gate closes. A test holds it to 60 lines.
 
 - PR #97 and #101, Select: Corners (Edit Mode): the edges of all outer or inner, upright or level corners at the seams; F9 changes the kind, Shift adds. Edges: Beveled takes the corners cut off by a bevel, by its faces. Scene: D:/CFTUV-work/selection/corners-bevel/look/corners_bevel.blend.
 - PR #89 and #100, Pick Patch, Detach Patch, Attach Patch (Edit Mode): exactly the selection lies in its own quilt, moved with G, a bevel strip or a junction too; U and S keep it apart until Attach. A junction without a place is named. Scene: D:/CFTUV-work/selection/detach-exact/look/detach.blend.
-- PR #88, Straighten Edges (Edit Mode): the selected top of a wall is one straight line, the sides stand. On the three scenes 83 of 116 uneven sides, the others are refused by name. Scene: D:/CFTUV-work/straighten-chain/look/straighten.blend.
+- PR #88 and #102, Straighten Edges (Edit Mode): the top of a wall is one straight line, the sides stand, the vertices stay in their columns. On the three scenes 83 of 116 uneven sides, the others are refused by name. Scene: D:/CFTUV-work/consolidation-2/straighten-gate/look/straighten.blend.
 - PR #87, switches Walls Apart and Cut Inner Corners under Keep Texel Density. After a switch there and back a roof stays beside its walls; Ctrl+Z returns the old layout. Scene: E:/CFTUV-builds/2026-12-22/filter-switches/look/switches.blend.
 - PR #86, U and S write into one working map: a quilt stays where the user put it (shift, turn, mirror, scale; switch Keep Texel Density). A stretch along one axis and moved vertices are lost, named in the report. Scene: E:/CFTUV-builds/2026-12-22/quilt-place/look/place.blend.
 
 ## Open, the user's word
 
 - Four policies of the user filter were chosen by an agent (G0 DD-55, "policies the agent chose").
-- Next iteration, not started (2026-12-24): Straighten Edges must not move the vertices between the ends along U (now `lines.py` divides the line by length, then the fill follows); wanted: a conformal fill that keeps relations, not axes.
+- Move Wall UV Cut can refuse a wall of one polygon with a straightened top (WALL_CUT_UV_FOLDED) though U lays it: `_verify_uv` measures the raw triangles, one with three corners on the line has no area (on main too).
 - Wished for, not built: filters that pick bevels under a ceiling, at an outer corner or at an inner corner (for decals).
 
 ## Known debts

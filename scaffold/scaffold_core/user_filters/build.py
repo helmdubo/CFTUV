@@ -31,7 +31,8 @@ Rules:
   directive. The rounding of a normal decides nothing (rule C).
 - The user's word on single edges (DD-57), with or without a world_up: one
   LineDirective per use of a Chain with marked edges, and the marked edges
-  only. Of two uses with exactly one VERTICAL patch the wall is meant.
+  only. Of two uses with exactly one VERTICAL patch the wall is meant. With a
+  world_up it names the runs of the patch that are parallel to it.
 - The user's word on faces, with or without a world_up: a seam between patches
   of two groups is a SPLIT by the user over any directive above, as a stage of
   its own. A patch with faces of several groups is of the one with the largest
@@ -50,7 +51,7 @@ from scaffold_core.layer_0_source.marks import SourceMarkKind
 from scaffold_core.layer_2_geometry.measures import EPSILON, cross, dot, length, normalize, vertex_vector
 from scaffold_core.layer_3_relations.model import DihedralKind
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
-from scaffold_core.layer_3_relations.roundoff import relative_match, structural_match, uncertain_near
+from scaffold_core.layer_3_relations.roundoff import is_parallel, relative_match, structural_match, uncertain_near
 from scaffold_core.layer_4_features.model import (
     BevelCornerKind,
     BevelEvidenceSource,
@@ -325,21 +326,23 @@ def build_filter_snapshot(topology, geometry, relations, features, options: Filt
     )
 
 
-def with_line_directives(filters: FilterSnapshot, source, topology) -> FilterSnapshot:
+def with_line_directives(filters: FilterSnapshot, source, topology, relations) -> FilterSnapshot:
     """The marked edges of every Chain and the side they are meant on. A marked edge on no Chain is named.
     An edge without length has no direction, no run holds it, and it is asked nothing."""
 
     marked = dict.fromkeys(m.target_id for m in source.marks if m.kind is SourceMarkKind.STRAIGHT and m.value
                            and any(normalize(vertex_vector(source.vertices, *source.edges[m.target_id].vertex_ids))))
     walls = {r.patch_id for r in filters.patch_classes if r.patch_class is PatchClass.VERTICAL}
-    lines, on_chains = [], set()
+    lines, on_chains, up = [], set(), filters.options.world_up
+    runs = relations.patch_chain_directional_evidence if up else ()
     for chain_id, sides in build_chain_patch_chain_incidence_index(topology).items():
         edges = tuple(e for e in topology.chains[chain_id].source_edge_ids if e in marked)
         on_chains.update(edges)
         wall = [use for use in sides if use.patch_id in walls]
         if len(sides) == 2 and wall:
             sides = wall
-        lines += [LineDirective(use.id, edges) for use in sides if edges]
+        lines += [LineDirective(use.id, edges, tuple(e.id for e in runs if e.patch_id == use.patch_id and is_parallel(e.direction, up)))
+                  for use in sides if edges]
     notes = filters.diagnostics
     if inner := tuple(e for e in marked if e not in on_chains):
         notes += (Diagnostic("LINE_INNER_EDGE", DiagnosticSeverity.WARNING, "Edges called straight lie on no Chain",

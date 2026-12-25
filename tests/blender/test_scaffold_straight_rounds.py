@@ -5,7 +5,7 @@ only at a press on a line; if they were silent under U and S too, each would ask
 
 import contextlib
 import io
-from math import cos, radians, sin
+from math import cos, pi, radians, sin
 from pathlib import Path
 import sys
 
@@ -99,6 +99,34 @@ def the_line(upright, apart):
     assert far(uv(obj), first) < 1e-5, far(uv(obj), first)
 
 
+def twenty_rounds():
+    """Straighten and Clear, twenty times, after U and after S in turn. Every round gives the maps of the first one to the bit,
+    and beside the line every column of the wall stands over its foot."""
+    columns, rows = 24, 10
+    wave = [.1 * sin(2.2 * pi * c / columns) if 0 < c < columns else 0. for c in range(columns + 1)]
+    points = [(6. * c / columns, 0., (2.5 + bump) * r / rows) for c, bump in enumerate(wave) for r in range(rows + 1)]
+    at = lambda c, r: c * (rows + 1) + r
+    mesh = bpy.data.meshes.new("wall")
+    mesh.from_pydata(points, [], [(at(c, r), at(c + 1, r), at(c + 1, r + 1), at(c, r + 1)) for c in range(columns) for r in range(rows)])
+    obj = bpy.data.objects.new("wall", mesh)
+    bpy.context.collection.objects.link(obj)
+    top = [edge.index for edge in mesh.edges if all(v % (rows + 1) == rows for v in edge.vertices)]
+    seen = {}
+    for count in range(20):
+        straighten = bool(count % 2)
+        word.press(obj, straighten)
+        plain = uv(obj)
+        line(obj, top, False)
+        laid = uv(obj)
+        assert seen.setdefault(straighten, (plain, laid)) == (plain, laid), count
+        line(obj, top, True)
+        assert uv(obj) == plain, count
+        places = {loop.vertex_index: at for loop, at in zip(mesh.loops, laid)}
+        u = {v: x for v, (x, _) in places.items()}
+        off = max(abs(u[at(c, r)] - u[at(c, 0)]) for c in range(columns + 1) for r in range(rows + 1))
+        assert off < .001 * abs(u[at(columns, 0)] - u[at(0, 0)]) / columns, (count, off)
+
+
 def floor():
     """Nobody's word. A floor has no upright, and here S lays it about half a quarter turn from U."""
     rows, rough = 5, (0, 1.2, -.7, -1.2, 0, 0)
@@ -131,6 +159,7 @@ def run():
     cftuv.register()
     try:
         floor()
+        twenty_rounds()
         for upright in (True, False):
             for apart in (None, 0, 2):
                 the_line(upright, apart)
