@@ -261,6 +261,25 @@ def test_a_junction_beside_an_excluded_strip_keeps_its_group_and_beside_a_strip_
     assert len(plan.topology.assembly.islands) == 3 and not _apart(plan)
 
 
+@pytest.mark.parametrize("name", UPRIGHT)
+def test_a_junction_of_a_network_the_user_marked_ends_at_a_plain_patch_with_a_cut(name):
+    """The strip is not found and nobody excluded it. The caller says all the faces of the network: its word is about them all."""
+    lost, faces = frozenset(name.split()), {f for row in ("strips", "junctions") for part in _request(_cube()[1])[row] for f in part}
+    ctx, binding, failures = _without(name, excluded=False, authored=faces - lost)
+    assert not failures and (len(binding.strips), len(binding.junctions)) == (11, 8) and not binding.excluded_patches
+    plan, decisions = _planned(ctx, binding)
+    assert len(plan.topology.assembly.islands) == 3 and not _apart(plan)
+    nodes, bevels = {p.id for p in binding.junctions}, {p.id for p in binding.junctions} | {s.patch.id for s in binding.strips}
+    plain = {a.chain_id for a in ctx.relation_snapshot.patch_adjacencies.values()
+             if len(nodes & {a.first_patch_id, a.second_patch_id}) == 1 and not {a.first_patch_id, a.second_patch_id} <= bevels}
+    assert len(plain) == 2 and binding.excluded_borders == plain and not binding.excluded_places
+    assert {decisions[k].directive.kind.value for k in plain} == {"SPLIT"}
+    # A role on one strip alone says nothing of the junctions, unless the caller says it does.
+    ctx, binding, _ = _without(name, excluded=False, authored=("strip210",))
+    with pytest.raises(ValueError, match="^BEVEL_JOIN_INCOMPLETE"):
+        plan_bevel_joins(ctx, binding)
+
+
 def test_a_named_strip_beside_an_excluded_one_is_unwrapped():
     ctx, binding, _ = _without("strip000", excluded=True, authored=("strip010",))
     plan, _ = _planned(ctx, binding)
@@ -338,8 +357,9 @@ def test_the_rule_of_the_wall_axes_gives_way_to_a_bevel_beside_excluded_faces_an
             assert planned(chain, RULE_WALL_FRAME) is SeamDirectiveKind.JOIN
         for rule, patches in ((RULE_WALL_FRAME, frozenset()), ("a rule of tomorrow", binding.excluded_patches),
                               *([] if rails[chain] else [(RULE_WALL_FRAME, binding.excluded_patches)])):
-            with pytest.raises(ValueError, match=f"^BEVEL_JOIN_CONFLICT {chain}$"):
+            with pytest.raises(ValueError, match=f"^BEVEL_JOIN_CONFLICT {chain}$") as refused:
                 planned(chain, rule, patches)
+            assert refused.value.patch_ids == joins[chain].seam[1]  # whose seam it is, for the caller
 
 
 def test_a_strip_without_room_lies_apart_with_the_junctions_that_hang_on_it():

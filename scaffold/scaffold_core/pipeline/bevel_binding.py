@@ -526,5 +526,9 @@ def bind_bevels(context: PipelineContext, *, strips, junctions, rails, contacts,
                 origin = BevelEvidenceSource.SEAM_NETWORK
             roles.append(BoundBevelRole(patch.id, reading_index, origin,
                                         reading if isinstance(reading, BevelBoundary) else None))
-    return BevelBinding(tuple(result), nodes, tuple(_contacts(contacts, result, nodes, adjacent)), tuple(roles),
-                        *excluded_borders(context.source_snapshot, topology, nodes, excluded_faces))
+    borders, *excluded = excluded_borders(context.source_snapshot, topology, nodes, excluded_faces)
+    # The user marked these junctions: a side of them without a bevel is a cut, not a missing contact.
+    if marked := [p for p in nodes if authored_faces and not authored_faces.isdisjoint(p.source_face_ids)]:
+        plain = index.owner.keys() - {f for p in patches for f in p.source_face_ids}
+        borders |= excluded_borders(context.source_snapshot, topology, marked, plain)[0]
+    return BevelBinding(tuple(result), nodes, tuple(_contacts(contacts, result, nodes, adjacent)), tuple(roles), borders, *excluded)

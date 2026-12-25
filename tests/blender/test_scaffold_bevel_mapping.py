@@ -67,19 +67,70 @@ def _physical_seams(segments, native=True):
 
 
 def _artist_cut():
-    obj = _cube(3, "FSTR_ALL")
-    mesh = obj.data
-    strip = bevel_native.whole_mesh_roles(obj).split.topology.chains[0]
-    edges = Counter(mesh.loops[i].edge_index for f in strip for i in mesh.polygons[f].loop_indices)
-    mesh.edges[next(i for i, n in edges.items() if n == 2)].use_seam = True
-    before = _source(obj), _maps(mesh), mesh.uv_layers.active_index
-    try:
-        bpy.ops.hotspotuv.unwrap_scaffold(straighten_strips=False)
-    except RuntimeError as exc:
-        assert "BEVEL_BIND_RAIL_NEIGHBOR" in str(exc), exc
-    else:
-        raise AssertionError("A strip cut along by the artist must not bind")
-    assert (_source(obj), _maps(mesh), mesh.uv_layers.active_index) == before
+    """A strip that the artist cuts along, and one of triangles, are no bevel to unwrap. With the marks of the artist the box has
+    a map all the same, and the status names the faces that are laid as plain ones. The same box without marks is refused as before."""
+    fit = " (their sides and ends do not fit the faces beside them)"
+    for triangles, marks, strips, islands, why, refusal in (
+            (False, "FSTR_ALL", 0, 9, fit, None), (True, "FSTR_ALL", 11, 3, "", None), (True, "FSTR_AFFECTED", 11, 3, "", None),
+            (False, "FSTR_NONE", 0, 0, "", "QUILT_INVALID_UV"), (True, "FSTR_NONE", 0, 0, "", "TOPOLOGY_PATCH_OUTER_LOOP_COUNT")):
+        obj = _cube(3, marks)
+        mesh = obj.data
+        strip = bevel_native.whole_mesh_roles(obj).split.topology.chains[0]
+        if triangles:
+            bm = bmesh.new()
+            bm.from_mesh(mesh)
+            bm.faces.ensure_lookup_table()
+            bmesh.ops.triangulate(bm, faces=[bm.faces[f] for f in strip])
+            bm.to_mesh(mesh)
+            bm.free()
+        else:
+            edges = Counter(mesh.loops[i].edge_index for f in strip for i in mesh.polygons[f].loop_indices)
+            mesh.edges[next(i for i, n in edges.items() if n == 2)].use_seam = True
+        source, maps, active = _source(obj), _maps(mesh), mesh.uv_layers.active_index
+        if refusal:
+            try:
+                bpy.ops.hotspotuv.unwrap_scaffold(straighten_strips=False)
+            except RuntimeError as exc:
+                assert refusal in str(exc), exc
+            else:
+                raise AssertionError("The bevels that nobody marked are refused as before")
+            assert (_source(obj), _maps(mesh), mesh.uv_layers.active_index) == (source, maps, active)
+            continue
+        capture = {}
+        text, _ = uv._build(bpy.context, False, capture=capture)
+        named = "Bevels not read, laid as plain faces: "
+        assert text.startswith(f"Scaffold | {islands} islands | {named}") and text.endswith(why) and text.count(" | ") == 2, text
+        binding, quality = capture["quilt_plan"].binding, capture["meta"]["quality"]
+        assert len(binding.strips if binding else ()) == strips and len(quality) == islands
+        assert {row["verdict"] for row in quality.values()} == {"ACCEPTED"}
+        assert _source(obj) == source and _maps(mesh)[:len(maps)] == maps
+
+
+def _upright_bevels_alone():
+    """Only the upright edges of a box are beveled, Blender marks them, and there is no seam: the bevels alone are sound, every wall
+    is broken. That is no map: the box is refused as the same one without marks, whose faces are one patch. Its maps stay."""
+    for marks, reason in (("ALL", "QUILT_INVALID_UV"), ("NONE", "TOPOLOGY_PATCH_OUTER_LOOP_COUNT")):
+        _clean()
+        assert bpy.ops.mesh.primitive_cube_add() == {"FINISHED"}
+        obj = bpy.context.active_object
+        mesh = obj.data
+        bpy.context.tool_settings.mesh_select_mode = (False, True, False)
+        assert bpy.ops.object.mode_set(mode="EDIT") == {"FINISHED"}
+        bm = bmesh.from_edit_mesh(mesh)
+        for edge in bm.edges:
+            edge.select = abs(edge.verts[0].co.z - edge.verts[1].co.z) > 1.
+        bm.select_flush_mode()
+        assert bpy.ops.mesh.bevel(offset=.1, segments=2, affect="EDGES", face_strength_mode=marks) == {"FINISHED"}
+        assert bpy.ops.object.mode_set(mode="OBJECT") == {"FINISHED"}
+        assert len(bevel_native.whole_mesh_roles(obj).split.topology.chains) == 4
+        before = _source(obj), _maps(mesh)
+        try:
+            bpy.ops.hotspotuv.unwrap_scaffold(straighten_strips=False)
+        except RuntimeError as exc:
+            assert reason in str(exc), exc
+        else:
+            raise AssertionError("Sound bevels alone are no map")
+        assert (_source(obj), _maps(mesh)) == before
 
 
 def level_box(noise=0.):
@@ -301,6 +352,7 @@ if __name__ == "__main__":
             for mode in ("FSTR_NONE", "FSTR_NEW", "FSTR_ALL"):
                 assert _unwrap(_cube(segments, mode)) == expected, (segments, mode)
         _artist_cut()
+        _upright_bevels_alone()
         _cut_across()
         _unread_pieces()
         for segments in (1, 3):

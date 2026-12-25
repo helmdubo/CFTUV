@@ -328,6 +328,28 @@ def test_what_became_of_the_cuts_of_the_user_is_one_warning_for_each_code(host, 
     assert all(printed.count(f"[CFTUV][Scaffold] {note}") == 1 for note in notes)
 
 
+@pytest.mark.parametrize("marked, whole, refused", [((), True, False), (("f1", "f99"), True, True), (("f1", "f99"), False, False),
+                                                    (("f1",), True, False)])
+def test_sound_bevels_alone_are_no_map_of_a_mesh_with_marks(host, monkeypatch, marked, whole, refused):
+    """The one quilt with a wall is broken, the other is a marked bevel. Without the word the object keeps such a map."""
+    h = host("profile")
+    from cftuv import scaffold_uv_operator as uv
+    real = uv._prepare
+    monkeypatch.setattr(uv, "_prepare", lambda *args, **kwargs: (*real(*args, **kwargs)[:-1], set(marked)))
+    for quilt, patches in zip(h.result.assembly.islands, (["patch:0"], ["patch:1"] if whole else ["patch:1", "patch:2"])):
+        quilt.patch_ids = patches
+    assert [q.id for q in h.result.assembly.islands] == ["plain", "profile"]
+    _spoil(h, "plain", "flipped")
+    if refused:
+        with pytest.raises(ValueError, match="^QUILT_INVALID_UV"):
+            h.build(False, {})
+        assert h.layers.snapshot() == h.before
+    else:
+        capture = {}
+        h.build(False, capture)
+        assert _verdicts(capture) == dict(plain="BROKEN", profile="ACCEPTED")
+
+
 def test_a_junction_without_a_place_and_a_broken_quilt_are_both_named(host):
     """It lies apart as a sound quilt of its own, so the object is written. That must not hide what is broken."""
     h = host("profile")

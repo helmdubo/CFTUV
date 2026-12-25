@@ -125,7 +125,9 @@ def resolve_seams(context, proposals):
                 raise ValueError(f"SEAM_PROPOSAL_CONFLICT {k}")
             if k in rules and rules[k] != d and not _can_replace(kind, rules[k], d, proposal.excluded):
                 reason = "BEVEL_JOIN_CONFLICT" if kind == "JOIN_BEVELS" else "SEAM_DIRECTIVE_CONFLICT"
-                raise ValueError(f"{reason} {k}")
+                error = ValueError(f"{reason} {k}")
+                error.patch_ids = d.seam[1]
+                raise error
             claimed[k] = updates[k] = d
         accepted.append(proposal)
     for kind, stage in _STAGES.items():

@@ -352,16 +352,16 @@ def what_is_not_read():
         (shape(post, points=along), (), 8, 0, 4, ""),
         (shape(post, points=along), bevel, 0, 4, 0, ""),
         (house(2, seams=middle), (), 0, 0, 19, ""),
-        (shape(), [3], 4, 0, 1, "BEVEL_BIND_RAILS"),
+        (shape(), [3], 4, 0, 1, "f3 (their sides and ends do not fit the faces beside them)"),
     ):
         edit(obj, marked, mode="FACE")
         if marked:
             assert bpy.ops.hotspotuv.bevel_role(role="STRIP") == {"FINISHED"}
-        said = button().split(f" | {obj.name}: no bevel is read, ")
+        said = button().split(f" | {obj.name}: Bevels not read, laid as plain faces: ")
         edges = picked(obj)
         assert said[0] == (answer(sharp, "OUTER", "VERTICAL", sharp, beveled) + refused(unread)
                            + " | Edges not selected: 1 inside one patch" * (unread == 19))
-        assert [text.startswith(why) for text in said[1:]] == [True] * bool(why)
+        assert said[1:] == [why] * bool(why)
         assert button(edges="BEVELED").startswith(answer(beveled, "OUTER", "VERTICAL", beveled, sharp, "BEVELED"))
         assert shown(obj) == set(bevel if beveled else ())
         with patch.object(bevel_native, "whole_mesh_roles", side_effect=RuntimeError("BEVEL_NATIVE_UNAVAILABLE")):
