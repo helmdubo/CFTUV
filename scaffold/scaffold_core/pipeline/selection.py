@@ -285,7 +285,7 @@ def _over(
 
 
 def reveals(
-    context: PipelineContext, to_scene: Sequence[Vector3], binding: BevelBinding = NO_BEVELS,
+    context: PipelineContext, to_scene: Sequence[Vector3], binding: BevelBinding = NO_BEVELS, holes: Sequence[tuple] | None = None,
 ) -> tuple[tuple[Patch, ...], int, int, int]:
     """The patches an upright surface turns into at its holes over an outer corner, sharp or beveled; the number of the
     openings they stand in, one seen from both sides of the wall is one; of the holes without reveals, in a wall of two
@@ -324,7 +324,7 @@ def reveals(
         return any(_through(side, area)[1] is not False for face, (side, _) in zip(
             topology.patches[patch].source_face_ids, facts.patch_facts[patch].face_normals) if face not in thin)
 
-    for loop, area, _, edges in _holes(context):
+    for loop, area, _, edges in _holes(context) if holes is None else holes:
         wall, met, near, opening, goes_on = topology.loops[loop].patch_id, {}, set(), False, False
         aside = _lean(_turned(area, rows))[0] is RunCornerKind.RIGHT
         for use, edge, normal, across in (side for side in edges if side[2] and wall not in bevels):
@@ -362,13 +362,17 @@ def opening_edges(
     unbound: the mesh without the borders laid around its bevels. No patch goes around an opening that one of them runs into,
     so a hole found there counts too where it turns once, as in a flat wall. An outline over the bevels turns any other way.
     """
-    topology, found = context.topology_snapshot, dict.fromkeys(patch.id for patch in reveals(context, to_scene, binding)[0])
-    found.update({strip.patch.id: None for strip in binding.strips for side in (*strip.rail_a, *strip.rail_b)
-                  if side.opposite and side.opposite.patch_id in found})
-    holes = _holes(context) + ([hole for hole in _holes(unbound) if angle_match(abs(hole[2] + 2. * pi))] if unbound else [])
-    rims = {edge for *_, edges in holes for _, edge, *_ in edges}
-    return rims.union(*(topology.chains[topology.patch_chains[use].chain_id].source_edge_ids
-                        for patch in found for loop in topology.patches[patch].loop_ids for use in topology.loops[loop].patch_chain_ids))
+    rims, readings = set(), [(context, binding, _holes(context))]
+    if unbound:
+        readings.append((unbound, NO_BEVELS, [hole for hole in _holes(unbound) if angle_match(abs(hole[2] + 2. * pi))]))
+    for mesh, bevels, holes in readings:
+        topology, found = mesh.topology_snapshot, dict.fromkeys(patch.id for patch in reveals(mesh, to_scene, bevels, holes)[0])
+        found.update({strip.patch.id: None for strip in bevels.strips for side in (*strip.rail_a, *strip.rail_b)
+                      if side.opposite and side.opposite.patch_id in found})
+        rims.update(edge for *_, edges in holes for _, edge, *_ in edges)
+        rims.update(*(topology.chains[topology.patch_chains[use].chain_id].source_edge_ids
+                      for patch in found for loop in topology.patches[patch].loop_ids for use in topology.loops[loop].patch_chain_ids))
+    return rims
 
 
 def patch_corners(

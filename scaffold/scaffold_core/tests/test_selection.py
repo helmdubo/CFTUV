@@ -1249,16 +1249,18 @@ def _strips(faces, rails):
         contacts=(), rails=tuple(("OPEN", *map(row, sides)) for sides in rails.values()))
 
 
-def test_a_border_laid_around_a_bevel_does_not_hide_the_opening_it_runs_into():
+@pytest.mark.parametrize("lining", ([], _lining(), _lining("ring")), ids=("none", "four sides", "one ring"))
+def test_a_border_laid_around_a_bevel_does_not_hide_the_opening_it_runs_into(lining):
     """The strip goes from the window to the end of the wall: with its borders no patch goes around the window."""
     x, y, z = XS[:2], 0., ZS[1:3]
     cell = {(a, y, b) for a in x for b in z}
-    faces = [(face, "strip" if {*map(tuple, face)} == cell else label) for face, label in FRONT]
+    faces = [(face, "strip" if {*map(tuple, face)} == cell else label) for face, label in FRONT + lining]
     low, high, end, rim = [(a, y, z[0]) for a in x], [(a, y, z[1]) for a in x], [(x[0], y, b) for b in z], [(x[1], y, b) for b in z]
     plain, context, binding = _strips(faces, {"strip": (low, high, end, rim)})
     assert len(binding.strips) == 1 and opening_edges(context, SCENE, binding) == set()
     edges = opening_edges(context, SCENE, binding, plain)
-    assert len(edges) == 6 and edges == opening_edges(plain, SCENE)
+    free = {edge for *_, edge in free_borders(context, SCENE)}
+    assert len(edges & free) == 6 and edges == opening_edges(plain, SCENE)
 
 
 def test_an_outline_over_the_bevels_is_no_opening_without_them():
