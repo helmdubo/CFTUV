@@ -126,11 +126,11 @@ def _meshes(context, kind, extend, read, count, notes):
         bmesh.update_edit_mesh(obj.data, loop_triangles=False, destructive=False)
 
 
-def _report(said, kind, count, left, notes, sharp=False):
-    """What is said of a press, in one line, and the level. sharp: a seam on a bevel not read answers as a corner."""
+def _report(said, kind, count, left, notes, unread):
+    """What is said of a press, in one line, and the level. unread: how a bevel that was not read answers, how several do."""
     if count["unread"]:
-        s, them = ("", "it") if count["unread"] == 1 else ("s", "them")
-        said.append(f"{count['unread']} bevel{s} not read" + f": a seam on {them} answers as Sharp" * sharp)
+        many = count["unread"] != 1
+        said.append(f"{count['unread']} bevel{'s' * many} not read{unread[many]}")
     left = [f"{count[name]} {name}" for name in left if count[name]]
     if left:
         said.append(f"{kind.capitalize()}s not selected: " + ", ".join(left))
@@ -171,7 +171,8 @@ def _select(context, side, direction, facing, edges, extend):
     refused = count["unread"]
     count["unread"] += count["without two walls"]
     left = (inclined, "neither up nor down", "not measured", "inside one patch", "hidden")
-    return _report(said, kind, count, left, notes, sharp=count["unread"] == refused)
+    sharp = ": a seam on it answers as Sharp", ": a seam on them answers as Sharp"
+    return _report(said, kind, count, left, notes, sharp if count["unread"] == refused else ("", ""))
 
 
 def _select_sides(context, kind, read, side, left, extend):
@@ -186,7 +187,8 @@ def _select_sides(context, kind, read, side, left, extend):
             count[name] += 1
     said = [f"{side.capitalize().replace('_', ' ')}: {count['selected']} "
             f"{'border ' * (kind == 'edge')}{kind}{'s' * (count['selected'] != 1)}"]
-    return _report(said, kind, count, (*left, "not measured", "hidden"), notes)
+    unread = ": its faces answer as any other", ": their faces answer as any other"
+    return _report(said, kind, count, (*left, "not measured", "hidden"), notes, unread)
 
 
 _EXTEND = bpy.props.BoolProperty(name="Extend", description="Add to the selection instead of replacing it", options={"SKIP_SAVE"})
