@@ -81,12 +81,14 @@ def seam_corners(
     for part in bevel_chain_roles(context, binding):  # the free end of a strip is a seam as any other
         if part.role is not BevelChainKind.FREE_END and (part.strip_index is not None or part.junction_index in joined):
             seams.difference_update(part.edge_ids)
+    _, flat = _without_area(context)
     found = []
     for seam in context.relation_snapshot.patch_adjacencies.values():
         chain = context.geometry_facts.chain_facts[seam.chain_id]
         answers = []
         for fold, segment in zip(seam.segment_dihedrals or (None,) * len(chain.segments), chain.segments, strict=True):
-            angle = fold and fold.signed_angle_radians  # an UNPAIRED seam has no folds, a face without area no angle
+            # An UNPAIRED seam has no folds, a face without area no angle.
+            angle = None if segment.source_edge_id in flat else fold and fold.signed_angle_radians
             sides = fold and (fold.first_normal, fold.second_normal)
             answers.append(_answer(angle, fold and fold.angle_error_radians, segment.direction, to_scene, up, sides)
                            if segment.source_edge_id in seams else (None, None))
@@ -104,12 +106,13 @@ def bevel_turns(
 
     The turn is walked, wall, bevel, wall: half a turn, the round end of a thin wall, keeps its side.
     """
+    _, flat = _without_area(context)
     sides = {}  # by the use of the strip: its normal beside the edge, the edge as it walks it, the turn to the wall
     for seam in context.relation_snapshot.patch_adjacencies.values():
         for fold in seam.segment_dihedrals:
-            sides[seam.first_patch_chain_id, fold.source_edge_id] = fold.first_normal, fold.axis, fold.signed_angle_radians
-            sides[seam.second_patch_chain_id, fold.source_edge_id] = (
-                fold.second_normal, scale(fold.axis, -1.), fold.signed_angle_radians)
+            turn = None if fold.source_edge_id in flat else fold.signed_angle_radians
+            sides[seam.first_patch_chain_id, fold.source_edge_id] = fold.first_normal, fold.axis, turn
+            sides[seam.second_patch_chain_id, fold.source_edge_id] = fold.second_normal, scale(fold.axis, -1.), turn
     found = []
     for strip in transitions:
         turns = []

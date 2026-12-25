@@ -183,6 +183,8 @@ def test_a_seam_with_a_wall_turned_over_or_an_edge_without_length_is_named_and_n
     point = _count(_cube({"111": BOX["110"]}))
     assert point[UNKNOWN, None] == 1 and sum(point.values()) == 12
     assert point[OUTER, UPRIGHT] == 3 and not any(lean is None for fold, lean in point if fold is not UNKNOWN)
+    for tee, scene in _tees():  # a face without area beside the wall and beside the two halves of the roof
+        assert _count(tee, scene) == {(UNKNOWN, LEVEL): 3, (FLAT, LEVEL): 1}
 
 
 def test_a_flat_seam_is_no_corner():
@@ -412,6 +414,29 @@ def test_a_bevel_without_two_walls_is_not_measured_and_its_seams_are_no_sharp_co
     # A face the user calls a junction, with no strip at it, is a bevel that says nothing of a corner: its seams answer.
     alone = bind_bevels(context, strips=(), junctions=(frozenset(("f0", "f1")),), rails=(), contacts=())
     assert [row[:2] for row in _answers(open_, bound=(context, alone))] == [(OUTER, UPRIGHT)]
+
+
+@pytest.mark.parametrize("rail", (1, 2), ids=("at the first wall", "at the last wall"))
+def test_a_bevel_beside_a_face_without_area_is_not_measured_at_that_pair(rail):
+    # The wall has a vertex more in its lower edge along the bevel: a triangle of three corners on a line closes the gap.
+    profile = [(-2., 0.), (0., 0.), (1., 1.), (1., 3.)]
+    source = _post(profile)[0].source_snapshot
+    points = {k: v.position for k, v in source.vertices.items()} | {"m": (*profile[rail], .4)}
+    faces = [f.vertex_ids for f in source.faces.values()]
+    wall = next(face for face in faces[2:] if {f"p{rail}_0", f"p{rail}_1"} <= {*face})
+    while wall[0][:2] != f"p{rail}" or wall[-1][:2] != f"p{rail}":
+        wall = wall[1:] + wall[:1]  # it closes along the bevel
+    faces = [face for face in faces if {*face} != {*wall}] + [(*wall, "m"), (wall[-1], wall[0], "m")]
+    laid = tuple((f"p{i}_{j}", f"p{i}_{j + 1}") for i in (1, 2) for j in (0, 1))
+    for turn in range(0, 90, 10):
+        gapped, scene = moved(_mesh("gapped", points, faces, laid), turn), [turned(axis, turn) for axis in SCENE]
+        edge = {frozenset(e.vertex_ids): k for k, e in gapped.edges.items()}
+        context = _read(gapped)
+        binding = bind_bevels(context, strips=(frozenset(("f0", "f1")),), junctions=(), contacts=(), rails=(("OPEN", *(
+            tuple(edge[frozenset(pair)] for pair in side) for side in (
+                laid[:2], laid[2:], (("p1_0", "p2_0"),), (("p1_2", "p2_2"),)))),))
+        assert len(gapped.faces) == 7 and {row[:2] + row[3:] for row in bevel_corners(context, scene, binding)} == {
+            (UNKNOWN, UPRIGHT, ("f0",)), (OUTER, UPRIGHT, ("f1",))}
 
 
 def test_a_bevel_ends_inside_its_wall():
