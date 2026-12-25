@@ -152,7 +152,7 @@ def the_row(straighten):
     edit(obj, [min(wall) + 4])
     text, _ = button()
     assert text.startswith(
-        "Detached 1 patch | face select mode is on | UV Sync Selection is on | Sticky Selection is off | Scaffold | 3 islands"), text
+        "Detached 1 patch | 12 faces, 1 was selected | face select mode is on | UV Sync Selection is on | Sticky Selection is off | Scaffold | 3 islands"), text
     assert state()["select_mode"] == ((False, False, True), True, "DISABLED")
     assert picked_faces() == wall
     laid = [tuple(uv[:2]) for uv in state()["maps"]["Scaffold"]]
@@ -177,7 +177,7 @@ def the_row(straighten):
     bm.verts.ensure_lookup_table()
     bm.verts[0].select_set(True)  # a stray vertex of wall a would go along with G
     text, _ = button(attach=True)
-    assert text.startswith("Attached 1 patch | Scaffold | 1 island"), text
+    assert text.startswith("Attached 1 patch | 12 faces, 1 was selected | Scaffold | 1 island"), text
     assert state()["select_mode"] == ((True, False, False), False, "SHARED_LOCATION")  # it changes no setting
     bm = bmesh.from_edit_mesh(mesh)
     assert {v.index for v in bm.verts if v.select} == {v.index for f in bm.faces if f.index in wall for v in f.verts}
@@ -302,6 +302,20 @@ def two_patches():
         assert spelled(obj, islands(obj.data)) == expected, (expected, spelled(obj, islands(obj.data)))
         assert [{read(obj)[f] for f in wall} for wall in (b, c)] == [{n} for n in numbers]
         assert not any(read(obj)[f] for f in of(obj, "ade"))
+
+
+def more_than_was_selected():
+    """A patch goes whole: where that is more than what was selected, as with a bevel without seams, the status counts it."""
+    obj = walls()
+    press(obj)
+    wall = sorted(of(obj, "c"))
+    for chosen, said in ((wall[:4], " | 12 faces, 4 were selected | "), (wall, " | ")):
+        for attach in (False, True):
+            edit(obj, chosen, "FACE")
+            text, _ = button(attach)
+            assert text.startswith(f"{'Attached' if attach else 'Detached'} 1 patch{said}") and ("selected" in text) == (chosen != wall), text
+            assert picked_faces() == set(wall)
+            leave()
 
 
 def undone():
@@ -634,6 +648,7 @@ def run():
         the_angle(straighten)
     bevels()
     two_patches()
+    more_than_was_selected()
     undone()
     refusals()
     no_working_map()
