@@ -239,6 +239,16 @@ def test_pick_and_detach_take_the_bevels_that_unwrap_asks_about(host, capsys):
         scaffold_bevel.asked(ctx.active_object)
 
 
+@pytest.fixture
+def whole(host, monkeypatch):
+    """The rule of a press on a plan of three patches: two of three faces, and a face alone."""
+    monkeypatch.setitem(sys.modules, "mathutils.bvhtree", NS(BVHTree=None))
+    from cftuv import scaffold_apart
+    rows = ("f0", "f1", "f2"), ("f3", "f4", "f5"), ("f6",)
+    plan = NS(topology_snapshot=NS(patches={f"patch:{i}": NS(source_face_ids=row) for i, row in enumerate(rows)}))
+    return lambda *word: scaffold_apart._whole(plan, *word)
+
+
 @pytest.mark.parametrize("numbers, said, alone, word", [
     ({}, {0: 1}, (), {0: 1, 1: 1, 2: 1}),  # a wall takes the bevels that Unwrap leaves in its patch, and no other patch
     ({}, {0: 1, 6: 1}, {6}, {0: 1, 1: 1, 2: 1, 6: 1}),  # beside it a bevel that is a patch of its own
@@ -246,20 +256,19 @@ def test_pick_and_detach_take_the_bevels_that_unwrap_asks_about(host, capsys):
     ({}, {0: 1, 1: 1, 2: 1}, {1}, {0: 1, 1: 1, 2: 1}),  # the whole patch was selected
     ({4: 1, 5: 2, 6: 3}, {0: 4, 1: 4, 2: 4}, (), {0: 4, 1: 4, 2: 4, 4: 1, 5: 2, 6: 3}),  # old words of other patches stay
     ({3: 1, 4: 2, 6: 3}, {3: 0}, (), {3: 0, 4: 0, 5: 0, 6: 3}),  # Attach leaves no word in a patch
-    ({}, {0: 1}, {0}, None), ({}, {0: 1, 1: 1}, {1}, None),  # a bevel inside a patch, alone and with its wall
-    ({}, {0: 1, 4: 1}, {4}, None), ({}, {1: 1, 3: 1}, {1}, None), ({}, {1: 1, 4: 1}, {1, 4}, None),  # in one of two patches, in both
-    ({}, {1: 1, 6: 1}, {1, 6}, None),  # beside a bevel that Unwrap cuts out
 ])
-def test_a_word_goes_on_whole_patches_and_a_bevel_left_in_one_is_refused(host, monkeypatch, numbers, said, alone, word):
-    monkeypatch.setitem(sys.modules, "mathutils.bvhtree", NS(BVHTree=None))
-    from cftuv import scaffold_apart
-    rows = ("f0", "f1", "f2"), ("f3", "f4", "f5"), ("f6",)
-    plan = NS(topology_snapshot=NS(patches={f"patch:{i}": NS(source_face_ids=row) for i, row in enumerate(rows)}))
-    if word is not None:
-        assert scaffold_apart._whole(plan, numbers, said, alone) == word
-        return
+def test_a_word_goes_on_whole_patches(whole, numbers, said, alone, word):
+    assert whole(numbers, said, alone) == word
+
+
+@pytest.mark.parametrize("said, alone", [
+    ({0: 1}, {0}), ({0: 1, 1: 1}, {1}),  # inside a patch, by itself and with its wall
+    ({0: 1, 4: 1}, {4}), ({1: 1, 3: 1}, {1}), ({1: 1, 4: 1}, {1, 4}),  # in one of two patches, in both
+    ({1: 1, 6: 1}, {1, 6}),  # beside a bevel that Unwrap cuts out
+])
+def test_a_bevel_left_in_a_patch_is_refused(whole, said, alone):
     with pytest.raises(ValueError) as refused:
-        scaffold_apart._whole(plan, numbers, said, alone)
+        whole({}, said, alone)
     assert str(refused.value) == "APART_BEVEL_SEWN Unwrap does not cut this bevel out yet. Draw a seam around it"
 
 
