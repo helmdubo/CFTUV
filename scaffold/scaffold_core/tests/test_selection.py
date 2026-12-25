@@ -1189,6 +1189,28 @@ def test_a_bevel_does_not_hide_the_corner_behind_it():
     assert {frozenset(corners[patch]) for patch in found} <= {frozenset(kinds) for kinds in plain.values()}
 
 
+def test_an_inner_corner_is_another_kind_than_an_outer_one():
+    plan = (0., 0.), (4., 0.), (4., 2.), (2., 2.), (2., 4.), (0., 4.)  # the third corner of the house looks inwards
+    walls = [([(*a, 0.), (*b, 0.), (*b, 3.), (*a, 3.)], f"wall{k}") for k, (a, b) in enumerate(zip(plan, plan[1:] + plan[:1]))]
+    alike = _alike(*_named(walls))
+    assert alike["wall2"] == alike["wall3"] == {"wall2", "wall3"} and alike["wall0"] == {f"wall{k}" for k in range(6)}
+
+
+def test_the_eaves_are_another_kind_than_the_verge_and_a_squashed_house_has_the_same_kinds():
+    def house(tall=1.):
+        gable = [(0., 0., 0.), (4., 0., 0.), (4., 0., 3.), (2., 0., 5.), (0., 0., 3.)]
+        back = [(x, 6., z) for x, _, z in gable]
+        sides = [([a, c, d, b], label) for (a, b), (c, d), label in zip(
+            zip(gable, gable[1:] + gable[:1]), zip(back, back[1:] + back[:1]), ("", "long1", "roof1", "roof0", "long0")) if label]
+        faces = [(gable, "gable0"), (back[::-1], "gable1"), *sides]
+        return _named([([(x, y, z * tall) for x, y, z in face], label) for face, label in faces])
+
+    pairs = {kind: {kind + "0", kind + "1"} for kind in ("long", "gable", "roof")}
+    assert _alike(*house()) == {name: pairs[name[:-1]] for name in set().union(*pairs.values())}
+    # The object squashes a tall mesh: its roof stands at 84 degrees in the mesh and at 45 in the scene.
+    assert patch_corners(_read(house(10.)[0]), (*SCENE[:2], (0., 0., .1))) == patch_corners(_read(house()[0]), SCENE)
+
+
 def test_a_patch_without_corners_has_none():
     assert patch_corners(_read(_named(FRONT)[0]), SCENE) == {}
     assert patch_corners(_read(_named(FRONT + _pane("pane"))[0]), SCENE) == {}
