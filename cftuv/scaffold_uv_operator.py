@@ -16,8 +16,8 @@ from .envelope_wall_records import RECORDS, follow_unwrap
 
 
 _MAP_MODES = "_cftuv_scaffold_modes_v1"
-_LINE_NAMES = dict(LINE_SIDE_BENDS="a joint of two walls would turn", LINE_REPAIR_LOST="straight, but slopes lost their repair",
-    LINE_BY_LENGTH="straight, but the columns at it may lean", LINE_FILL_KEPT="straight, but the rows inside may bend",
+_LINE_NAMES = dict(LINE_SIDE_BENDS="a joint of two walls would turn", LINE_REPAIR_LOST="slopes lost their repair",
+    LINE_BY_LENGTH="the columns at it may lean", LINE_FILL_KEPT="the rows inside may bend",
     LINE_INNER_EDGE="not on the border of a patch", LINE_PARTIAL_RUN="a part of a straight side", LINE_BRANCHES="the line forks",
     LINE_CLOSED="a ring has no two ends", LINE_ENDS_MEET="both ends lie at one place", LINE_END_FREE="an end has no fixed place",
     LINE_SIDE_FREE="a side beside it has no fixed place", LINE_JOINTS_OUT_OF_ORDER="two joints on it would change places",
@@ -396,7 +396,8 @@ def _lines(read, mesh, plan, result, word, torn=()):
         aside = not _LINE_STANDS.issuperset(name.split()) and any({*ids} <= x for x in lines)
         notes.setdefault(name + " on one side" * aside, {}).update((x, None) for x in ids if x in wrong or not wrong)
     notes = [f"{name} {', '.join([*ids][:5])}{f' +{len(ids) - 5} more' * (len(ids) > 5)}: "
-             + "; ".join(_LINE_NAMES[x] for x in name.split() if x in _LINE_NAMES) for name, ids in notes.items() if ids]
+             + "straight, but " * _LINE_STANDS.issuperset(name.split()) + "; ".join(_LINE_NAMES[x] for x in name.split() if x in _LINE_NAMES)
+             for name, ids in notes.items() if ids]
     if wrong:
         raise ValueError(" | ".join([*torn, *notes]))
     changed = f", a joint {joint:+.1f}%" if round(joint, 1) else ""
