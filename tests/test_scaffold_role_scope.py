@@ -280,6 +280,23 @@ def test_a_shared_rail_cannot_let_an_inferred_neighbour_replace_the_artist(host,
     assert part.cuts == {9} and part.boundary == {0, 7, 8, 10, 11}
 
 
+@pytest.mark.parametrize("ends", [((0, 3), (0, 9)), ((3, 0), (0, 9)), ((3, 0), (9, 0))])
+def test_two_strips_end_to_end_stand_or_fall_together(host, ends):
+    """The seam of the artist between them is an end of both, with no junction there."""
+    uv, ctx, roles, read = host
+    mesh = ctx.active_object.data
+    mesh.loops[mesh.polygons[2].loop_indices[0]].edge_index = 0
+    t = roles.split.topology
+    rows = zip(((1,), (6,)), ((2,), (8,)), ends)
+    t = replace(t, rails=tuple(("OPEN", a, b, (start,), (end,)) for a, b, (start, end) in rows))
+    read.return_value = replace(roles, split=replace(roles.split, topology=t))
+    part, inferred, warnings = uv.with_bevel_roles(ctx, lambda *args: args)
+    assert (part, inferred, warnings) == (read.return_value, True, [])
+    review = scaffold_bevel.RoleReview(mesh, part)
+    assert review.groups == [({0, 1}, {0, 1})]
+    assert scaffold_bevel._subset(mesh, part, *review.groups[0]).split.topology == t
+
+
 def test_two_inferred_claims_of_one_rail_only_remove_each_other(host):
     uv, ctx, roles, read = host
     mesh = ctx.active_object.data
