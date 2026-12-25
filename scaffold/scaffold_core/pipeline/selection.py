@@ -26,7 +26,7 @@ from scaffold_core.layer_2_geometry.measures import (
     Vector3, cross, dot, length, normalize, polyline_chord_area_vector, scale, signed_dihedral, subtract,
 )
 from scaffold_core.layer_3_relations.model import DihedralKind, PatchAdjacency, PatchQuadLadderReading, RunCornerKind
-from scaffold_core.layer_3_relations.roundoff import angle_kind, angle_match, classify_dihedral, vector_angle
+from scaffold_core.layer_3_relations.roundoff import angle_kind, classify_dihedral, vector_angle
 from scaffold_core.pipeline.bevel_binding import (
     BevelBinding, BevelChainKind, BevelTransition, bevel_chain_roles, bevel_transitions,
 )
@@ -243,9 +243,9 @@ def _around(
 
 def _holes(
     context: PipelineContext,
-) -> list[tuple[BoundaryLoopId, Vector3, float, list[tuple[PatchChainId, SourceEdgeId, Vector3 | None, bool]]]]:
-    """The holes of the patches: the outline, the area it goes around, how far it turns, and its edges with the normal of the
-    surface there and whether it lies across the hole. It goes along a window whose reveals are one patch with the wall. Beside a face without
+) -> list[tuple[BoundaryLoopId, Vector3, list[tuple[PatchChainId, SourceEdgeId, Vector3 | None, bool]]]]:
+    """The holes of the patches: the outline, the area it goes around, and its edges with the normal of the surface there and
+    whether it lies across the hole. It goes along a window whose reveals are one patch with the wall. Beside a face without
     area there is no normal.
 
     On the surface an outer outline turns once with its walk, a hole once against it, both rims of a belt not at all, wherever
@@ -263,7 +263,7 @@ def _holes(
             if area and turn < max(0., *turns.values()) - pi:
                 sides = [(use, segment.source_edge_id, None if segment.source_edge_id in flat else normal)
                          for use, segment, _, normal in edges[loop]]
-                holes.append((loop, area, turn, [(*side, bool(side[2]) and _through(side[2], area)[1] is False) for side in sides]))
+                holes.append((loop, area, [(*side, bool(side[2]) and _through(side[2], area)[1] is False) for side in sides]))
     return holes
 
 
@@ -324,7 +324,7 @@ def reveals(
         return any(_through(side, area)[1] is not False for face, (side, _) in zip(
             topology.patches[patch].source_face_ids, facts.patch_facts[patch].face_normals) if face not in thin)
 
-    for loop, area, _, edges in _holes(context) if holes is None else holes:
+    for loop, area, edges in _holes(context) if holes is None else holes:
         wall, met, near, opening, goes_on = topology.loops[loop].patch_id, {}, set(), False, False
         aside = _lean(_turned(area, rows))[0] is RunCornerKind.RIGHT
         for use, edge, normal, across in (side for side in edges if side[2] and wall not in bevels):
@@ -360,11 +360,12 @@ def opening_edges(
     the bevels between them.
 
     unbound: the mesh without the borders laid around its bevels. No patch goes around an opening that one of them runs into,
-    so a hole found there counts too where it turns once, as in a flat wall. An outline over the bevels turns any other way.
+    so a hole found there counts too where the wall looks straight out of it. Out of an outline over the bevels nothing does.
     """
     rims, readings = set(), [(context, binding, _holes(context))]
     if unbound:
-        readings.append((unbound, NO_BEVELS, [hole for hole in _holes(unbound) if angle_match(abs(hole[2] + 2. * pi))]))
+        readings.append((unbound, NO_BEVELS, [(loop, area, edges) for loop, area, edges in _holes(unbound) if any(
+            normal and _through(normal, area) == (RunCornerKind.STRAIGHT, False) for _, _, normal, _ in edges)]))
     for mesh, bevels, holes in readings:
         topology, found = mesh.topology_snapshot, dict.fromkeys(patch.id for patch in reveals(mesh, to_scene, bevels, holes)[0])
         found.update({strip.patch.id: None for strip in bevels.strips for side in (*strip.rail_a, *strip.rail_b)
