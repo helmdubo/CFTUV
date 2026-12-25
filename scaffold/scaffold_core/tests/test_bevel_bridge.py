@@ -361,9 +361,11 @@ def test_under_noise_no_name_and_no_order_decides_which_walls_a_bridge_joins(lev
                     authored_faces=frozenset(map(new.get, roles["authored_faces"])))
         plan = _plan(mesh, rows)
         assert min(_rails(plan)) == 1
-        answers.add(frozenset(frozenset(f for f in quilt if f.startswith("wall")) for quilt in _quilts(plan, was)))
-    walls, = answers
-    assert 1 < len(walls) <= 6
+        off = {note.split()[1] for note in plan.notes if note.endswith(" RAIL_OFF_ITS_WALL")}
+        answers.add((frozenset(frozenset(f for f in quilt if f.startswith("wall")) for quilt in _quilts(plan, was)),
+                     frozenset(was[f] for patch in off for f in plan.context.topology_snapshot.patches[patch].source_face_ids)))
+    (walls, off), = answers
+    assert 1 < len(walls) <= 6 and off
 
 
 # --------------------------------------------------------------------------- no room
