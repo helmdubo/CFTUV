@@ -44,4 +44,3 @@
 ## Гейты
 
 - ACTIVE · straighten-keep-u · ветка claude/gate-straighten-keep-u · gates/straighten-keep-u.md · Straighten Edges не двигает вершины вдоль прямой
-- NEXT · detach-exact · ветка claude/gate-detach-exact · gates/detach-exact.md · Detach отделяет ровно выделенное, и полосу, и узел фаски
