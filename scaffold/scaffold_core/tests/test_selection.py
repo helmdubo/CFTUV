@@ -913,14 +913,11 @@ def _mullion():
     full = [(x, y, z) for x in range(5) for y in range(2) for z in range(3) if z != 1 or x in (0, 4) or (x, y) == (2, 0)]
     names = {1: ("wall", "post", "back"), 2: ("foot", "sill", "head", "top"), 0: ("end", "left", "post", "post", "right", "end")}
     faces = []
-    for cell in full:
-        for axis, step in ((a, s) for a in range(3) for s in (0, 1)):
-            beside = tuple(c + (2 * step - 1) * (i == axis) for i, c in enumerate(cell))
-            if beside in full:
-                continue
+    for cell, axis, step in ((c, a, k) for c in full for a in range(3) for k in (0, 1)):
+        if tuple(c + (2 * step - 1) * (i == axis) for i, c in enumerate(cell)) not in full:
             a, b = (axis + 1) % 3, (axis + 2) % 3
             corner = lambda u, v: tuple(lines[i][cell[i] + {axis: step, a: u, b: v}[i]] for i in range(3))
-            label = f"{names[axis][cell[axis] + step]}{cell[0] + step}" if axis == 0 else names[axis][cell[axis] + step]
+            label = names[axis][cell[axis] + step] + (str(cell[0] + step) if axis == 0 else "")
             faces.append(([corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1)][::2 * step - 1], label))
     return _named(faces)
 
