@@ -27,7 +27,7 @@
 1. `bevel-whole` — фаски читаются целиком (PR #105) и `bevel-bridge` — мост через фаску (PR #106), оба закрыты;
 2. `bevel-exclude` — исключённая полоса не портит соседей, закрыт (PR #107); режет ли U по найденной фаске без шва художника, решает владелец, до его слова — нет;
 3. `bevel-one-refusal` — отказ снимает одну полосу, а не группу и не объект;
-4. `bevel-pick` — Pick и Detach берут одну полосу без Seam Bevel.
+4. `bevel-pick` — Pick и Detach берут одну полосу без Seam Bevel, закрыт (PR #108).
 Не делать без поля: память чтения для F9, «Detach одним куском», порог наименьшего угла, конструктор условий.
 
 Рельеф (станции) НЕ удалять без слова владельца: он держит `facade_ground_floor.blend`, `ext_decor_bottom_lod_00`. Без станций ряды у швов
@@ -46,4 +46,3 @@
 - `tools/blender_scaffold_facade.py` и `blender_scaffold_variants.py`: KeyError на квилте из плоских граней (на самом фасаде первый зелёный).
 
 ## Гейты
-- NEXT · bevel-pick · ветка claude/gate-bevel-pick · gates/bevel-pick.md · Pick и Detach берут одну полосу фаски без Seam Bevel
