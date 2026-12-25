@@ -15,7 +15,7 @@ file when a gate closes. A test holds it to 60 lines.
 
 ## For the user to look at
 
-- PR #97, Select: Corners (Edit Mode): the edges of all outer or inner, upright or level corners at the seams; F9 changes the kind, Shift adds. On a house with bevels (`2.002`) twice as many until gate corners-bevel. Scene: D:/CFTUV-work/selection/select-corners/look/corners.blend.
+- PR #97 and #101, Select: Corners (Edit Mode): the edges of all outer or inner, upright or level corners at the seams; F9 changes the kind, Shift adds. Edges: Beveled takes the corners cut off by a bevel, by its faces. Scene: D:/CFTUV-work/selection/corners-bevel/look/corners_bevel.blend.
 - PR #89 and #100, Pick Patch, Detach Patch, Attach Patch (Edit Mode): exactly the selection lies in its own quilt, moved with G, a bevel strip or a junction too; U and S keep it apart until Attach. A junction without a place is named. Scene: D:/CFTUV-work/selection/detach-exact/look/detach.blend.
 - PR #88, Straighten Edges (Edit Mode): the selected top of a wall is one straight line, the sides stand. On the three scenes 83 of 116 uneven sides, the others are refused by name. Scene: D:/CFTUV-work/straighten-chain/look/straighten.blend.
 - PR #87, switches Walls Apart and Cut Inner Corners under Keep Texel Density. After a switch there and back a roof stays beside its walls; Ctrl+Z returns the old layout. Scene: E:/CFTUV-builds/2026-12-22/filter-switches/look/switches.blend.
