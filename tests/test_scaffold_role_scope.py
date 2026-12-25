@@ -1,6 +1,6 @@
 """Only a speculative, disconnected role network may lose its virtual seams."""
 
-from dataclasses import replace
+from dataclasses import make_dataclass, replace
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, call, create_autospec
 
@@ -23,7 +23,7 @@ def test_graph_trace_keeps_height_outcomes_for_every_quilt():
 def host(monkeypatch):
     import bpy
 
-    monkeypatch.setattr(bpy, "props", NS(BoolProperty=Mock()), raising=False)
+    monkeypatch.setattr(bpy, "props", NS(BoolProperty=Mock(), EnumProperty=Mock()), raising=False)
     monkeypatch.setattr(bpy, "types", NS(Operator=object), raising=False)
     from cftuv import scaffold_uv_operator as uv
 
@@ -161,6 +161,62 @@ def test_without_roles_the_mesh_is_read_once_and_without_face_strength(host):
     read.side_effect = RuntimeError("BEVEL_NATIVE_BROKEN")
     with pytest.raises(RuntimeError, match="BEVEL_NATIVE_BROKEN"):
         uv.with_bevel_roles(ctx, Mock())
+
+
+def _record(**fields):
+    """A record of the core: `replace` answers it with a copy."""
+    return make_dataclass("Record", fields)(**fields)
+
+
+@pytest.mark.parametrize("confirmed, refused, laid", [
+    ({}, (), [range(12)]), ({}, ("f0",), [range(12), range(6, 12)]), ({}, ("f0", "f2"), [range(12), ()]),
+    ({0: 1}, ("f0",), [range(12), ()]), ({0: 2}, (), [()]),
+], ids=("bound", "one is refused", "all are refused", "a marked one is refused", "a mark on no such bevel"))
+def test_select_corners_binds_the_bevels_and_asks_nothing_about_joins(host, confirmed, refused, laid):
+    """The whole mesh is read, also a part of it that Unwrap refuses. A refused bevel leaves no border in the last reading."""
+    from cftuv import scaffold_corners as corners
+
+    uv, ctx, roles, read = host
+    read.return_value = replace(roles, overrides=confirmed)
+    faces = dict.fromkeys(f"f{i}" for i in range(5))
+    mesh = _record(edges=dict.fromkeys(f"e{i}" for i in range(15)), faces=faces, selected_face_ids=("f4",), marks=())
+    blocked = NS(has_blocking=True, diagnostics=(NS(severity="BLOCKING", code="CLOSED", message="a part without seams"),))
+
+    def topology(source):
+        return _record(source_snapshot=source, topology_snapshot=NS(patches={}), geometry_facts=NS(chain_facts={}),
+                       relation_snapshot=None, bound_bevel_roles=(), diagnostics=blocked)
+
+    def bind(base, *, strips, **_):
+        if any(frozenset({f}) in strips for f in refused):
+            raise ValueError("BEVEL_BIND_PATCH_SPLIT")
+        return NS(strips=strips, junctions=(), contacts=(), feature_roles=())
+
+    api = uv.bridge._scaffold(bevels=True)  # the names and the signatures are those of the core
+    vars(api).update(read=Mock(return_value=mesh), bevel_index=Mock(), bind_bevels=bind, prepare_quilts=Mock(),
+                     passes=create_autospec(api.passes), corners=create_autospec(api.corners, return_value=()),
+                     bevel_corners=create_autospec(api.bevel_corners, return_value=()),
+                     adjacencies=create_autospec(api.adjacencies, return_value=("adjacencies",)),
+                     ladders=create_autospec(api.ladders, return_value=("ladders",)))
+    api.passes.run_pass_0.side_effect = topology
+    obj = ctx.active_object
+    obj.name, obj.matrix_world = "shape", NS(to_3x3=lambda: NS(determinant=lambda: 1.))
+
+    rows, unread, notes = corners._read(api, obj)
+    assert (rows, unread) == ([], 2) and notes == ([f"shape: no bevel is read, {why}" for why in (
+        "BEVEL_BIND_AUTHORED_ROLE face=0" if not refused else "BEVEL_BIND_PATCH_SPLIT",)] if confirmed else [])
+    read.assert_called_once_with(obj)
+    api.read.assert_called_once()
+    sources = [c.args[0] for c in api.passes.run_pass_0.call_args_list]
+    assert [{int(m.target_id[1:]) for m in source.marks} for source in sources] == [set(edges) for edges in laid]
+    assert all(source.selected_face_ids == tuple(faces) for source in sources)
+    assert api.corners.call_args == api.bevel_corners.call_args  # one reading and the bevels bound on it
+    assert [b.strips for b in api.corners.call_args.args[2:]] == [tuple(
+        frozenset({f}) for f in ("f0", "f2") if f not in refused)] * bool(laid[-1])
+    assert api.corners.call_args.args[0].source_snapshot is sources[-1]
+    assert vars(api.corners.call_args.args[0].relation_snapshot) == {  # a reader of another relation fails, it is not empty
+        "patch_adjacencies": ("adjacencies",), "patch_quad_ladder_relations": ("ladders",)}
+    for joins in (api.passes.prepare_inferred_joins, api.passes.run_pass_1_relations, api.prepare_quilts):
+        joins.assert_not_called()
 
 
 def test_only_unmarked_automatic_queries_can_request_an_original_seam_network(host):

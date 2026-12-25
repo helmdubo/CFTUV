@@ -1,5 +1,7 @@
-"""Run in an empty background Blender. Select Corners: which edges it selects, and that nothing else changes (G0 DD-59)."""
+"""Run in an empty background Blender. Select Corners: which edges and which bevels it selects, and that nothing else
+changes (G0 DD-59)."""
 
+from collections import Counter
 from math import radians, tan
 from pathlib import Path
 import sys
@@ -11,10 +13,11 @@ import bpy
 from mathutils import Matrix, Vector
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_bevel_select_faces import _modifier_bevel
 from test_scaffold_apart_word import activate, press, say
 from test_scaffold_detach import edit, leave, same, state
 import cftuv
-from cftuv import scaffold_corners as corners
+from cftuv import bevel_native, scaffold_corners as corners, scaffold_overlay as overlay
 
 BOX = [(x, y, z) for z in (0., 1.) for x, y in ((0., 0.), (1., 0.), (1., 1.), (0., 1.))]
 FACES = [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
@@ -26,6 +29,9 @@ LIES = Matrix.Translation((40., -30., 5.)) @ Matrix.Rotation(1., 4, (1., 2., 3.)
 CUBES = [(x, y, z) for z in (0., 1.) for x, y in ((0, 0), (1, 0), (1, 1), (0, 1), (2, 1), (2, 2), (1, 2))]
 CUBE_FACES = [(0, 3, 2, 1), (7, 8, 9, 10), (0, 1, 8, 7), (1, 2, 9, 8), (2, 3, 10, 9), (3, 0, 7, 10),
               (2, 6, 5, 4), (9, 11, 12, 13), (2, 4, 11, 9), (4, 5, 12, 11), (5, 6, 13, 12), (6, 2, 9, 13)]
+# A house in plan: five outer corners and the inner one at (.6, .6). It is 2 high.
+PLAN = [(0., 0.), (2., 0.), (2., .6), (.6, .6), (.6, 2.), (0., 2.)]
+HOUSE = {("OUTER", "VERTICAL"): 5, ("INNER", "VERTICAL"): 1, ("OUTER", "HORIZONTAL"): 12, ("INNER", "HORIZONTAL"): 0}
 TEE = [(x, y, z) for z in (0., 1.) for x, y in ((0, 0), (1, 0), (1, 1), (2, 0))]
 
 
@@ -50,18 +56,74 @@ def picked(obj):
     return {tuple(sorted(v.index for v in edge.verts)) for edge in bm.edges if edge.select}
 
 
+def house(segments=0, matrix=STANDS, strength="FSTR_NONE", seams=lambda edge, sides: False):
+    """The house as `shape` stands in the scene, with every edge beveled in so many segments. `sides`: the bevel or the wall
+    on each side of an edge."""
+    if not segments:
+        faces = [(5, 4, 3, 2, 1, 0), (6, 7, 8, 9, 10, 11), *((i, (i + 1) % 6, (i + 1) % 6 + 6, i + 6) for i in range(6))]
+        return shape([face[::-1] for face in faces] if matrix.is_negative else faces, matrix=matrix,
+                     points=[(x, y, z) for z in (0., 2.) for x, y in PLAN])
+    obj = _modifier_bevel("house", "lprofile", segments, strength)
+    obj.data.transform(matrix.inverted())
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    if bm.calc_volume(signed=True) < 0.:  # a mirrored object shows an ordinary mesh
+        bmesh.ops.reverse_faces(bm, faces=bm.faces)
+    for edge in bm.edges:
+        edge.seam = seams(edge, sorted(face.material_index for face in edge.link_faces))
+    bm.to_mesh(obj.data)
+    bm.free()
+    obj.matrix_world = matrix
+    bpy.context.view_layer.update()
+    return obj
+
+
+def bevels(obj, side, direction):
+    """The faces of the bevels at these corners of the house, told by their places in the scene."""
+    found = set()
+    for face in obj.data.polygons:
+        x, y, z = obj.matrix_world @ face.center
+        corner = next((i for i, (a, b) in enumerate(PLAN) if abs(x - a) + abs(y - b) < .2), None)
+        upright, level = corner is not None and .1 < z < 1.9, corner is None and not .1 < z < 1.9
+        if face.material_index and (upright and direction == "VERTICAL" and side == ("INNER" if corner == 3 else "OUTER")
+                                    or level and (side, direction) == ("OUTER", "HORIZONTAL")):
+            found.add(face.index)
+    return found
+
+
+def shown(obj, modes=(False, False, True)):
+    """The selected faces."""
+    assert tuple(bpy.context.tool_settings.mesh_select_mode) == modes
+    return {face.index for face in bmesh.from_edit_mesh(obj.data).faces if face.select}
+
+
 def heard(run):
     """What the operator reports while this runs. It warns of a named mesh and of nothing found."""
     seen, tell = [], corners._select
     with patch.object(corners, "_select", lambda *args: seen.append(tell(*args)) or seen[-1]):
         assert run() == {"FINISHED"}
     status, level = seen[-1]
-    assert level == ("WARNING" if ", 0 edges" in status or "shape" in status else "INFO")
+    quiet = any(f", 0 {kind}" in status for kind in ("edges", "faces"))
+    assert level == ("WARNING" if quiet or "shape" in status or "house" in status else "INFO")
     return status
 
 
-def button(side="OUTER", direction="VERTICAL", **fields):
-    return heard(lambda: bpy.ops.hotspotuv.select_corners("EXEC_DEFAULT", True, side=side, direction=direction, **fields))
+def answer(n, side, direction, picked, more="", edges="SHARP"):
+    """What is said of so many corners of this kind."""
+    kind, other = ("edge", "Beveled") if edges == "SHARP" else ("face", "Sharp")
+    return (f"{n} {side.lower()} {direction.lower()} corner{'s' * (n != 1)}, {picked} {kind}{'s' * (picked != 1)}"
+            + (f" | {more} more with Edges: {other}" if more else ""))
+
+
+def refused(n):
+    """What is said of so many bevels that were found and not read."""
+    return "" if not n else (f" | {n} bevels not read: their seams answer as Sharp" if n > 1 else
+                             " | 1 bevel not read: its seams answer as Sharp")
+
+
+def button(side="OUTER", direction="VERTICAL", edges="SHARP", **fields):
+    return heard(lambda: bpy.ops.hotspotuv.select_corners(
+        "EXEC_DEFAULT", True, side=side, direction=direction, edges=edges, **fields))
 
 
 def repeat(**fields):
@@ -125,16 +187,18 @@ def what_is_left_out():
         (shape(turned), "2 outer vertical corners, 2 edges" + left + "4 not measured", {(2, 6), (3, 7)}),
         (shape(FACES[2:], lambda a, b: (a, b) == (0, 4)), nothing + left + "1 inside one patch", set()),
         (shape(floor, lambda a, b: (a, b) in ((3, 7), (2, 3))), nothing + left + "2 inside one patch", set()),
-        (shape(two, lambda a, b: a < 8, apart), "4 outer vertical corners, 4 edges", UPRIGHT),
+        (shape(two, lambda a, b: a < 8, apart), "4 outer vertical corners, 4 edges | shape: closed parts without seams: 1",
+         UPRIGHT),
         (shape([(0, 1, 5, 4), (1, 3, 7, 5), (1, 2, 6, 5)], points=TEE), nothing + left + "1 not measured", set()),
         (shape(CUBE_FACES, points=CUBES), "6 outer vertical corners, 6 edges" + left + "1 not measured",
          {(0, 7), (1, 8), (3, 10), (4, 11), (5, 12), (6, 13)}),
         (shape(CUBE_FACES, lambda a, b: (a, b) == (2, 9), CUBES), nothing + left + "1 not measured", set()),
+        (shape([]), nothing + " | shape has no seams", set()),
         # The welded edge parts two patches here without a seam of its own.
         (shape(CUBE_FACES, lambda a, b: (a, b) in ((1, 2), (1, 8), (8, 9)), CUBES), "1 outer vertical corner, 1 edge", {(1, 8)}),
     ):
         edit(obj, [])
-        assert button() == said and picked(obj) == edges
+        assert button() == said.replace("shape", obj.name) and picked(obj) == edges
         if "inclined" in said:  # they are the corners of the side asked, no more
             assert button(side="INNER") == "0 inner vertical corners, 0 edges"
         leave()
@@ -159,8 +223,209 @@ def mirrored_and_stretched():
     leave()
 
 
+def a_bevel_is_one_corner():
+    """The house with bevels has the corners of the house without them, wherever its mesh lies, mirrored or stretched. Its
+    seams, if there are any, are no corners of their own."""
+    mirrored = LIES @ Matrix.Diagonal((-1., 1., 1., 1.))
+    stretched = Matrix.Translation((40., 0., 0.)) @ Matrix.Diagonal((1., 1.5, .5, 1.))
+    for matrix in (STANDS, LIES, mirrored, stretched):
+        sharp = house(matrix=matrix)
+        edit(sharp, [])
+        for kind, n in HOUSE.items():
+            assert button(*kind) == answer(n, *kind, n)
+            assert button(*kind, edges="BEVELED") == answer(0, *kind, 0, n, "BEVELED") and shown(sharp) == set()
+        leave()
+        for segments, seams in ((1, True), (3, True), (3, False)):
+            obj = house(segments, matrix, seams=lambda edge, sides: seams and sides == [0, 1])
+            edit(obj, [3], mode="EDGE")
+            for kind, n in HOUSE.items():
+                assert button(*kind) == answer(0, *kind, 0, n) + f" | {obj.name} has no seams" * (not seams)
+                assert picked(obj) == set()
+                assert button(*kind, edges="BEVELED") == answer(n, *kind, n * segments, edges="BEVELED")
+                assert shown(obj) == bevels(obj, *kind) and len(shown(obj)) == n * segments
+            leave()
+
+
+def grounded(plan):
+    """A house as it stands on the ground: the upright edges and those of the roof are beveled, the floor is not, and it has no
+    seam."""
+    n = len(plan)
+    obj = shape([tuple(range(n))[::-1], tuple(range(n, 2 * n)), *((i, (i + 1) % n, (i + 1) % n + n, i + n) for i in range(n))],
+                lambda a, b: False, [(x, y, z) for z in (0., 2.) for x, y in plan])
+    for name in ("Wall", "Bevel"):
+        obj.data.materials.append(bpy.data.materials.new(name))
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    bmesh.ops.bevel(bm, geom=[e for e in bm.edges if any(v.co.z > 1. for v in e.verts)], offset=.08, offset_type="OFFSET",
+                    segments=1, profile=.5, affect="EDGES", material=1)
+    bm.to_mesh(obj.data)
+    bm.free()
+    return obj
+
+
+def a_house_on_the_ground():
+    """Each wall goes on into the floor around the lower ends of its bevels. Unwrap can sew no such bevel, and it is a corner
+    all the same."""
+    for plan, inner in (([(0., 0.), (2., 0.), (2., 2.), (0., 2.)], 0), (PLAN, 1)):
+        obj, n = grounded(plan), len(plan)
+        edit(obj, [])
+        for kind, count in ((("OUTER", "VERTICAL"), n - inner), (("INNER", "VERTICAL"), inner), (("OUTER", "HORIZONTAL"), n)):
+            assert button(*kind) == answer(0, *kind, 0, count) + f" | {obj.name} has no seams"
+            assert button(*kind, "BEVELED") == answer(count, *kind, count, edges="BEVELED")
+            assert len(shown(obj)) == count and all(obj.data.polygons[i].material_index for i in shown(obj))
+        leave()
+
+
+def a_leaning_bevel():
+    """It is said of the bevels alone, and only where they are asked for."""
+    obj = house(1, **RAILS)
+    obj.matrix_world = Matrix.Rotation(radians(30.), 4, "X")
+    edit(obj, [])
+    for (side, direction), n, inclined in ((("OUTER", "VERTICAL"), 0, 11), (("OUTER", "HORIZONTAL"), 6, 11),
+                                           (("INNER", "VERTICAL"), 0, 1)):
+        assert button(side, direction) == answer(0, side, direction, 0, n)
+        assert button(side, direction, "BEVELED") == (answer(n, side, direction, n, edges="BEVELED")
+                                                      + f" | Faces not selected: {inclined} inclined {side.lower()}")
+    leave()
+
+
+RAILS = {"seams": lambda edge, sides: sides == [0, 1]}  # a seam on each side of every bevel
+
+
+def what_is_not_read():
+    """A bevel that is refused, by the program or because of a mark of the user, is counted, and the seams answer as they do
+    in a mesh where no bevel is looked for."""
+    along = [(x, y, z) for z in (0., 1.) for x, y in ((.1, 0.), (.9, 0.), (1., .1), (1., .9), (.9, 1.), (.1, 1.), (0., .9), (0., .1))]
+    post = [tuple(range(8))[::-1], tuple(range(8, 16)), *((i, (i + 1) % 8, (i + 1) % 8 + 8, i + 8) for i in range(8))]
+    bevel = [2 + i for i in (1, 3, 5, 7)]
+
+    def middle(edge, sides):
+        """The line along the middle of the bevel at (0, 0): the bevel of two patches is refused with its whole house."""
+        a, b = (v.co for v in edge.verts)
+        return sides == [1, 1] and (a - b).length > 1. and max(a.x, a.y, b.x, b.y) < .1
+
+    # The bevels of a post with flat ends touch no junction: they are read when the user calls them strips.
+    for obj, marked, sharp, beveled, unread, why in (
+        (shape(post, points=along), (), 8, 0, 4, ""),
+        (shape(post, points=along), bevel, 0, 4, 0, ""),
+        (house(2, seams=middle), (), 0, 0, 18, ""),
+        (shape(), [3], 4, 0, 1, "BEVEL_BIND_RAILS"),
+    ):
+        edit(obj, marked, mode="FACE")
+        if marked:
+            assert bpy.ops.hotspotuv.bevel_role(role="STRIP") == {"FINISHED"}
+        said = button().split(f" | {obj.name}: no bevel is read, ")
+        edges = picked(obj)
+        assert said[0] == (answer(sharp, "OUTER", "VERTICAL", sharp, beveled) + refused(unread)
+                           + " | Edges not selected: 1 inside one patch" * (unread == 18))
+        assert [text.startswith(why) for text in said[1:]] == [True] * bool(why)
+        assert button(edges="BEVELED").startswith(answer(beveled, "OUTER", "VERTICAL", beveled, sharp, "BEVELED"))
+        assert shown(obj) == set(bevel if beveled else ())
+        with patch.object(bevel_native, "whole_mesh_roles", side_effect=RuntimeError("BEVEL_NATIVE_UNAVAILABLE")):
+            seen, tell = [], corners._select
+            with patch.object(corners, "_select", lambda *args: seen.append(tell(*args)) or seen[-1]):
+                bpy.ops.hotspotuv.select_corners("EXEC_DEFAULT", True, side="OUTER", direction="VERTICAL", edges="SHARP")
+        assert seen[0][0].endswith(" | Bevel detection unavailable") and seen[0][1] == "WARNING"
+        assert beveled or picked(obj) == edges
+        leave()
+
+
+def a_bevel_without_two_walls():
+    """The house has no roof: the bevels around it, strips by the word of the user, stand at one wall. No corner is read
+    there, and that is said. Their seams are no corners either, and nothing says they are."""
+    obj = house(1, **RAILS)
+    edit(obj, [face.index for face in obj.data.polygons if face.center.z > 1.99], mode="FACE")
+    bpy.ops.mesh.delete(type="FACE")
+    leave()
+    edit(obj, [face.index for face in obj.data.polygons if face.center.z > 1.9 and len(face.vertices) == 4], mode="FACE")
+    assert bpy.ops.hotspotuv.bevel_role(role="STRIP") == {"FINISHED"}
+    assert button("OUTER", "HORIZONTAL") == answer(0, "OUTER", "HORIZONTAL", 0, 6) + " | 6 bevels not read"
+    assert button("OUTER", "HORIZONTAL", "BEVELED") == (answer(6, "OUTER", "HORIZONTAL", 6, edges="BEVELED")
+                                                        + " | 6 bevels not read")
+    leave()
+
+
+def one_refused_beside_another():
+    """Two houses in one mesh, the bevel of one is cut along its middle. The other one is read, and the borders laid around
+    the refused bevels are gone: the seam lies inside one patch, as it does without them."""
+    first, second = house(2, **RAILS), house(2)
+    bm = bmesh.new()
+    bm.from_mesh(first.data)
+    known = len(bm.faces)
+    second.data.transform(Matrix.Translation((5., 0., 0.)))
+    bm.from_mesh(second.data)
+    for edge in bm.edges:
+        a, b = (v.co - Vector((5., 0., 0.)) for v in edge.verts)
+        if abs((a - b).z) > 1. and max(abs(v) for v in (a.x, a.y, b.x, b.y)) < .1 and all(
+                face.material_index for face in edge.link_faces):
+            edge.seam = True
+    bm.to_mesh(first.data)
+    bm.free()
+    edit(first, [])
+    more = refused(18)
+    for kind, n in HOUSE.items():
+        assert button(*kind) == answer(0, *kind, 0, n) + more + " | Edges not selected: 1 inside one patch"
+        assert button(*kind, edges="BEVELED") == answer(n, *kind, 2 * n, edges="BEVELED") + more
+        assert shown(first) == {i for i in bevels(first, *kind) if i < known} and len(shown(first)) == 2 * n
+    leave()
+
+
+def one_after_the_other():
+    """Shift adds faces to edges and edges to faces, and loses nothing. The next press alone starts anew."""
+    obj, sharp = house(1, **RAILS), shape(points=[(x + 5., y, z) for x, y, z in BOX])
+    activate(obj, sharp)
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.select_all(action="DESELECT")
+    assert button(extend=True) == answer(4, "OUTER", "VERTICAL", 4, 5) and picked(sharp) == UPRIGHT
+    assert button(edges="BEVELED", extend=True) == answer(5, "OUTER", "VERTICAL", 5, 4, "BEVELED")
+    both = (False, True, True)
+    assert shown(obj, both) == bevels(obj, "OUTER", "VERTICAL") and shown(sharp, both) == set()
+    assert {tuple(sorted(v.index for v in e.verts)) for e in bmesh.from_edit_mesh(sharp.data).edges if e.select} == UPRIGHT
+    button(edges="BEVELED")
+    assert shown(obj) == bevels(obj, "OUTER", "VERTICAL")
+    assert not any(e.select for e in bmesh.from_edit_mesh(sharp.data).edges)
+    button("INNER", edges="BEVELED", extend=True)
+    button("OUTER", "HORIZONTAL", edges="BEVELED", extend=True)
+    every = {f.index for f in obj.data.polygons if f.material_index and len(f.vertices) == 4}
+    assert shown(obj) == every  # no wall between them
+    leave()
+
+
+def joints(obj):
+    """How many seams of this object the Joints layer of the overlay calls by each corner."""
+    activate(obj)
+    bpy.context.scene.hotspotuv_decal_mesh.uv_mapping_mode = "SCAFFOLD"
+    for layer in ("", "Joints"):
+        assert bpy.ops.hotspotuv.structure_overlay(layer=layer) == {"FINISHED"}
+    said = Counter(text.split(" · ")[0] for text, _, layers in overlay._active.labels if layers == {"Joints"})
+    assert bpy.ops.hotspotuv.structure_overlay(layer="") == {"FINISHED"} and overlay._active is None
+    return said
+
+
+def the_same_words_in_joints():
+    """Both sides of a bevel are called by the corner between the walls."""
+    said, count = joints(house(1, **RAILS)), Counter()
+    for (side, _), n in HOUSE.items():
+        count[side] += 2 * n
+    assert (said["outer 90°"], said["inner 90°"]) == (count["OUTER"], count["INNER"])
+
+
 def hidden():
-    """A hidden edge is not selected and is counted. A hidden wall is still a side of its corners."""
+    """A hidden edge is not selected and is counted. A hidden wall is still a side of its corners, a hidden bevel is still a
+    bevel."""
+    obj = house(3, **RAILS)
+    upright = bevels(obj, "OUTER", "VERTICAL")
+    edit(obj, [min(upright)], mode="FACE")
+    bpy.ops.mesh.hide()
+    assert button() == answer(0, "OUTER", "VERTICAL", 0, 5)
+    assert button(edges="BEVELED") == answer(5, "OUTER", "VERTICAL", 14, edges="BEVELED") + " | Faces not selected: 1 hidden"
+    assert shown(obj) == upright - {min(upright)}
+    leave()
+    obj = house(1, **RAILS)  # a bevel hidden as a whole is not among those another press would show
+    edit(obj, [min(bevels(obj, "OUTER", "VERTICAL"))], mode="FACE")
+    bpy.ops.mesh.hide()
+    assert button() == answer(0, "OUTER", "VERTICAL", 0, 4)
+    leave()
     obj = shape()
     edit(obj, [2, 3], mode="FACE")
     bpy.ops.mesh.hide()
@@ -184,11 +449,16 @@ def several():
     assert [picked(obj) for obj in (first, second, bare, flat)] == [UPRIGHT, set(), set(), everything]
     assert button(side="INNER", extend=True).startswith("4 inner vertical corners, 4 edges | ")
     assert [picked(obj) for obj in (first, second, bare, flat)] == [UPRIGHT, UPRIGHT, set(), everything]
+    with patch.object(bevel_native, "whole_mesh_roles", side_effect=RuntimeError("BEVEL_NATIVE_UNAVAILABLE")):
+        assert button(edges="BEVELED").split(" | ") == [  # each reason once, however many meshes there are
+            "0 outer vertical corners, 0 faces", "4 more with Edges: Sharp", "Bevel detection unavailable",
+            f"{names[flat]} keeps its selected faces: SCAFFOLD_UV_INVALID_TRANSFORM zero scale: the object has no vertical"]
+    assert [len(shown(obj)) for obj in (first, second, bare, flat)] == [0, 0, 0, 6]
     leave()
     edit(flat, [0])
     before = state()
     try:
-        bpy.ops.hotspotuv.select_corners("EXEC_DEFAULT", True)
+        bpy.ops.hotspotuv.select_corners("EXEC_DEFAULT", True, edges="SHARP")
         raise AssertionError("a mesh without a vertical answered")
     except RuntimeError as exc:
         assert f"{names[flat]} keeps its selected edges: SCAFFOLD_UV_INVALID_TRANSFORM" in str(exc)
@@ -196,9 +466,8 @@ def several():
     leave()
 
 
-def nothing_else():
+def nothing_else(obj, chosen, **fields):
     """The UVs, their homes, the words, the seams and every other attribute stay. One Ctrl+Z gives the selection back."""
-    obj = shape()
     say(obj.data, {4: 1})
     for name, kind, domain in (("scaffold_straight", "BOOLEAN", "EDGE"), ("sharp_face", "BOOLEAN", "FACE")):
         obj.data.attributes.new(name, kind, domain).data[2].value = True
@@ -207,10 +476,11 @@ def nothing_else():
     bpy.ops.ed.undo_push(message="Selected")
     kept, before = stored(obj), state()
     assert {"Scaffold", "scaffold_apart", "scaffold_straight", "uv_seam", "position"} <= {name for name, *_ in kept}
-    with patch("scaffold_core.layer_3_relations.build.mesh_lattice", side_effect=AssertionError("a lattice nobody reads")):
-        button()
+    unread, layer = AssertionError("nobody reads it"), "scaffold_core.layer_3_relations.build."
+    with patch(layer + "mesh_lattice", side_effect=unread), patch(layer + "build_patch_chain_shape_relations", side_effect=unread):
+        button(**fields)
     after = state()
-    assert stored(obj) == kept and picked(obj) == UPRIGHT
+    assert stored(obj) == kept and chosen(obj)
     same(after, before, ("picked", "history", "select_mode"))
     assert (after["picked"], after["select_mode"][0]) != (before["picked"], before["select_mode"][0])
     assert after["select_mode"][1:] == before["select_mode"][1:]
@@ -232,6 +502,14 @@ def the_last_operation():
     assert repeat(extend=True).startswith("4 outer") and picked(obj) == UPRIGHT | {(0, 1)}
     assert repeat(extend=False, side="INNER").startswith("0 inner") and picked(obj) == set()
     assert repeat(side="OUTER", direction="HORIZONTAL").startswith("8 outer") and picked(obj) == LEVEL
+    leave()
+    obj = house(1, **RAILS)
+    edit(obj, [])
+    bpy.ops.ed.undo_push(message="Selected")
+    assert button() == answer(0, "OUTER", "VERTICAL", 0, 5) and picked(obj) == set()
+    assert repeat(edges="BEVELED") == answer(5, "OUTER", "VERTICAL", 5, edges="BEVELED")
+    assert shown(obj) == bevels(obj, "OUTER", "VERTICAL")
+    assert repeat(edges="SHARP") == answer(0, "OUTER", "VERTICAL", 0, 5) and picked(obj) == set()
     leave()
 
 
@@ -277,9 +555,18 @@ def run():
     the_kinds()
     what_is_left_out()
     mirrored_and_stretched()
+    a_bevel_is_one_corner()
+    a_house_on_the_ground()
+    a_leaning_bevel()
+    what_is_not_read()
+    a_bevel_without_two_walls()
+    one_refused_beside_another()
+    one_after_the_other()
+    the_same_words_in_joints()
     hidden()
     several()
-    nothing_else()
+    nothing_else(shape(), lambda obj: picked(obj) == UPRIGHT)
+    nothing_else(house(2, **RAILS), lambda obj: shown(obj) == bevels(obj, "OUTER", "VERTICAL"), edges="BEVELED")
     the_last_operation()
     what_a_press_remembers()
     the_panel()

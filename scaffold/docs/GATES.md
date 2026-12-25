@@ -44,3 +44,4 @@
 ## Гейты
 
 - ACTIVE · straighten-keep-u · ветка claude/gate-straighten-keep-u · gates/straighten-keep-u.md · Straighten Edges не двигает вершины вдоль прямой
+- NEXT · corners-bevel · ветка claude/gate-corners-bevel · gates/corners-bevel.md · Select Corners берёт углы через фаску, Joints подписывает градусы

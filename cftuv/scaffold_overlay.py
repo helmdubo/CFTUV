@@ -269,15 +269,36 @@ def _uncertain(obj, base, graph, view):
     return points, +counts
 
 
+def _corner(turns):
+    """The corner at a joint in whole degrees, in the words of Select Corners, from one to the other where it changes."""
+    if not turns or None in turns:
+        return "not measured"
+    low, high = round(degrees(min(turns))), round(degrees(max(turns)))
+    if abs(low) == abs(high) == 180:
+        return "180°"  # two faces back to back, on neither side
+    if low < 0 < high:
+        return f"inner {-low}° to outer {high}°"
+    word, ends = ("outer", (low, high)) if high > 0 else ("inner", (-high, -low))
+    return f"{word} {'–'.join(map(str, dict.fromkeys(ends)))}°" if low or high else "flat"
+
+
+def _side(shape, bends):
+    """The shape of one side of a joint. A curve that bends one way, in whole degrees, is concave or convex."""
+    concave, convex = (round(degrees(bend)) for bend in bends)
+    return "concave" if concave and not convex else "convex" if convex and not concave else shape
+
+
 def _joints(base, joints):
     """Every joint once (joints: inspection.inspect_joints), along its Chain on the edges themselves."""
     vertices, chains = base.source_snapshot.vertices, base.geometry_facts.chain_facts
     points, counts, labels = {key: [] for key in _LAYERS["Joints"]}, Counter(Joints=len(joints)), []
-    for chain, style, caption in joints:
+    for chain, style, turns, sides, why in joints:
         drawn = [Vector(vertices[v].position) for edge in chains[chain].segments
                  for v in (edge.start_source_vertex_id, edge.end_source_vertex_id)]
         points[style].extend(drawn)
         counts[style] += 1
+        shapes = " | ".join(_side(*side) for side in sides)
+        caption = " · ".join(filter(None, (_corner(turns), shapes != "line | line" and shapes, why)))
         labels.append((caption, drawn, frozenset({"Joints"})))
     return points, counts, labels
 
@@ -393,8 +414,11 @@ class _Overlay:
         if layer in ("Joints", "Quilts") and self.accepted is None:
             self.accepted = scaffold_graph.accepted_quilts(context)  # one solve for both
         if layer == "Joints" and layer not in self.counts:
-            _, base, assembly, accepted = self.accepted
-            points, counts, labels = _joints(base, bridge._scaffold(graph=True).joints(base, assembly, accepted))
+            _, base, assembly, plan = self.accepted
+            api, strips = bridge._scaffold(graph=True), plan.structure.bevel_transitions
+            across = [(side.edge_id, turn) for strip, turns in zip(strips, api.bevel_turns(base, strips))
+                      for *pair, (turn, _) in zip(strip.strip.rail_a, strip.strip.rail_b, turns) for side in pair]
+            points, counts, labels = _joints(base, api.joints(base, assembly, plan.accepted, across))
             self.points.update(points)
             self.counts.update(counts)
             self.labels.extend(labels)

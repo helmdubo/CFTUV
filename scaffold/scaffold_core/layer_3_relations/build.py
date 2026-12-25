@@ -51,22 +51,7 @@ def build_relation_snapshot(
     line_lattice is None. Pass 1 always passes it.
     """
 
-    chain_patch_chain_incidence = build_chain_patch_chain_incidence_index(topology)
-    patch_adjacencies: dict[str, PatchAdjacency] = {}
-    for chain_id in topology.chains:
-        uses = chain_patch_chain_incidence.get(chain_id, ())
-        if not is_normal_patch_adjacency(uses):
-            continue
-
-        first_use, second_use = uses
-        adjacency = _build_patch_adjacency(
-            geometry,
-            chain_id,
-            first_use,
-            second_use,
-        )
-        patch_adjacencies[adjacency.id] = adjacency
-
+    patch_adjacencies = build_patch_adjacencies(topology, geometry)
     # Shape evidence has one reader: the per-use chord shortcut of the runs
     # (chain shape Stage B). Nothing else reads it.
     patch_chain_shape_relations, patch_chain_shape_diagnostics = build_patch_chain_shape_relations(
@@ -108,6 +93,18 @@ def build_relation_snapshot(
     # Last, from the records above.
     lattice = mesh_lattice(snapshot, geometry, topology, source)
     return replace(snapshot, line_lattice=lattice, diagnostics=snapshot.diagnostics + lattice.diagnostics)
+
+
+def build_patch_adjacencies(topology: SurfaceModel, geometry: GeometryFactSnapshot) -> dict[str, PatchAdjacency]:
+    """The seam of every two Patches with the fold at each of its edges."""
+    incidence = build_chain_patch_chain_incidence_index(topology)
+    adjacencies = {}
+    for chain_id in topology.chains:
+        uses = incidence.get(chain_id, ())
+        if is_normal_patch_adjacency(uses):
+            adjacency = _build_patch_adjacency(geometry, chain_id, *uses)
+            adjacencies[adjacency.id] = adjacency
+    return adjacencies
 
 
 def is_normal_patch_adjacency(uses: tuple[PatchChain, ...]) -> bool:
