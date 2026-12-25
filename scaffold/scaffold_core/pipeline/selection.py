@@ -2,8 +2,9 @@
 Layer: pipeline
 
 Rules:
-- The answer to a question of the user: which corners at the seams are outer or inner, upright or level, and which faces
-  look up, down, aside or are slopes. Read from Layers 1-3 and the bound bevels for a command that selects; stored nowhere.
+- The answer to a question of the user: which corners at the seams are outer or inner, upright or level, which faces look
+  up, down, aside or are slopes, which free edges are the top or the bottom of a surface. Read from Layers 1-3 and the
+  bound bevels for a command that selects; stored nowhere.
 - No cut, quilt, pin or UV depends on it: no module of the core imports this one.
 - Each edge of a seam answers for itself: what is not measured says so; an edge of three or more faces is the command's
   to name. A corner cut off by a bevel answers by the pairs of opposite edges of the strip, its seams are no corners.
@@ -14,8 +15,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 from itertools import groupby
 
-from scaffold_core.ids import SourceFaceId
+from scaffold_core.ids import SourceEdgeId, SourceFaceId
 from scaffold_core.layer_0_source.marks import SourceMarkKind
+from scaffold_core.layer_1_topology.build import selected_edge_incidence
 from scaffold_core.layer_2_geometry.measures import Vector3, cross, dot, normalize, scale, signed_dihedral, subtract
 from scaffold_core.layer_3_relations.model import DihedralKind, PatchAdjacency, PatchQuadLadderReading, RunCornerKind
 from scaffold_core.layer_3_relations.roundoff import angle_kind, classify_dihedral, vector_angle
@@ -27,10 +29,15 @@ from scaffold_core.pipeline.context import PipelineContext
 NO_BEVELS = BevelBinding((), (), ())
 
 
-def _lean(direction: Vector3, to_scene: Sequence[Vector3]) -> tuple[RunCornerKind | None, bool | None]:
+def _turned(direction: Vector3, rows: Sequence[Vector3]) -> Vector3:
+    x, y, z = rows
+    return dot(x, direction), dot(y, direction), dot(z, direction)
+
+
+def _lean(direction: Vector3) -> tuple[RunCornerKind | None, bool | None]:
     """How a direction stands in the scene: STRAIGHT along the vertical, RIGHT across it, OTHER inclined, None no direction.
     And whether it points up; across the vertical it does neither."""
-    x, y, z = (dot(row, direction) for row in to_scene)
+    x, y, z = direction
     angle = vector_angle((x, y, -abs(z)), (0., 0., 1.))  # pi / 2 to pi
     lean = None if angle is None else angle_kind(angle)
     return lean, None if lean in (None, RunCornerKind.RIGHT) else z > 0.
@@ -38,7 +45,7 @@ def _lean(direction: Vector3, to_scene: Sequence[Vector3]) -> tuple[RunCornerKin
 
 def _answer(turn: float | None, error: float, direction: Vector3, to_scene: Sequence[Vector3]):
     """(fold, lean) of one edge or one pair, see `seam_corners`."""
-    return DihedralKind.UNDEFINED if turn is None else classify_dihedral(turn, error), _lean(direction, to_scene)[0]
+    return DihedralKind.UNDEFINED if turn is None else classify_dihedral(turn, error), _lean(_turned(direction, to_scene))[0]
 
 
 def _rows(answers: Sequence, closed: bool) -> list[tuple[tuple, tuple[int, ...]]]:
@@ -144,6 +151,31 @@ def face_sides(
     """
     bevels = {patch.id for patch in (*(strip.patch for strip in binding.strips), *binding.joined_junctions)}
     rows = _normals_to_scene(to_scene)
-    return tuple((*_lean(normal, rows), face) for patch in context.topology_snapshot.patches.values() if patch.id not in bevels
+    return tuple((*_lean(_turned(normal, rows)), face) for patch in context.topology_snapshot.patches.values() if patch.id not in bevels
                  for face, (normal, _) in zip(
                      patch.source_face_ids, context.geometry_facts.patch_facts[patch.id].face_normals, strict=True))
+
+
+def free_borders(
+    context: PipelineContext, to_scene: Sequence[Vector3],
+) -> tuple[tuple[RunCornerKind | None, bool | None, SourceEdgeId], ...]:
+    """The edges with one face, as they stand in the scene: (lean, top, edge). A bank of a slit has two faces.
+
+    A level edge is a top where the surface goes down from it, no top where it goes up, None where the surface is level. A
+    level edge of a face without area is not measured, as an edge without length is not: (None, None).
+    """
+    faces = selected_edge_incidence(context.source_snapshot, tuple(context.source_snapshot.faces))
+    facts, found = context.geometry_facts, []
+    for use in context.topology_snapshot.patch_chains.values():
+        normals = facts.patch_chain_facts[use.id].segment_side_normals
+        for segment, normal in zip(facts.chain_facts[use.chain_id].segments, normals, strict=True):
+            if len(faces[segment.source_edge_id]) != 1:
+                continue
+            edge = _turned(segment.direction, to_scene)
+            lean, top = _lean(edge)[0], None
+            if lean is RunCornerKind.RIGHT:  # the walk of a use has the surface on its left
+                into = cross(normal or (0., 0., 0.), scale(segment.direction, use.orientation_sign))
+                surface, up = _lean(cross(edge, cross(_turned(into, to_scene), edge)))  # square to the edge
+                lean, top = lean if surface else None, None if up is None else not up
+            found.append((lean, top, segment.source_edge_id))
+    return tuple(found)

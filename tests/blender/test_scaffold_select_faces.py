@@ -1,5 +1,5 @@
-"""Run in an empty background Blender. Select Faces: which faces it selects, what it says of the others, and that nothing
-else changes (G0 DD-59)."""
+"""Run in an empty background Blender. Select Faces and Select Borders: what they select, what they say of the rest, and
+that nothing else changes (G0 DD-59)."""
 
 from math import atan2, degrees, hypot, radians
 from pathlib import Path
@@ -23,10 +23,10 @@ MIRRORED = LIES @ Matrix.Diagonal((-1., 1., 1., 1.))
 STRETCHED = Matrix.Translation((40., 0., 0.)) @ Matrix.Rotation(.7, 4, "Z") @ Matrix.Diagonal((1., 2., .1, 1.))
 
 
-def heard(name, run):
+def heard(run):
     """What the operator reports while this runs, without its level: it warns of a named mesh and of nothing found."""
-    seen, tell = [], getattr(corners, name)
-    with patch.object(corners, name, lambda *args: seen.append(tell(*args)) or seen[-1]):
+    seen, tell = [], corners._select_sides
+    with patch.object(corners, "_select_sides", lambda *args: seen.append(tell(*args)) or seen[-1]):
         assert run() == {"FINISHED"}
     status, level = seen[-1]
     assert level == ("WARNING" if ": 0 " in status or "shape" in status or "house" in status else "INFO"), (status, level)
@@ -34,7 +34,11 @@ def heard(name, run):
 
 
 def faces(facing="UP", **fields):
-    return heard("_select_faces", lambda: bpy.ops.hotspotuv.select_faces("EXEC_DEFAULT", True, facing=facing, **fields))
+    return heard(lambda: bpy.ops.hotspotuv.select_faces("EXEC_DEFAULT", True, facing=facing, **fields))
+
+
+def borders(side="TOP", **fields):
+    return heard(lambda: bpy.ops.hotspotuv.select_borders("EXEC_DEFAULT", True, side=side, **fields))
 
 
 def places(obj, element):
@@ -105,8 +109,8 @@ def what_is_not_read():
     assert bpy.ops.hotspotuv.bevel_role(role="STRIP") == {"FINISHED"}
     assert faces("VERTICAL").startswith(f"Vertical: 4 faces | 1 bevel not read | {obj.name}: no bevel is read, BEVEL_BIND_RAILS")
     with patch.object(bevel_native, "whole_mesh_roles", side_effect=RuntimeError("BEVEL_NATIVE_UNAVAILABLE")):
-        tell, seen = corners._select_faces, []
-        with patch.object(corners, "_select_faces", lambda *args: seen.append(tell(*args)) or seen[-1]):
+        tell, seen = corners._select_sides, []
+        with patch.object(corners, "_select_sides", lambda *args: seen.append(tell(*args)) or seen[-1]):
             bpy.ops.hotspotuv.select_faces("EXEC_DEFAULT", True, facing="UP")
     assert seen == [("Up: 1 face | Bevel detection unavailable", "WARNING")]
     leave()
@@ -131,6 +135,66 @@ def hidden_and_flat():
     leave()
 
 
+def the_borders():
+    """The top, the bottom and the sides of a surface are read off the places: from a free edge to the middle of its wall."""
+    room = [face[::-1] for face in FACES]
+    ring, floor = {(4, 5), (5, 6), (6, 7), (4, 7)}, {(0, 1), (1, 2), (2, 3), (0, 3)}
+    with patch.object(bevel_native, "whole_mesh_roles", side_effect=AssertionError("a bevel nobody asked for")):
+        for matrix in (STANDS, LIES, MIRRORED, STRETCHED):
+            for box in (FACES, room):
+                for part, top, bottom, side, rest in (
+                        (slice(2, 6), ring, floor, set(), ""), (slice(2, 3), {(4, 5)}, {(0, 1)}, {(0, 4), (1, 5)}, ""),
+                        (slice(0, 6), set(), set(), set(), ""), (slice(0, 1), set(), set(), set(), "4 of level faces")):
+                    cut = [face[::-1] for face in box[part]] if matrix.is_negative else box[part]
+                    obj = shape(cut, matrix=matrix)
+                    edit(obj, [])
+                    for name, expected in (("TOP", top), ("BOTTOM", bottom), ("VERTICAL", side)):
+                        n = len(expected)
+                        assert borders(name) == (f"{name.capitalize()}: {n} border edge{'s' * (n != 1)}"
+                                                 + f" | Edges not selected: {rest}" * bool(rest))
+                        assert picked(obj) == expected
+                    bm = bmesh.from_edit_mesh(obj.data)
+                    for edge in (e for e in bm.edges if e.is_boundary and tuple(sorted(v.index for v in e.verts)) in top | bottom):
+                        low = sum((obj.matrix_world @ edge.link_faces[0].calc_center_median()
+                                   - obj.matrix_world @ v.co for v in edge.verts), Vector()).z < 0.
+                        assert low == (tuple(sorted(v.index for v in edge.verts)) in top)
+                    leave()
+
+
+def the_rest_of_the_borders():
+    """What is no border, and what is said of the borders that no side takes."""
+    nothing = "Top: 0 border edges | Edges not selected: "
+    slit = [(x / 2, 0., z / 2) for z in range(3) for x in range(3)]
+    grid = [(i, i + 1, i + 4, i + 3) for i in (0, 1, 3, 4)]
+    fin = [(0, 1, 5, 4), (1, 3, 7, 5), (1, 2, 6, 5)]
+    tee = [(x, y, z) for z in (0., 1.) for x, y in ((0, 0), (1, 0), (1, 1), (2, 0))]
+    for obj, said, edges in (
+        (shape(grid, lambda a, b: (a, b) == (4, 7), slit), "Top: 2 border edges", {(6, 7), (7, 8)}),  # a slit is no border
+        (shape(fin, points=tee), "Top: 3 border edges", {(4, 5), (5, 7), (5, 6)}),  # nor is an edge of three walls
+        (shape(FACES[2:3], points=[(x, y, z + x) for x, y, z in BOX]), nothing + "2 inclined", set()),
+        (shape(FACES[2:3], points=[(x, y, 0.) for x, y, z in BOX]), nothing + "4 not measured", set()),
+    ):
+        edit(obj, [])
+        assert borders() == said and picked(obj) == edges
+        leave()
+    obj = shape(FACES[2:])
+    edit(obj, [0, 1], mode="FACE")
+    bpy.ops.mesh.hide()  # two walls next to each other
+    assert borders() == "Top: 2 border edges | Edges not selected: 2 hidden" and picked(obj) == {(6, 7), (4, 7)}
+    leave()
+
+
+def the_whole_top_of_the_walls():
+    """An open room beside a closed one: the free edges, then the corners with Shift."""
+    apart = BOX + [(x + 5., y, z) for x, y, z in BOX]
+    obj = shape(FACES + [tuple(v + 8 for v in face) for face in FACES[2:]], points=apart)
+    edit(obj, [3], mode="FACE")
+    assert borders() == "Top: 4 border edges"
+    bpy.ops.hotspotuv.select_corners("EXEC_DEFAULT", True, side="OUTER", direction="HORIZONTAL", edges="SHARP", extend=True)
+    assert picked(obj) >= {(4, 5), (5, 6), (6, 7), (4, 7), (12, 13), (13, 14), (14, 15), (12, 15)}
+    leave()
+
+
 def several():
     """Every mesh of the Edit Mode answers. One without a vertical keeps its selected faces and is named."""
     first, second, flat = shape(), shape(seams=lambda a, b: False), shape()
@@ -144,6 +208,8 @@ def several():
     assert [shown(obj) for obj in (first, second, flat)] == [{1}, {1}, set(range(6))]
     assert faces("DOWN", extend=True).startswith("Down: 2 faces | ")
     assert [shown(obj) for obj in (first, second, flat)] == [{0, 1}, {0, 1}, set(range(6))]
+    assert borders("TOP") == f"Top: 0 border edges | {flat.name} keeps its selected edges: {why}"
+    assert [len(picked(obj)) for obj in (first, second, flat)] == [0, 0, 12]
     leave()
 
 
@@ -195,9 +261,9 @@ def the_last_operation():
     area = next(area for area in window.screen.areas if area.type == "VIEW_3D")
     region = next(region for region in area.regions if region.type == "WINDOW")
     with bpy.context.temp_override(window=window, area=area, region=region):
-        assert heard("_select_faces", lambda: bpy.ops.ed.undo_redo("EXEC_DEFAULT", True)) == "Down: 1 face"
+        assert heard(lambda: bpy.ops.ed.undo_redo("EXEC_DEFAULT", True)) == "Down: 1 face"
     assert shown(obj) == {0, 3}
-    assert heard("_select_faces", lambda: bpy.ops.hotspotuv.select_faces("EXEC_DEFAULT", True)) == "Down: 1 face"
+    assert heard(lambda: bpy.ops.hotspotuv.select_faces("EXEC_DEFAULT", True)) == "Down: 1 face"
     assert shown(obj) == {0}
     leave()
 
@@ -216,9 +282,10 @@ def the_panel():
         ui.label.side_effect = lambda text="", **_: names.append(text)
         ui.column.return_value = ui.row.return_value = ui.split.return_value = ui.box.return_value = ui
         operators.HOTSPOTUV_PT_Panel.draw(SimpleNamespace(layout=ui), bpy.context)
-        row = ["Select", ("hotspotuv.select_corners", "Corners"), ("hotspotuv.select_faces", "Faces")]
+        row = ["Select", ("hotspotuv.select_corners", "Corners"), ("hotspotuv.select_faces", "Faces"),
+               ("hotspotuv.select_borders", "Borders")]
         assert any(names[i:i + len(row)] == row for i in range(len(names))) == (mode == "EDIT")
-        assert bpy.ops.hotspotuv.select_faces.poll() == (mode == "EDIT")
+        assert bpy.ops.hotspotuv.select_faces.poll() == bpy.ops.hotspotuv.select_borders.poll() == (mode == "EDIT")
     leave()
 
 
@@ -229,9 +296,13 @@ def run():
     the_bevels()
     what_is_not_read()
     hidden_and_flat()
+    the_borders()
+    the_rest_of_the_borders()
+    the_whole_top_of_the_walls()
     several()
     with_the_corners()
     nothing_else(house(2, **RAILS), lambda: faces("VERTICAL"), lambda obj: len(shown(obj)) == 6)
+    nothing_else(shape(FACES[1:]), lambda: borders("BOTTOM"), lambda obj: len(picked(obj)) == 4)
     the_last_operation()
     the_panel()
     print("FACES_OK")

@@ -1,5 +1,6 @@
 """Select Corners: select the edges where two patches meet at a seam in an outer or an inner corner, or the faces of the
-bevel that stands there instead. Select Faces: the faces that look one way (G0 DD-59).
+bevel that stands there instead. Select Faces: the faces that look one way. Select Borders:
+the edges with one face at the top, the bottom or the sides of a surface (G0 DD-59).
 
 Only the selection and the select mode change. The core answers for the whole mesh, this file picks what was asked and names the rest.
 """
@@ -17,21 +18,29 @@ from .scaffold_uv_operator import _relations, with_bevel_roles
 
 _FOLDS = {"OUTER": "CONVEX", "INNER": "CONCAVE"}
 _LEANS = {"VERTICAL": "STRAIGHT", "HORIZONTAL": "RIGHT"}
-_FACES = {"UP": ("STRAIGHT", True), "DOWN": ("STRAIGHT", False), "VERTICAL": ("RIGHT", None),
-          "SLOPE_UP": ("OTHER", True), "SLOPE_DOWN": ("OTHER", False)}
+_FACES = {("STRAIGHT", True): "UP", ("STRAIGHT", False): "DOWN", ("RIGHT", None): "VERTICAL",
+          ("OTHER", True): "SLOPE_UP", ("OTHER", False): "SLOPE_DOWN", (None, None): "not measured"}
+_BORDERS = {("RIGHT", True): "TOP", ("RIGHT", False): "BOTTOM", ("STRAIGHT", None): "VERTICAL",
+            ("OTHER", None): "inclined", ("RIGHT", None): "of level faces", (None, None): "not measured"}
+
+
+def _read_source(api, obj):
+    """The whole mesh, hidden faces too, and how it stands in the scene."""
+    to_scene = obj.matrix_world.to_3x3()
+    if not to_scene.determinant():
+        raise ValueError("SCAFFOLD_UV_INVALID_TRANSFORM zero scale: the object has no vertical")
+    source = api.read(SimpleNamespace(object=obj), include_face_strength=False)
+    # In Edit Mode the reader takes the selected faces alone.
+    return replace(source, selected_face_ids=tuple(source.faces)), to_scene
 
 
 def _read_mesh(api, obj):
     """What the core is asked about, the mesh, its scene and its bevels; the faces of every bevel that is found; the notes.
 
-    Hidden faces belong to their patches. The bevels are read as Unwrap reads them, before it asks what can be sewn. Where a
-    bevel is refused, the seams of the user answer.
+    The bevels are read as Unwrap reads them, before it asks what can be sewn. Where a bevel is refused, the seams of the
+    user answer.
     """
-    to_scene = obj.matrix_world.to_3x3()
-    if not to_scene.determinant():
-        raise ValueError("SCAFFOLD_UV_INVALID_TRANSFORM zero scale: the object has no vertical")
-    source = api.read(SimpleNamespace(object=obj), include_face_strength=False)
-    source = replace(source, selected_face_ids=tuple(source.faces))  # In Edit Mode the reader takes the selected faces alone.
+    source, to_scene = _read_source(api, obj)
     owner, trace, notes = SimpleNamespace(active_object=obj), UVTrace({}), []
 
     def read(roles, _inferred, warnings):
@@ -72,11 +81,18 @@ def _read(api, obj):
 
 
 def _read_faces(api, obj):
-    """The faces of the mesh as (lean, up, index), how many bevels are among them, and the notes."""
+    """Where each face looks, how many bevels answer by their faces, and the notes."""
     mesh, found, notes = _read_mesh(api, obj)
-    faces = [(lean, up, int(face[1:])) for lean, up, face in api.face_sides(*mesh)]
-    known = {face for *_, face in faces}
-    return faces, sum(not known.isdisjoint(strip) for strip in found), notes
+    sides = {int(face[1:]): "of bevels" for face in mesh[0].source_snapshot.faces}
+    sides.update({int(face[1:]): _FACES[lean, up] for lean, up, face in api.face_sides(*mesh)})
+    return sides, sum(any(sides[face] != "of bevels" for face in strip) for strip in found), notes
+
+
+def _read_borders(api, obj):
+    """Which border each free edge is. No bevel is read for it."""
+    source, to_scene = _read_source(api, obj)
+    borders = api.free_borders(api.passes.run_pass_0(source), to_scene)
+    return {int(edge[1:]): _BORDERS[lean, top] for lean, top, edge in borders}, 0, []
 
 
 def _meshes(context, kind, extend, read, count, notes):
@@ -153,18 +169,19 @@ def _select(context, side, direction, edges, extend):
     return _report(said, kind, count, (inclined, "not measured", "inside one patch", "hidden"), notes)
 
 
-def _select_faces(context, facing, extend):
-    """Select the faces that look this way in every mesh of this Edit Mode: what is said of it, and the level."""
+def _select_sides(context, kind, read, side, left, extend):
+    """Select the faces or the borders of one side in every mesh of this Edit Mode: what is said of it, and the level."""
     count, notes = Counter(), []
-    for _, bm, faces in _meshes(context, "face", extend, _read_faces, count, notes):
-        count["of bevels"] += len(bm.faces) - len(faces)
-        for lean, up, face in faces:
-            if (lean, up) == _FACES[facing]:
-                count["hidden" if bm.faces[face].hide else "selected"] += 1
-                bm.faces[face].select_set(not bm.faces[face].hide)
-            count["not measured"] += lean is None
-    said = [f"{facing.capitalize().replace('_', ' ')}: {count['selected']} face{'s' * (count['selected'] != 1)}"]
-    return _report(said, "face", count, ("of bevels", "not measured", "hidden"), notes)
+    for _, bm, sides in _meshes(context, kind, extend, read, count, notes):
+        elements = bm.faces if kind == "face" else bm.edges
+        for index, name in sides.items():
+            if name == side:
+                name = "hidden" if elements[index].hide else "selected"
+                elements[index].select_set(name == "selected")
+            count[name] += 1
+    said = [f"{side.capitalize().replace('_', ' ')}: {count['selected']} "
+            f"{'border ' * (kind == 'edge')}{kind}{'s' * (count['selected'] != 1)}"]
+    return _report(said, kind, count, (*left, "not measured", "hidden"), notes)
 
 
 _EXTEND = bpy.props.BoolProperty(name="Extend", description="Add to the selection instead of replacing it", options={"SKIP_SAVE"})
@@ -229,4 +246,22 @@ class HOTSPOTUV_OT_SelectFaces(_Press, bpy.types.Operator):
     extend: _EXTEND
 
     def select(self, context):
-        return _select_faces(context, self.facing, self.extend)
+        return _select_sides(context, "face", _read_faces, self.facing, ("of bevels",), self.extend)
+
+
+class HOTSPOTUV_OT_SelectBorders(_Press, bpy.types.Operator):
+    bl_idname = "hotspotuv.select_borders"
+    bl_label = "Select Borders"
+    bl_description = ("Select the free edges of one side, those with one face: the open rim of a wall or of an opening in it. "
+                      "Under a roof the top of a wall is a corner, see Corners. Shift adds to the selection. UVs and seams stay. "
+                      "Of level faces: the rim of a floor, which has no top. Not measured: an edge without length or its face "
+                      "without area")
+
+    side: bpy.props.EnumProperty(name="Side", default="TOP", items=(
+        ("TOP", "Top", "The surface goes down from it: the top of a wall, the lower edge of an opening in the wall"),
+        ("BOTTOM", "Bottom", "The surface goes up from it: the foot of a wall, the upper edge of an opening in the wall"),
+        ("VERTICAL", "Vertical", "The sides of a wall and of the openings in it")))
+    extend: _EXTEND
+
+    def select(self, context):
+        return _select_sides(context, "edge", _read_borders, self.side, ("inclined", "of level faces"), self.extend)

@@ -89,7 +89,7 @@ from .envelope_wall_operator import HOTSPOTUV_OT_MoveWallCut, HOTSPOTUV_OT_Separ
 from .scaffold_uv_operator import HOTSPOTUV_OT_UnwrapScaffold
 from .scaffold_uv_operator import HOTSPOTUV_OT_ScaffoldStraight
 from .scaffold_apart import HOTSPOTUV_OT_ApartPatch
-from .scaffold_corners import HOTSPOTUV_OT_SelectCorners, HOTSPOTUV_OT_SelectFaces
+from .scaffold_corners import HOTSPOTUV_OT_SelectBorders, HOTSPOTUV_OT_SelectCorners, HOTSPOTUV_OT_SelectFaces
 from .scaffold_graph import HOTSPOTUV_OT_InspectUVGraph
 from .scaffold_pick import HOTSPOTUV_OT_PickPatch, close as close_pick
 from .scaffold_overlay import HOTSPOTUV_OT_StructureOverlay, close as close_structure_overlay, recovery_handlers
@@ -731,7 +731,7 @@ _CLASSES = (HOTSPOTUV_DecalMeshSettings, HOTSPOTUV_OT_BuildEnvelopeDecalMesh, HO
             HOTSPOTUV_OT_ScaffoldStraight,
             HOTSPOTUV_OT_UnwrapScaffold, HOTSPOTUV_OT_InspectUVGraph, HOTSPOTUV_OT_StructureOverlay,
             HOTSPOTUV_OT_PickPatch,
-            HOTSPOTUV_OT_ApartPatch, HOTSPOTUV_OT_SelectCorners, HOTSPOTUV_OT_SelectFaces,
+            HOTSPOTUV_OT_ApartPatch, HOTSPOTUV_OT_SelectCorners, HOTSPOTUV_OT_SelectFaces, HOTSPOTUV_OT_SelectBorders,
             HOTSPOTUV_OT_SelectBevelFaces, HOTSPOTUV_OT_SeamBevel, HOTSPOTUV_OT_ReviewBevel, HOTSPOTUV_OT_BevelRole)
 
 
