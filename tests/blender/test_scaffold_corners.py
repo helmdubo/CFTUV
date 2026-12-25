@@ -464,7 +464,8 @@ def nothing_else(obj, chosen, **fields):
     bpy.ops.ed.undo_push(message="Selected")
     kept, before = stored(obj), state()
     assert {"Scaffold", "scaffold_apart", "scaffold_straight", "uv_seam", "position"} <= {name for name, *_ in kept}
-    with patch("scaffold_core.layer_3_relations.build.mesh_lattice", side_effect=AssertionError("a lattice nobody reads")):
+    unread, layer = AssertionError("nobody reads it"), "scaffold_core.layer_3_relations.build."
+    with patch(layer + "mesh_lattice", side_effect=unread), patch(layer + "build_patch_chain_shape_relations", side_effect=unread):
         button(**fields)
     after = state()
     assert stored(obj) == kept and chosen(obj)
