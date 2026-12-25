@@ -42,3 +42,4 @@
 - `tools/blender_scaffold_facade.py` и `blender_scaffold_variants.py`: KeyError на квилте из плоских граней (на самом фасаде первый зелёный).
 
 ## Гейты
+- NEXT · bevel-bridge · ветка claude/gate-bevel-bridge · gates/bevel-bridge.md · Стены через фаску лежат одним куском
