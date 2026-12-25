@@ -77,7 +77,7 @@ def behind_a_bevel():
     for matrix in (STANDS, LIES, MIRRORED, STRETCHED):
         obj = wall(2, matrix, chamfer=.1)
         edit(obj, [])
-        assert faces(which="REVEALS").endswith(" | 2 bevels not read") and shown(obj) != lining(obj)
+        assert faces(which="REVEALS").endswith(" | 2 bevels not read: their faces answer as any other") and shown(obj) != lining(obj)
         bm = bmesh.from_edit_mesh(obj.data)
         for face in bm.faces:
             face.select_set(face.material_index == 2)

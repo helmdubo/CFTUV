@@ -102,12 +102,13 @@ def what_is_not_read():
 
     obj = house(2, seams=middle)
     edit(obj, [])
-    assert every_side(obj, more=" | 18 bevels not read") == [1, 1, 18, 30, 30]
+    assert every_side(obj, more=" | 18 bevels not read: their faces answer as any other") == [1, 1, 18, 30, 30]
     leave()
     obj = shape()  # a wall the user calls a bevel: no such bevel is found, and all of them are refused by name
     edit(obj, [3], mode="FACE")
     assert bpy.ops.hotspotuv.bevel_role(role="STRIP") == {"FINISHED"}
-    assert faces("VERTICAL").startswith(f"Vertical: 4 faces | 1 bevel not read | {obj.name}: no bevel is read, BEVEL_BIND_RAILS")
+    assert faces("VERTICAL").startswith("Vertical: 4 faces | 1 bevel not read: its faces answer as any other | "
+                                        f"{obj.name}: no bevel is read, BEVEL_BIND_RAILS")
     with patch.object(bevel_native, "whole_mesh_roles", side_effect=RuntimeError("BEVEL_NATIVE_UNAVAILABLE")):
         tell, seen = corners._select_sides, []
         with patch.object(corners, "_select_sides", lambda *args: seen.append(tell(*args)) or seen[-1]):
@@ -228,6 +229,24 @@ def with_the_corners():
     leave()
 
 
+def the_active_element():
+    """A press without Shift is a new selection: the element the artist clicked last is not the active one of it, even when
+    it is among the answers. With Shift it stays."""
+    obj = shape(FACES[1:])
+    for kind, press_it in (("faces", lambda **f: faces("VERTICAL", **f)), ("edges", lambda **f: borders("BOTTOM", **f))):
+        for clicked in range(len(getattr(obj.data, "polygons" if kind == "faces" else kind))):
+            edit(obj, [])
+            bpy.ops.mesh.select_mode(type=kind[:-1].upper())
+            bm = bmesh.from_edit_mesh(obj.data)
+            getattr(bm, kind).ensure_lookup_table()
+            getattr(bm, kind)[clicked].select_set(True)
+            bm.select_history.add(getattr(bm, kind)[clicked])
+            for extend, left in ((True, 1), (False, 0)):
+                press_it(extend=extend)
+                assert len(bmesh.from_edit_mesh(obj.data).select_history) == left, (kind, clicked, extend)
+            leave()
+
+
 def nothing_else(obj, run, chosen):
     """The UVs, their homes, the words, the seams and every other attribute stay. One Ctrl+Z gives the selection back."""
     say(obj.data, {4: 1})
@@ -302,6 +321,7 @@ def run():
     the_whole_top_of_the_walls()
     several()
     with_the_corners()
+    the_active_element()
     nothing_else(house(2, **RAILS), lambda: faces("VERTICAL"), lambda obj: len(shown(obj)) == 6)
     nothing_else(shape(FACES[1:]), lambda: borders("BOTTOM"), lambda obj: len(picked(obj)) == 4)
     the_last_operation()

@@ -4,8 +4,8 @@ Layer: pipeline
 Rules:
 - The answer to a question of the user: which corners at the seams are outer or inner, upright or level, which faces look
   up, down, aside or are slopes, which free edges are the top or the bottom of a surface, which patches are the reveals of
-  the openings. Read from the seam marks of Layer 0, Layers 1-3 and the bound bevels for a command that selects; stored in
-  no record.
+  the openings, and which are like one another. Read from the seam marks and the faces of Layer 0, Layers 1-3 and the
+  bound bevels for the commands that select; stored in no record.
 - No cut, quilt, pin or UV depends on it: no module of the core imports this one.
 - Each edge of a seam answers for itself: what is not measured says so; an edge of three or more faces is the command's
   to name. A corner cut off by a bevel answers by the pairs of opposite edges of the strip, its seams are no corners.
@@ -88,12 +88,14 @@ def seam_corners(
     for part in bevel_chain_roles(context, binding):  # the free end of a strip is a seam as any other
         if part.role is not BevelChainKind.FREE_END and (part.strip_index is not None or part.junction_index in joined):
             seams.difference_update(part.edge_ids)
+    _, flat = _without_area(context)
     found = []
     for seam in context.relation_snapshot.patch_adjacencies.values():
         chain = context.geometry_facts.chain_facts[seam.chain_id]
         answers = []
         for fold, segment in zip(seam.segment_dihedrals or (None,) * len(chain.segments), chain.segments, strict=True):
-            angle = fold and fold.signed_angle_radians  # an UNPAIRED seam has no folds, a face without area no angle
+            # An UNPAIRED seam has no folds, a face without area no angle.
+            angle = None if segment.source_edge_id in flat else fold and fold.signed_angle_radians
             sides = fold and (fold.first_normal, fold.second_normal)
             answers.append(_answer(angle, fold and fold.angle_error_radians, segment.direction, to_scene, up, sides)
                            if segment.source_edge_id in seams else (None, None))
@@ -111,12 +113,13 @@ def bevel_turns(
 
     The turn is walked, wall, bevel, wall: half a turn, the round end of a thin wall, keeps its side.
     """
+    _, flat = _without_area(context)
     sides = {}  # by the use of the strip: its normal beside the edge, the edge as it walks it, the turn to the wall
     for seam in context.relation_snapshot.patch_adjacencies.values():
         for fold in seam.segment_dihedrals:
-            sides[seam.first_patch_chain_id, fold.source_edge_id] = fold.first_normal, fold.axis, fold.signed_angle_radians
-            sides[seam.second_patch_chain_id, fold.source_edge_id] = (
-                fold.second_normal, scale(fold.axis, -1.), fold.signed_angle_radians)
+            turn = None if fold.source_edge_id in flat else fold.signed_angle_radians
+            sides[seam.first_patch_chain_id, fold.source_edge_id] = fold.first_normal, fold.axis, turn
+            sides[seam.second_patch_chain_id, fold.source_edge_id] = fold.second_normal, scale(fold.axis, -1.), turn
     found = []
     for strip in transitions:
         turns = []
@@ -171,6 +174,12 @@ def _normals_to_scene(to_scene: Sequence[Vector3]) -> tuple[Vector3, ...]:
     return rows if dot(x, rows[0]) > 0. else tuple(scale(row, -1.) for row in rows)
 
 
+def _without_area(context: PipelineContext) -> tuple[set[SourceFaceId], set[SourceEdgeId]]:
+    """The faces that have no area by the word of Layer 2, and their edges: a normal there is the rounding of the places."""
+    faces = {d.entity_ids[1] for d in context.geometry_facts.diagnostics if d.code == "GEOMETRY_FACE_NEAR_ZERO_AREA"}
+    return faces, {edge for face in faces for edge in context.source_snapshot.faces[face].edge_ids}
+
+
 def face_sides(
     context: PipelineContext, to_scene: Sequence[Vector3], binding: BevelBinding = NO_BEVELS,
 ) -> tuple[tuple[RunCornerKind | None, bool | None, SourceFaceId], ...]:
@@ -179,7 +188,9 @@ def face_sides(
     """
     bevels = _beveled(binding)
     rows = _normals_to_scene(to_scene)
-    return tuple((*_lean(_turned(normal, rows)), face) for patch in context.topology_snapshot.patches.values() if patch.id not in bevels
+    flat, _ = _without_area(context)
+    return tuple((*((None, None) if face in flat else _lean(_turned(normal, rows))), face)
+                 for patch in context.topology_snapshot.patches.values() if patch.id not in bevels
                  for face, (normal, _) in zip(
                      patch.source_face_ids, context.geometry_facts.patch_facts[patch.id].face_normals, strict=True))
 
@@ -194,6 +205,7 @@ def free_borders(
     """
     faces = selected_edge_incidence(context.source_snapshot, tuple(context.source_snapshot.faces))
     facts, found, rows = context.geometry_facts, [], _normals_to_scene(to_scene)
+    _, flat = _without_area(context)
     hand = dot(to_scene[0], cross(to_scene[1], to_scene[2]))  # below zero in a mirrored object
     for use in context.topology_snapshot.patch_chains.values():
         normals = facts.patch_chain_facts[use.id].segment_side_normals
@@ -202,7 +214,9 @@ def free_borders(
                 continue
             edge = _turned(segment.direction, to_scene)
             lean, top = _lean(edge)[0], None
-            if lean is RunCornerKind.RIGHT:  # the walk of a use has the surface on its left, mirrored on its right
+            if lean is RunCornerKind.RIGHT and segment.source_edge_id in flat:
+                lean = None
+            elif lean is RunCornerKind.RIGHT:  # the walk of a use has the surface on its left, mirrored on its right
                 into = cross(_turned(normal or (0., 0., 0.), rows), scale(edge, use.orientation_sign * hand))
                 surface, up = _lean(into)
                 lean, top = lean if surface else None, None if up is None else not up
@@ -219,7 +233,7 @@ def _holes(
     On the surface an outer outline turns once with its walk, a hole once against it, both rims of a belt not at all, wherever
     the patch goes around a house: a hole turns half a round less than the widest outline, and than a rim.
     """
-    facts, topology, holes = context.geometry_facts, context.topology_snapshot, []
+    facts, topology, (_, flat), holes = context.geometry_facts, context.topology_snapshot, _without_area(context), []
     corners = {(face, fan.source_vertex_id): pi - fan.interior_angle_sum
                for fan in facts.local_face_fan_facts.values() for face in fan.source_face_ids}
     for patch in topology.patches.values():
@@ -233,7 +247,7 @@ def _holes(
             if area and turn < max(0., *turns.values()) - pi:
                 holes.append((loop, area, [
                     (use, segment.source_edge_id, normal, _lean((length(cross(normal, area)), 0., dot(normal, area)))[1] is False)
-                    for use, segment, _, normal in edges[loop] if normal]))
+                    for use, segment, _, normal in edges[loop] if normal and segment.source_edge_id not in flat]))
     return holes
 
 

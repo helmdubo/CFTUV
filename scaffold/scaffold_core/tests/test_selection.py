@@ -78,6 +78,16 @@ def _read(source):
     return run_pass_1_relations(run_pass_0(source))
 
 
+def _tees():
+    """A wall with a vertex in its top edge, where the roof ends: a triangle of three corners on a line closes the gap. The
+    mesh as it is, there the triangle has no normal, and turned: there it has one, of the rounding alone. And its scene."""
+    points = {"0": (0., 0., 0.), "1": (3., 0., 0.), "2": (3., 0., 2.7), "m": (1.1, 0., 2.7), "3": (0., 0., 2.7),
+              "20": (3., 2., 2.7), "m0": (1.1, 2., 2.7), "30": (0., 2., 2.7)}
+    faces = [("0", "1", "2", "3"), ("3", "2", "m"), ("3", "m", "m0", "30"), ("m", "2", "20", "m0")]
+    tee = _mesh("tee", points, faces, _seams(faces))
+    return [(moved(tee, turn), [turned(axis, turn) for axis in SCENE]) for turn in range(0, 90, 10)]
+
+
 def _answers(source, to_scene=SCENE, bound=None):
     """The rows of the rule as (fold, lean, source edges); `bound` is a reading of the mesh and the bevels bound on it."""
     context, binding = bound or (_read(source), NO_BEVELS)
@@ -174,6 +184,8 @@ def test_a_seam_with_a_wall_turned_over_or_an_edge_without_length_is_named_and_n
     point = _count(_cube({"111": BOX["110"]}))
     assert point[UNKNOWN, None] == 1 and sum(point.values()) == 12
     assert point[OUTER, UPRIGHT] == 3 and not any(lean is None for fold, lean in point if fold is not UNKNOWN)
+    for tee, scene in _tees():  # a face without area beside the wall and beside the two halves of the roof
+        assert _count(tee, scene) == {(UNKNOWN, LEVEL): 3, (FLAT, LEVEL): 1}
 
 
 def test_a_flat_seam_is_no_corner():
@@ -405,6 +417,31 @@ def test_a_bevel_without_two_walls_is_not_measured_and_its_seams_are_no_sharp_co
     assert [row[:2] for row in _answers(open_, bound=(context, alone))] == [(OUTER, UPRIGHT)]
 
 
+@pytest.mark.parametrize("first", (0, 5), ids=("the bevel first", "the walls first"))
+@pytest.mark.parametrize("rail", (1, 2), ids=("at the first wall", "at the last wall"))
+def test_a_bevel_beside_a_face_without_area_is_not_measured_at_that_pair(rail, first):
+    # The wall has a vertex more in its lower edge along the bevel: a triangle of three corners on a line closes the gap.
+    profile = [(-2., 0.), (0., 0.), (1., 1.), (1., 3.)]
+    source = _post(profile)[0].source_snapshot
+    points = {k: v.position for k, v in source.vertices.items()} | {"m": (*profile[rail], .4)}
+    faces = [f.vertex_ids for f in source.faces.values()]
+    wall = next(face for face in faces[2:] if {f"p{rail}_0", f"p{rail}_1"} <= {*face})
+    while wall[0][:2] != f"p{rail}" or wall[-1][:2] != f"p{rail}":
+        wall = wall[1:] + wall[:1]  # it closes along the bevel
+    walls = [face for face in faces[2:] if {*face} != {*wall}] + [(*wall, "m"), (wall[-1], wall[0], "m")]
+    faces, bevel = walls[:first] + faces[:2] + walls[first:], (f"f{first}", f"f{first + 1}")
+    laid = tuple((f"p{i}_{j}", f"p{i}_{j + 1}") for i in (1, 2) for j in (0, 1))
+    for turn in range(0, 90, 10):
+        gapped, scene = moved(_mesh("gapped", points, faces, laid), turn), [turned(axis, turn) for axis in SCENE]
+        edge = {frozenset(e.vertex_ids): k for k, e in gapped.edges.items()}
+        context = _read(gapped)
+        binding = bind_bevels(context, strips=(frozenset(bevel),), junctions=(), contacts=(), rails=(("OPEN", *(
+            tuple(edge[frozenset(pair)] for pair in side) for side in (
+                laid[:2], laid[2:], (("p1_0", "p2_0"),), (("p1_2", "p2_2"),)))),))
+        assert len(gapped.faces) == 7 and {row[:2] + row[3:] for row in bevel_corners(context, scene, binding)} == {
+            (UNKNOWN, UPRIGHT, bevel[:1]), (OUTER, UPRIGHT, bevel[1:])}
+
+
 def test_a_bevel_ends_inside_its_wall():
     # The wall goes on around the free end, without a seam: a side of the bevel and its end are one Chain.
     source = _post([(-2., 0.), (0., 0.), (1., 1.), (1., 3.)])[0].source_snapshot
@@ -489,6 +526,8 @@ def test_a_face_without_area_looks_nowhere():
     # A wall as low as its floor. The roof comes down to it.
     assert _looks(_cube({"001": BOX["000"], "101": BOX["100"]})) == {
         "f0": DOWN, "f1": SLOPE_UP, "f2": NOWHERE, "f3": WALL, "f4": WALL, "f5": WALL}
+    for tee, scene in _tees():
+        assert _looks(tee, scene) == {"f0": WALL, "f1": NOWHERE, "f2": UP, "f3": UP}
 
 
 @pytest.mark.parametrize("scene", (SCENE, *MIRRORS, *SCENES.values()), ids=("as it is", *"xyz", *SCENES))
@@ -725,6 +764,9 @@ def test_an_edge_that_is_not_measured_is_named():
     thin = _cube({"100": BOX["000"], "101": BOX["001"]}, FACES[2:3])  # and one without width: its sides still stand
     assert _kinds(thin) == {SIDE: 2, NOWHERE: 2}
     assert len(_borders(make_three_quad_non_manifold_source())) == 9
+    for tee, scene in _tees():
+        roofless = replace(tee, faces={k: tee.faces[k] for k in ("f0", "f1")}, selected_face_ids=("f0", "f1"))
+        assert _kinds(roofless, scene) == {SIDE: 2, BOTTOM: 1, NOWHERE: 2}
 
 
 def _torn(source):
@@ -885,6 +927,18 @@ def _mullion():
 
 def test_a_mullion_makes_two_openings_with_one_sill():
     assert _revealed(*_mullion()) == (["head", "left1", "post2", "post3", "right4", "sill"], 2, 0, 0)
+
+
+def test_a_face_without_area_at_the_sill_decides_nothing():
+    # A triangle of the wall between it and the sill: its normal is the rounding of the places, whichever way the mesh is turned.
+    sliver = [([(1., 0., 1.), (2., 0., 1.), (3., 0., 1.)], "wall"), ([(1., 0., 1.), (3., 0., 1.), (3., .5, 1.), (1., .5, 1.)], "sill")]
+    source, names_ = _named([face for face in FRONT + _lining() if face[1] != "sill"] + sliver)
+    panel, known = _named(FRONT + sliver[:1] + [([(1., 0., 1.), (3., 0., 1.), (3., 0., 2.), (2., 0., 2.), (1., 0., 2.)], "panel")])
+    for angle in range(0, 360, 10):
+        mesh, scene = moved(source, float(angle), 5.), [turned(axis, float(angle)) for axis in SCENE]
+        assert _revealed(mesh, names_, scene) == (["head", "left", "right"], 1, 0, 0)
+        assert _alike(mesh, names_, scene)["left"] == {"left", "right"}
+        assert _revealed(moved(panel, float(angle), 5.), known, scene) == ([], 0, 0, 0)
 
 
 def test_a_niche_with_a_seam_in_its_corner_is_no_reveal():

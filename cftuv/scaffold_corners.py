@@ -128,7 +128,8 @@ def _read_borders(api, obj, _count, closed=None):
 def _meshes(context, kind, extend, read, count, notes):
     """Every mesh of this Edit Mode with its answers, ready to be selected in.
 
-    A mesh that cannot be read keeps what is selected and is named, the others go on.
+    A mesh that cannot be read keeps its selected faces, or edges, and is named; what the select mode does not show is
+    dropped. The others go on.
     """
     api, found = bridge._scaffold(bevels=True), []
     for obj in context.objects_in_mode_unique_data:
@@ -157,11 +158,11 @@ def _meshes(context, kind, extend, read, count, notes):
         bmesh.update_edit_mesh(obj.data, loop_triangles=False, destructive=False)
 
 
-def _report(said, kind, count, left, notes, sharp=False):
-    """What is said of a press, in one line, and the level. sharp: a seam on a bevel not read answers as a corner."""
+def _report(said, kind, count, left, notes, unread):
+    """What is said of a press, in one line, and the level. unread: how a bevel that was not read answers, how several do."""
     if count["unread"]:
-        s, them = ("", "it") if count["unread"] == 1 else ("s", "them")
-        said.append(f"{count['unread']} bevel{s} not read" + f": a seam on {them} answers as Sharp" * sharp)
+        many = count["unread"] != 1
+        said.append(f"{count['unread']} bevel{'s' * many} not read{unread[many]}")
     left = [f"{count[name]} {name}" for name in left if count[name]]
     if left:
         said.append(f"{kind.capitalize()}s not selected: " + ", ".join(left))
@@ -206,7 +207,8 @@ def _select(context, side, direction, facing, edges, extend):
     refused = count["unread"]
     count["unread"] += count["without two walls"]
     left = (inclined, "neither up nor down", "not measured", "inside one patch", "hidden")
-    return _report(said, kind, count, left, notes, sharp=count["unread"] == refused)
+    sharp = ": a seam on it answers as Sharp", ": a seam on them answers as Sharp"
+    return _report(said, kind, count, left, notes, sharp if count["unread"] == refused else ("", ""))
 
 
 def _select_sides(context, kind, read, side, left, extend):
@@ -231,7 +233,8 @@ def _select_sides(context, kind, read, side, left, extend):
         said.append(f"{_many(count['bare'], 'opening')} without reveals")
     if count["joined"]:
         said.append(f"{_many(count['joined'], 'opening')} with a seam missing at the reveals")
-    return _report(said, kind, count, (*left, "not measured", "hidden"), notes)
+    unread = ": its faces answer as any other", ": their faces answer as any other"
+    return _report(said, kind, count, (*left, "not measured", "hidden"), notes, unread)
 
 
 _REVEALS = ("Select the patches that line the openings in the walls: the sides, the sill and the top of a window, behind a bevel "
@@ -334,9 +337,10 @@ class HOTSPOTUV_OT_SelectBorders(_Press, bpy.types.Operator):
     bl_idname = "hotspotuv.select_borders"
     bl_label = "Select Borders"
     bl_description = ("Select the free edges of one side, those with one face: the open rim of a wall or of an opening in it. "
+                      "Top is where the surface goes down from the edge, so it takes the lower edge of an opening too. "
                       "Under a roof the top of a wall is a corner, see Corners. Shift adds to the selection. UVs and seams stay. "
-                      "Of level faces: the rim of a floor, which has no top. Not measured: an edge without length or its face "
-                      "without area")
+                      "Of level faces: the rim of a floor, which has no top. Not measured: an edge without length, or a level "
+                      "one whose face has no area")
 
     side: bpy.props.EnumProperty(name="Side", default="TOP", items=(
         ("TOP", "Top", "The surface goes down from it: the top of a wall, the lower edge of an opening in the wall"),
