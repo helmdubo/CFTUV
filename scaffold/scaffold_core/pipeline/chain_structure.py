@@ -3,7 +3,8 @@ Layer: pipeline
 
 Rules:
 - Describe the pre-cut structure the plan reads once. The links are measured when somebody asks: of the plan only
-  an inclined belt does. The display derives its spines and openings from them. The rigidity of the seams waits to be
+  an inclined belt does. With walls_apart off a strip with mitred ends keeps no frame: it would make the house one
+  piece, and the overlap of one junction would refuse all of it. The display derives its spines and openings from them. The rigidity of the seams waits to be
   asked too: it reads topology, facts and relations, which resolve_seams leaves as they are.
 """
 
@@ -48,8 +49,10 @@ def inspect_chain_structure(context: PipelineContext, binding: BevelBinding | No
     if context.relation_snapshot is None:
         raise ValueError("CHAIN_STRUCTURE_REQUIRES_RELATIONS")
     loops = loop_sides(context)
-    transitions = () if binding is None else bevel_transitions(context, binding)
-    rails = {r.use.chain_id for t in transitions if t.supported for r in t.rail_a + t.rail_b}
+    bound = () if binding is None else bevel_transitions(context, binding)
+    rails = {r.use.chain_id for t in bound if t.supported for r in t.rail_a + t.rail_b}
     belts = Panels(context.topology_snapshot, context.relation_snapshot).belts(rails)
-    return ChainStructure(loops, belts, binding, transitions, context,
-                          context.feature_snapshot.transitions if context.feature_snapshot else ())
+    transitions = context.feature_snapshot.transitions if context.feature_snapshot else ()
+    if context.filter_snapshot and not context.filter_snapshot.options.walls_apart:
+        transitions = tuple(t for t in transitions if t.layout == "LADDER")
+    return ChainStructure(loops, belts, binding, bound, context, transitions)

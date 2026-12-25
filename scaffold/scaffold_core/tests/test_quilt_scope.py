@@ -198,7 +198,9 @@ def test_independent_inclined_ends_move_only_their_own_provisional_opening():
         assert cut.outer_cuts <= set(plan.topology.uv_cut_chain_ids)
         assert cut.rejoined <= plan.topology.stitched_chain_ids
     # An opening that moved is no opening any more: its seam is sewn in its own turn, not last.
-    assert plan.topology.assembly == build_islands(plan.context, *measured(plan.context), transitions=plan.structure.transitions)
+    leaves = [p.evidence for p in plan.accepted if p.scope.kind == "JOIN_BEVELS" and p.evidence]
+    assert plan.topology.assembly == build_islands(plan.context, *measured(plan.context), transitions=plan.structure.transitions,
+                                                   leaves=leaves)
     solve_quilts(plan, structural_rows=True)
 
 

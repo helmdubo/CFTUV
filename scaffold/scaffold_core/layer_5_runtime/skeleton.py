@@ -30,6 +30,9 @@ Rules:
   they ask for their lengths after the measured ones (_asked_lengths), so a form never moves a measured length.
   An island with a form has no rigid frame. A form the island cannot lay is refused by name and the island is
   laid again with the measured shape of that patch. Layer 5 recognises no strips itself.
+- The two rails of a strip by role that the assembly unfolded are one
+  direction: so the wall behind a mitred strip takes its axis over it. Over
+  a square one (LADDER) its rows do that, and its rails ask for nothing.
 - In a framed island each line is checked against the unfolded frame: it
   runs one way along its axis.
 - The consumer of DD-47/49/51/52 (partition labels, line orientation
@@ -157,13 +160,15 @@ def build_island_skeletons(
     geometry = context.geometry_facts
     lookups = _selection_lookups(context, relations, rigidity)
     skeletons = []
+    bridges = {rail for t in context.feature_snapshot.transitions if t.layout != "LADDER"
+               for rail in t.patch_chain_ids} if context.feature_snapshot else ()
     for island in assembly.islands:
         forms = tuple(form for form in context.feature_snapshot.forms
                       if form.patch_id in island.patch_ids) if context.feature_snapshot else ()
         view, seen, refused = relations, lookups, {}
         while True:
             skeleton = _island_skeleton(
-                island, assembly, view, geometry, seen, forms, row_solver=row_solver, development=development,
+                island, assembly, view, geometry, seen, forms, bridges, row_solver=row_solver, development=development,
             )
             if not skeleton.refused_forms:
                 break
@@ -212,7 +217,7 @@ def _selection_lookups(context: Any, relations, rigidity) -> _SelectionLookups:
     )
 
 
-def _island_skeleton(island, assembly, relations, geometry, lookups, forms=(), *, row_solver=None,
+def _island_skeleton(island, assembly, relations, geometry, lookups, forms=(), bridges=(), *, row_solver=None,
                      development=None):
     diagnostics: list[str] = []
     patch_ids = set(island.patch_ids)
@@ -236,6 +241,8 @@ def _island_skeleton(island, assembly, relations, geometry, lookups, forms=(), *
     formed = {form.patch_id for form in forms}
     shapes = [_form_sides(form, lookups.loops, runs) for form in forms]
     opposed = [(first[0].id, second[0].id) for first, _, second, _ in shapes]
+    laid = {patch for patch, _ in island.frame.developments} if island.frame else ()
+    rails = {e.id: e.patch_id for e in runs if e.patch_id in laid and e.patch_chain_id in bridges}
     # A patch with a form asks for its lengths, it does not measure them.
     soft = frozenset(e.id for e in runs if e.patch_id in formed)
     if development is not None:
@@ -270,7 +277,7 @@ def _island_skeleton(island, assembly, relations, geometry, lookups, forms=(), *
         axis_by_line = frame_free.island_groups(
             available, line_of, length_by_line, corners, bridged, diagnostics,
             chords=chords, drift=tolerance, direction_by_run=direction_by_run, flat=flat,
-            patch_facts=geometry.patch_facts, opposed=opposed,
+            patch_facts=geometry.patch_facts, opposed=opposed, rails=rails,
         )
         roles = {
             e.id: "OBLIQUE" if e.id in fill_runs else axis_by_line.get(line_of.get(e.id), "OBLIQUE")

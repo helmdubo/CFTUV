@@ -6,6 +6,7 @@ Rules:
   profile with one bevel strip (convex or concave, marked or not, with or
   without seams), a marked quad among bevel faces, an open slab, a marked
   ladder strip of any rail shape and a marked ring cut by one seam.
+- Upright walls over a plan whose corners are strips with mitred ends.
 - Seams are given as vertex pairs; Face Strength marks per face index.
 - No production logic here.
 """
@@ -22,6 +23,7 @@ from scaffold_core.layer_0_source.snapshot import (
     MeshVertexRef,
     SourceMeshSnapshot,
 )
+from scaffold_core.tests.fixtures.strip_patches import _mesh as _named_mesh
 
 MEDIUM = SourceFaceStrength.MEDIUM
 WEAK = SourceFaceStrength.WEAK
@@ -253,3 +255,58 @@ def make_marked_cut_ring_source(sides: int = 12) -> SourceMeshSnapshot:
         seams += [(f"r1_{i}", f"r1_{j}"), (f"r2_{i}", f"r2_{j}")]
     seams.append(("r1_0", "r2_0"))
     return _mesh("marked_cut_ring", positions, faces, tuple(seams), strengths)
+
+
+L_PLAN = ((0., 0.), (4., 0.), (4., 2.), (2., 2.), (2., 4.), (0., 4.))
+
+
+def make_mitred_walls(plan=L_PLAN, segments=2, *, width=.1, top=(2., .4, 0.), foot=(0., 0., 0.), levels=1, bulge=1., closed=True):
+    """Upright walls over a plan, a bevel strip at each corner, and the request that binds the strips.
+
+    A strip leaves each wall `width` before the corner, tangent to it, in `segments` equal steps; it and the walls have
+    `levels` faces in height. The ends of the strips are free. The top is the plane z = top[0] + top[1] x + top[2] y,
+    the foot likewise: where one slopes, the strip ends there in a mitre. bulge scales the rise of the top profile of every strip over its chord: another profile at the two ends.
+    A plan that is not closed has no strip at its first and last corner. Faces: wall{i}_{level} from corner i to the
+    next one, strip{i}_{step}_{level} at corner i.
+    """
+    count = len(plan)
+    turns = {i: [corner] for i, corner in enumerate(plan)}
+    for i in range(count) if closed else range(1, count - 1):
+        (ax, ay), (bx, by), (cx, cy) = plan[i - 1], plan[i], plan[(i + 1) % count]
+        to, on = math.atan2(by - ay, bx - ax), math.atan2(cy - by, cx - bx)
+        turn = math.remainder(on - to, 2 * math.pi)
+        side, radius = math.copysign(1., turn), width / math.tan(abs(turn) / 2)
+        steps = [abs(turn) * j / segments for j in range(segments + 1)]
+        turns[i] = [(bx + (radius * math.sin(q) - width) * math.cos(to) - side * radius * (1 - math.cos(q)) * math.sin(to),
+                     by + (radius * math.sin(q) - width) * math.sin(to) + side * radius * (1 - math.cos(q)) * math.cos(to))
+                    for q in steps]
+    points, faces, seams, strips, rails = {}, {}, [], [], []
+    for i, row in turns.items():
+        (ax, ay), (bx, by) = row[0], row[-1]
+        for j, (x, y) in enumerate(row):
+            at = j / (len(row) - 1) if len(row) > 1 else 0.
+            base = ax + at * (bx - ax), ay + at * (by - ay)
+            for k in range(levels + 1):
+                scale = 1. + (bulge - 1.) * k / levels
+                px, py = base[0] + scale * (x - base[0]), base[1] + scale * (y - base[1])
+                low, high = (z + a * px + b * py for z, a, b in (foot, top))
+                points[f"c{i}p{j}z{k}"] = (px, py, low + (high - low) * k / levels)
+
+    def edge(a, b):
+        return "e_{}_{}".format(*sorted((a, b)))
+
+    for i in range(count if closed else count - 1):
+        a, b, n = f"c{i}p{len(turns[i]) - 1}z", f"c{(i + 1) % count}p0z", range(levels)
+        faces.update({f"wall{i}_{k}": (f"{a}{k}", f"{b}{k}", f"{b}{k + 1}", f"{a}{k + 1}") for k in n})
+    for i, row in ((i, row) for i, row in turns.items() if len(row) > 1):
+        own = {f"strip{i}_{j}_{k}": (f"c{i}p{j}z{k}", f"c{i}p{j + 1}z{k}", f"c{i}p{j + 1}z{k + 1}", f"c{i}p{j}z{k + 1}")
+               for j in range(segments) for k in range(levels)}
+        faces.update(own)
+        strips.append(frozenset(own))
+        sides = [[(f"c{i}p{j}z{k}", f"c{i}p{j}z{k + 1}") for k in range(levels)] for j in (0, segments)]
+        ends = [[(f"c{i}p{j}z{k}", f"c{i}p{j + 1}z{k}") for j in range(segments)] for k in (0, levels)]
+        seams += sides[0] + sides[1]
+        rails.append(("OPEN", *(tuple(edge(*pair) for pair in side) for side in sides + ends)))
+    source = _named_mesh("mitred_walls", points, faces, seams)
+    return source, dict(strips=tuple(strips), junctions=(), rails=tuple(rails), contacts=(),
+                        authored_faces=frozenset().union(*strips))

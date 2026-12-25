@@ -433,3 +433,18 @@ def test_component_review_indexes_polygon_edges_only_once(host):
     assert [p.cuts for p in parts] == [{3}, {9}]
     assert scaffold_bevel._subset(mesh, roles, {0}, {1}, lookup) is None
     assert len(seen) == 4
+
+
+def test_an_excluded_face_reaches_the_core_with_every_part_of_the_network(host):
+    """It lies outside the strips. A junction beside it needs the word also when the parts are checked one by one."""
+    _, ctx, roles, _ = host
+    roles = replace(roles, overrides={4: -1, 2: 1})
+    review = scaffold_bevel.RoleReview(ctx.active_object.data, roles)
+    parts = [scaffold_bevel._subset(review.mesh, roles, strips, nodes, index)
+             for index in (scaffold_bevel._scope_index(review.mesh, roles), None)
+             for strips, nodes in scaffold_bevel._components(roles.split.topology)]
+    assert [p.overrides for p in parts] == [{4: -1}, {4: -1, 2: 1}] * 2
+    for part in (roles, *parts):
+        api = NS(bind_bevels=Mock())
+        scaffold_bevel.bind(api, None, part)
+        assert api.bind_bevels.call_args.kwargs["excluded_faces"] == {"f4"}

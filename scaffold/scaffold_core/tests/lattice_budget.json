@@ -48,7 +48,7 @@
         "layer_3_relations/",
         "layer_4_features/"
       ],
-      "note": "LAT-4 (один τ на понятие) мерится тестом владельцев (test_each_concept_of_the_lattice_has_one_owner: «прямая» и «прямой угол» по одному владельцу в roundoff), не суммой мест. Правило счёта (второй круг разбора LAT-4): предикаты допуска выводятся из roundoff (roundoff_predicates: публичная функция, которая читает константу roundoff и решает упорядочивающим сравнением или вызовом такого предиката; метка uncertain и мера не решают), плюс помощники вне roundoff; место — вызов, ссылка без вызова (map(direction_kind, turns)) и вызов псевдонима (импорт или присваивание); вызов обёртки не транзитивен. По этому правилу база 080aa0df: tolerance_calls 51, named_threshold_compares 147, float_thresholds 24, сумма 222. LAT-4 переносит сравнения с именованными порогами и плавающие пороги в вызовы предикатов roundoff: 100 / 114 / 21, сумма 235 (+13): roundoff.py +19 (предикаты владельцев), relief.py +5 (помощник сравнивал один раз, теперь его вызовы зовут предикат), scaffold_graph_relations.py +2 (direction_kind вместо cos 0.996 и |cos| 0.2, ссылка в map считается), alignment.py +1 (метка REJECTED_PARALLEL кандидата осей следует за is_parallel; метка OBLIQUE разбора E снята во втором круге), line_lattice.py +1 (окно пометок _snap: ничья с любой более длинной длиной), chain_refinement.py +1; run_corners.py -5, patch_chain_endpoint_relations.py -4, patch_chain_shape.py -3, layer_2_geometry/build.py -2, direction_families.py -2 (проверка переноса через прямой шарнир SHARED_CHAIN была тавтологией и снята во втором круге). Места снимает LAT-5: Layer 5 и план читают группы решётки, их предикаты уходят. План 107 -> 105 (поле отчёта is_direction_stable удалено: его читали только отчёт и тесты, разбор второго круга) и солвер 142 -> 141 не выросли. LAT-6a: звено хребта читает отношение решётки и его замыкание на хордах прогонов (LatticeClosure): line_lattice.py 13 -> 14 (structural_match замыкания), surface_paths.py 5 -> 0 (_links, _turn_gap и рычаг ушли); решётка 100 -> 96. Правки LAT-6a: класс двугранного угла (classify_dihedral) переехал из layer_3_relations/build.py к допускам в roundoff.py, измерение (signed_dihedral) — в layer_2_geometry/measures.py. Решения те же; по правилу счёта функция roundoff, которая зовёт structural_match, — предикат, и два её вызова (build.py, line_lattice.py) стали местами: решётка 96 -> 98. Гейт lattice-display S2: удалены скелет, кольца и дефекты узлов (NodeDefect.present решал по допуску угла): line_lattice.py 10 -> 9, решётка 80 -> 79."
+      "note": "LAT-4 (один τ на понятие) мерится тестом владельцев (test_each_concept_of_the_lattice_has_one_owner: «прямая» и «прямой угол» по одному владельцу в roundoff), не суммой мест. Правило счёта (второй круг разбора LAT-4): предикаты допуска выводятся из roundoff (roundoff_predicates: публичная функция, которая читает константу roundoff и решает упорядочивающим сравнением или вызовом такого предиката; метка uncertain и мера не решают), плюс помощники вне roundoff; место — вызов, ссылка без вызова (map(direction_kind, turns)) и вызов псевдонима (импорт или присваивание); вызов обёртки не транзитивен. По этому правилу база 080aa0df: tolerance_calls 51, named_threshold_compares 147, float_thresholds 24, сумма 222. LAT-4 переносит сравнения с именованными порогами и плавающие пороги в вызовы предикатов roundoff: 100 / 114 / 21, сумма 235 (+13): roundoff.py +19 (предикаты владельцев), relief.py +5 (помощник сравнивал один раз, теперь его вызовы зовут предикат), scaffold_graph_relations.py +2 (direction_kind вместо cos 0.996 и |cos| 0.2, ссылка в map считается), alignment.py +1 (метка REJECTED_PARALLEL кандидата осей следует за is_parallel; метка OBLIQUE разбора E снята во втором круге), line_lattice.py +1 (окно пометок _snap: ничья с любой более длинной длиной), chain_refinement.py +1; run_corners.py -5, patch_chain_endpoint_relations.py -4, patch_chain_shape.py -3, layer_2_geometry/build.py -2, direction_families.py -2 (проверка переноса через прямой шарнир SHARED_CHAIN была тавтологией и снята во втором круге). Места снимает LAT-5: Layer 5 и план читают группы решётки, их предикаты уходят. План 107 -> 105 (поле отчёта is_direction_stable удалено: его читали только отчёт и тесты, разбор второго круга) и солвер 142 -> 141 не выросли. LAT-6a: звено хребта читает отношение решётки и его замыкание на хордах прогонов (LatticeClosure): line_lattice.py 13 -> 14 (structural_match замыкания), surface_paths.py 5 -> 0 (_links, _turn_gap и рычаг ушли); решётка 100 -> 96. Правки LAT-6a: класс двугранного угла (classify_dihedral) переехал из layer_3_relations/build.py к допускам в roundoff.py, измерение (signed_dihedral) — в layer_2_geometry/measures.py. Решения те же; по правилу счёта функция roundoff, которая зовёт structural_match, — предикат, и два её вызова (build.py, line_lattice.py) стали местами: решётка 96 -> 98. Гейт lattice-display S2: удалены скелет, кольца и дефекты узлов (NodeDefect.present решал по допуску угла): line_lattice.py 10 -> 9, решётка 80 -> 79. Гейт bevel-bridge S1, raw_value_keys 7 -> 8: выбор самого длинного ребра для начала развёртки переехал из окна (solver, transition_frame.py) в measures.unfold_faces, одну на окно и полосу; в сумме мест столько же."
     },
     "plan": {
       "name": "план",
@@ -77,7 +77,7 @@
       "tolerance_calls": 79,
       "float_thresholds": 17,
       "named_threshold_compares": 68,
-      "raw_value_keys": 7,
+      "raw_value_keys": 8,
       "round_calls": 1,
       "position_reads": 11
     },
@@ -93,7 +93,7 @@
       "tolerance_calls": 30,
       "float_thresholds": 26,
       "named_threshold_compares": 60,
-      "raw_value_keys": 32,
+      "raw_value_keys": 31,
       "round_calls": 7,
       "position_reads": 18
     },
@@ -149,6 +149,7 @@
         "layer_4_features/transitions.py": 1
       },
       "raw_value_keys": {
+        "layer_2_geometry/measures.py": 1,
         "layer_3_relations/chain_refinement.py": 1,
         "layer_3_relations/line_lattice.py": 1,
         "layer_3_relations/quad_ladders.py": 3,
@@ -268,7 +269,6 @@
         "layer_5_runtime/quilt_fill.py": 4,
         "layer_5_runtime/relief_fill.py": 6,
         "layer_5_runtime/skeleton.py": 6,
-        "layer_5_runtime/transition_frame.py": 1,
         "layer_5_runtime/uv_quality.py": 3
       },
       "round_calls": {

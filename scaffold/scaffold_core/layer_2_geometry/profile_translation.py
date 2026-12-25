@@ -8,7 +8,7 @@ Rules:
   Layer 4 decides by the structural tolerance (rule C). Name only a degenerate reading.
 - Measure each quantity on its own base: a change of the profile over the
   profile length, a drift of the rail over the rail span, a straight profile
-  over its chord; the tilt of a profile segment is an angle of that segment.
+  or a rail over its chord; the tilt of a profile segment is an angle of that segment.
   A longer base never dilutes a local feature.
 """
 
@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from math import dist, fsum
 
 from scaffold_core.layer_2_geometry.measures import (
-    EPSILON, cross, direction_roundoff, dot, float32_radius, length, normalize, scale, subtract,
+    EPSILON, cross, direction_roundoff, dot, float32_radius, length, max_line_distance, normalize, scale, subtract,
 )
 
 
@@ -33,6 +33,9 @@ class ProfileTranslation:
     obliquity: tuple[tuple[float, float], ...]
     # The first profile against its chord: every vertex off the chord over the chord, and its length over the chord.
     bends: tuple[tuple[float, float], ...]
+    # Each rail against its own chord: the largest distance of a vertex over the chord. And the sine between the chords.
+    rails: tuple[tuple[float, float], ...]
+    spread: tuple[tuple[float, float], ...]
 
 
 def profile_translation(source, ids) -> str | ProfileTranslation:
@@ -66,6 +69,8 @@ def profile_translation(source, ids) -> str | ProfileTranslation:
             stations.append((dist(offset, delta) / profile, error / profile))
             stations.append((length(cross(axis, delta)) / span, error / span + angle_error))
         along = step
+    rails = [(rail, subtract(rail[-1], rail[0])) for rail in tuple(zip(*rows))[::len(base) - 1]]
+    reach = [2. * max(map(radii.get, rail)) / max(length(way), EPSILON) for rail, way in rails]
     first, last = radii[base[0]], radii[base[-1]]
     direction = scale(chord, 1. / size)
     # A point off the chord moves by its own radius and by the turn of the chord, at most first + last.
@@ -77,4 +82,7 @@ def profile_translation(source, ids) -> str | ProfileTranslation:
                         for a, b, width in zip(base, base[1:], widths)),
         bends=tuple((length(cross(subtract(p, base[0]), direction)) / size, (radii[p] + 2. * (first + last)) / size)
                     for p in base[1:-1]) + (((profile - size) / profile, sum(radii[p] for p in base) / profile),),
+        rails=tuple((max_line_distance(rail, rail[0], rail[-1]) / max(length(way), EPSILON), error)
+                    for (rail, way), error in zip(rails, reach)),
+        spread=((length(cross(*(normalize(way) for _, way in rails))), sum(reach)),),
     )

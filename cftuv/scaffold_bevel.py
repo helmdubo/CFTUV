@@ -154,9 +154,8 @@ def _subset(mesh, roles, keep, nodes, index=None):
     cuts = frozenset(e for _, _, shared in kept.contacts for e in shared)
     if cuts != roles.cuts & boundary:
         return None
-    overrides = {f: roles.overrides[f] for f in active if f in roles.overrides}
-    if index is None:  # The final projection also reports excluded faces outside the strips.
-        overrides.update((f, role) for f, role in roles.overrides.items() if role < 0)
+    # The excluded faces lie outside the strips: a junction beside one of them asks for it in any part.
+    overrides = {f: role for f, role in roles.overrides.items() if f in active or role < 0}
     return replace(roles, split=replace(split, strip=strips, node=junctions, topology=kept, unresolved=frozenset()),
                    overrides=overrides, cuts=cuts, boundary=roles.boundary & boundary, ambiguous=unknown)
 
@@ -460,6 +459,7 @@ def _binding_arguments(roles):
     return dict(
         strips=faces(topology.chains), junctions=faces(topology.junctions),
         authored_faces=frozenset(f"f{i}" for i in _authored(roles)),
+        excluded_faces=frozenset(f"f{f}" for f, role in roles.overrides.items() if role < 0),
         rails=tuple((kind, edges(a), edges(b), edges(start), edges(end))
                     for kind, a, b, start, end in topology.rails),
         contacts=tuple((s, j, edges(shared)) for s, j, shared in topology.contacts),

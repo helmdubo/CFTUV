@@ -1701,7 +1701,7 @@ def test_markdown_document_count_does_not_grow():
 
 # Объём с LF на 2026-12-20 плюс 2 % и 5 % (договор ядра растёт с гейтами). Удалили документ — опустите число.
 KNOWN_MARKDOWN_BYTES = 439_200
-SCAFFOLD_MARKDOWN_BYTES = 307_200
+SCAFFOLD_MARKDOWN_BYTES = 305_000
 
 
 def test_markdown_total_bytes_do_not_grow():
