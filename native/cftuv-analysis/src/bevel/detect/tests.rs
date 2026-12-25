@@ -50,6 +50,124 @@ fn corner(segments: usize, panel: f64) -> Mesh {
     extrusion(&points, true)
 }
 
+type Steps = Vec<(f64, f64)>;
+
+/// The chords of Blender's bevel on a corner of `corner` degrees: a quarter of a circle
+/// carried onto the setbacks `a` and `b`, so an ellipse where they differ. Direction, length.
+fn chords(a: f64, b: f64, corner: f64, segments: usize) -> Steps {
+    let (s, c) = corner.to_radians().sin_cos();
+    let point = |i: usize| {
+        let q = std::f64::consts::FRAC_PI_2 * i as f64 / segments as f64;
+        let (u, v) = (a * q.sin(), b * (1.0 - q.cos()));
+        [u + v * c, v * s]
+    };
+    (0..segments)
+        .map(|i| {
+            let ([x, y], [z, w]) = (point(i), point(i + 1));
+            ((w - y).atan2(z - x).to_degrees(), (z - x).hypot(w - y))
+        })
+        .collect()
+}
+
+/// A closed prism on the steps, the first and the last of them being the supports.
+fn prism(steps: &[(f64, f64)]) -> Mesh {
+    let mut points = vec![[0.0, 0.0]];
+    for &(degrees, length) in steps {
+        let [x, y] = points[points.len() - 1];
+        let (s, c) = degrees.to_radians().sin_cos();
+        points.push([x + length * c, y + length * s]);
+    }
+    extrusion(&points, true)
+}
+
+/// As it stands, turned by 37 degrees about a slanted axis, moved by 60 m, twice as large.
+fn poses(m: &Mesh) -> [(&'static str, Mesh, f64); 4] {
+    let (s, c) = 37_f64.to_radians().sin_cos();
+    let turn = |[x, y, z]: Point| {
+        let [x, y] = [x * c - y * s, x * s + y * c];
+        [x, y * c - z * s, y * s + z * c]
+    };
+    let posed = |f: &dyn Fn(Point) -> Point| {
+        mesh(m.coords.iter().map(|&p| f(p)).collect(), m.faces.clone())
+    };
+    [
+        ("stands", posed(&|p| p), 1.0),
+        ("turned", posed(&turn), 1.0),
+        ("moved", posed(&|p| p.map(|v| v + 60.0)), 1.0),
+        ("doubled", posed(&|p| p.map(|v| 2.0 * v)), 2.0),
+    ]
+}
+
+/// The strip of the profile in every pose, from both ends and with either winding.
+fn assert_strip(steps: &[(f64, f64)], wanted: &[usize], what: &str) {
+    let last = steps.len() - 1;
+    let back = |&(d, l): &(f64, f64)| (steps[last].0 - d, l);
+    let back = steps.iter().rev().map(back).collect::<Vec<_>>();
+    for (steps, wanted) in [
+        (steps, wanted.iter().copied().collect::<BTreeSet<_>>()),
+        (&back[..], wanted.iter().map(|&i| last - i).collect()),
+    ] {
+        for (pose, mut m, scale) in poses(&prism(steps)) {
+            for _ in 0..2 {
+                let found = detect(&m, 0.25 * scale, None);
+                assert_eq!(found.strip, wanted, "{what}, {pose}");
+                assert!(found.node.is_empty());
+                m.faces.iter_mut().for_each(|cycle| cycle.reverse());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_wide_end_face_that_keeps_turning_is_not_a_segment_and_one_that_flattens_is() {
+    // A chamfer of 0.06 beside a face twice as wide. At 80 degrees the two are an ellipse:
+    // by shares of the setbacks, not in metres, where the narrow chord alone misses by less.
+    for (tilt, bevel, trimmed) in [(60.0, &[1][..], 1), (80.0, &[1, 2][..], 0)] {
+        let steps = [(0.0, 0.8), (45.0, 0.06), (tilt, 0.12), (90.0, 0.8)];
+        assert_strip(&steps, bevel, &format!("{tilt} degrees"));
+        let events = detect(&prism(&steps), 0.25, None).events;
+        let uneven = events.get("BEVEL_ROW_UNEVEN_FACE").copied();
+        assert_eq!(uneven.unwrap_or(0), trimmed);
+    }
+}
+
+#[test]
+fn a_sloped_sill_is_no_segment_of_the_bevel_below_it() {
+    // A wall, its bevel and the sill of a window, sloped to the outside.
+    // The setbacks of the bevel differ by a tenth: an exact arc stands out without the rule.
+    for segments in [1, 2, 3, 5] {
+        for (tilt, sill) in [(7.0, 0.2), (10.0, 0.2), (15.0, 0.2), (25.0, 0.1)] {
+            let bevel = chords(0.033, 0.03, 90.0 - tilt, segments);
+            let mut steps = vec![(0.0, 0.3), (tilt, sill)];
+            steps.extend(bevel.iter().map(|&(d, l)| (d + tilt, l)));
+            steps.push((90.0, 1.0));
+            let wanted = (2..2 + segments).collect::<Vec<_>>();
+            let what = format!("{segments} segments, {tilt} degrees");
+            assert_strip(&steps, &wanted, &what);
+        }
+    }
+}
+
+#[test]
+fn an_elliptic_bevel_keeps_its_wide_outer_face() {
+    // One setback up to 4 times the other: the outer chord is as wide and as flat as a sill.
+    let mut wide = 0;
+    for segments in [2, 3, 5] {
+        for corner in [60.0, 90.0, 120.0] {
+            for ratio in [1.0, 2.0, 4.0] {
+                let bevel = chords(0.03 * ratio, 0.03, corner, segments);
+                let uneven = bevel[1..].iter().all(|c| bevel[0].1 >= 1.75 * c.1);
+                wide += usize::from(uneven);
+                let steps = [&[(0.0, 1.0)][..], &bevel, &[(corner, 1.0)]].concat();
+                let wanted = (1..=segments).collect::<Vec<_>>();
+                let what = format!("{segments} segments, {corner} degrees, 1 : {ratio}");
+                assert_strip(&steps, &wanted, &what);
+            }
+        }
+    }
+    assert!(wide >= 4, "{wide} profiles have a wide outer face");
+}
+
 #[test]
 fn exclude_a_narrow_reveal_on_either_end_of_a_tangent_profile() {
     for segments in [1, 2, 3, 4] {
