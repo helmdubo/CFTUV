@@ -164,8 +164,7 @@ def _select(context, side, direction, facing, edges, extend):
         if not (beveled or any(edge.seam for edge in bm.edges)):
             notes.append(f"{obj.name} has no seams")
     said = [f"{count['corners']} {side.lower()} {direction.lower()} corner{'s' * (count['corners'] != 1)}"
-            f"{'' if up is None else f' facing {facing.lower()}'}, "
-            f"{count['selected']} {kind}{'s' * (count['selected'] != 1)}"]
+            f"{'' if up is None else f' facing {facing.lower()}'}, {count['selected']} {kind}{'s' * (count['selected'] != 1)}"]
     if count["other"]:
         said.append(f"{count['other']} more with Edges: {'Sharp' if beveled else 'Beveled'}")
     return _report(said, kind, count, (inclined, "neither up nor down", "not measured", "inside one patch", "hidden"), notes)

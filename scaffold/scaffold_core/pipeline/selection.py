@@ -45,8 +45,7 @@ def _lean(direction: Vector3) -> tuple[RunCornerKind | None, bool | None]:
 
 def _answer(turn: float | None, error: float, direction: Vector3, to_scene: Sequence[Vector3], up=None, sides=()):
     """(fold, lean) of one edge or one pair between two sides with these normals, see `seam_corners`."""
-    fold = DihedralKind.UNDEFINED if turn is None else classify_dihedral(turn, error)
-    lean = _lean(_turned(direction, to_scene))[0]
+    fold, lean = DihedralKind.UNDEFINED if turn is None else classify_dihedral(turn, error), _lean(_turned(direction, to_scene))[0]
     if up is not None and lean is RunCornerKind.RIGHT and fold is not DihedralKind.UNDEFINED:
         rows = _normals_to_scene(to_scene)
         looks = {rises for side, rises in (_lean(_turned(n, rows)) for n in sides if n) if side is RunCornerKind.STRAIGHT}
@@ -74,10 +73,8 @@ def seam_corners(
     measured, None no corner of its own: a part of a bound bevel, or a border the program laid and not the user. lean, in
     the scene (`to_scene`: the three rows that turn a direction of the mesh into one of the scene, z up): STRAIGHT is
     upright, RIGHT level, OTHER inclined, None an edge without length. A closed seam has no first edge: its last row goes
-    on in its first.
-
-    up asks a level corner where its level side looks, a floor up, a ceiling down (False). One that looks the other way is no
-    corner here, (None, None); one without a level side, or with two that look apart, keeps its fold and has no lean.
+    on in its first. up asks a level corner where its level side looks, a floor up, a ceiling down (False): one that looks the
+    other way is no corner here, (None, None), one without a level side, or with two that look apart, has a fold and no lean.
     """
     seams = {mark.target_id for mark in context.source_snapshot.marks if mark.value and mark.kind is SourceMarkKind.SEAM}
     joined = {contact.junction_index for contact in binding.contacts}
@@ -90,7 +87,7 @@ def seam_corners(
         answers = []
         for fold, segment in zip(seam.segment_dihedrals or (None,) * len(chain.segments), chain.segments, strict=True):
             angle = fold and fold.signed_angle_radians  # an UNPAIRED seam has no folds, a face without area no angle
-            sides = (fold.first_normal, fold.second_normal) if fold else ()
+            sides = fold and (fold.first_normal, fold.second_normal)
             answers.append(_answer(angle, fold and fold.angle_error_radians, segment.direction, to_scene, up, sides)
                            if segment.source_edge_id in seams else (None, None))
         rows = _rows(answers, chain.source_vertex_run[0] == chain.source_vertex_run[-1])
