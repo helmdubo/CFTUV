@@ -944,6 +944,27 @@ fn a_mark_does_not_make_a_strip_of_a_triangle_among_quads() {
 }
 
 #[test]
+fn both_halves_of_a_strip_in_two_triangles_are_unresolved_without_marks() {
+    let c = cube(|_, _| 0.1);
+    let cut = *c.strip.first().unwrap();
+    let mut faces = c.mesh.faces.clone();
+    let half = vec![faces[cut][0], faces[cut][2], faces[cut][3]];
+    faces[cut].remove(3);
+    let halves = BTreeSet::from([cut, faces.len()]);
+    faces.push(half);
+    let m = mesh(c.mesh.coords.clone(), faces);
+    let rest = &c.strip - &halves;
+    let r = ask(&m, "ROLES", &(&(&c.strip | &c.node) | &halves), &[]);
+    assert_eq!(
+        (set(&r.strips), set(&r.junctions)),
+        (rest.clone(), c.node.clone())
+    );
+    assert_eq!(set(&r.unresolved), halves);
+    let r = ask(&m, "SELECT", &BTreeSet::new(), &[]);
+    assert_eq!((set(&r.strips), set(&r.junctions)), (rest, c.node));
+}
+
+#[test]
 fn a_mark_that_the_shape_contradicts_is_named_and_the_shape_holds() {
     let c = cube(|_, _| 0.1);
     let mut marks = strength(&c);
