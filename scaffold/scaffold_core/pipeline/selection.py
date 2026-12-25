@@ -22,6 +22,7 @@ from scaffold_core.ids import BoundaryLoopId, PatchChainId, PatchId, SourceEdgeI
 from scaffold_core.layer_0_source.marks import SourceMarkKind
 from scaffold_core.layer_1_topology.build import selected_edge_incidence
 from scaffold_core.layer_1_topology.model import Patch, PatchChain
+from scaffold_core.layer_2_geometry.facts import ChainSegmentGeometryFacts
 from scaffold_core.layer_2_geometry.measures import (
     Vector3, cross, dot, length, normalize, polyline_chord_area_vector, scale, signed_dihedral, subtract,
 )
@@ -224,6 +225,21 @@ def free_borders(
     return tuple(found)
 
 
+def _through(direction: Vector3, area: Vector3) -> tuple[RunCornerKind | None, bool | None]:
+    """How a direction stands to a hole of this area, as `_lean` to the vertical: STRAIGHT through it, RIGHT along the wall.
+    And whether it goes into the wall, as the area of a hole looks, or out of it."""
+    return _lean((length(cross(direction, area)), 0., dot(direction, area)))
+
+
+def _around(
+    context: PipelineContext, loop: BoundaryLoopId,
+) -> list[tuple[PatchChainId, ChainSegmentGeometryFacts, SourceFaceId | None, Vector3 | None]]:
+    """The edges of an outline, each with the face of the patch beside it and its normal."""
+    chains, uses = context.geometry_facts.chain_facts, context.geometry_facts.patch_chain_facts
+    return [(use, *edge) for use in context.topology_snapshot.loops[loop].patch_chain_ids for edge in zip(
+        chains[uses[use].chain_id].segments, uses[use].segment_side_face_ids, uses[use].segment_side_normals, strict=True)]
+
+
 def _holes(
     context: PipelineContext,
 ) -> list[tuple[BoundaryLoopId, Vector3, list[tuple[PatchChainId, SourceEdgeId, Vector3, bool]]]]:
@@ -237,16 +253,14 @@ def _holes(
     corners = {(face, fan.source_vertex_id): pi - fan.interior_angle_sum
                for fan in facts.local_face_fan_facts.values() for face in fan.source_face_ids}
     for patch in topology.patches.values():
-        edges = {loop: [(use, segment, *side) for use in topology.loops[loop].patch_chain_ids for segment, *side in zip(
-            facts.chain_facts[facts.patch_chain_facts[use].chain_id].segments, facts.patch_chain_facts[use].segment_side_face_ids,
-            facts.patch_chain_facts[use].segment_side_normals, strict=True)] for loop in patch.loop_ids}
+        edges = {loop: _around(context, loop) for loop in patch.loop_ids}
         turns = {loop: sum(corners.get((face, end), nan) / 2 for _, segment, face, _ in edges[loop]  # each corner from both edges
                            for end in (segment.start_source_vertex_id, segment.end_source_vertex_id)) for loop in edges}
         for loop, turn in turns.items():
             area = polyline_chord_area_vector(loop_points(context, topology.loops[loop]))
             if area and turn < max(0., *turns.values()) - pi:
                 holes.append((loop, area, [
-                    (use, segment.source_edge_id, normal, _lean((length(cross(normal, area)), 0., dot(normal, area)))[1] is False)
+                    (use, segment.source_edge_id, normal, _through(normal, area)[1] is False)
                     for use, segment, _, normal in edges[loop] if normal and segment.source_edge_id not in flat]))
     return holes
 
@@ -275,38 +289,57 @@ def reveals(
     openings they stand in, one seen from both sides of the wall is one; of the holes without reveals, in a wall of two
     sheets the front of a window too; of the openings where the reveals are one patch with the wall, the niche or the room.
 
-    A patch that closes the hole is no reveal: it ends nowhere else, as a niche or a room does, or more of it than the hole
-    looks back, the wall behind in one patch with the reveals. A hole with inner and flat corners alone is no opening.
+    A patch that closes the hole is no reveal: it looks straight back at one of its ends, as the wall behind in one patch with
+    the reveals does, or more of it than the hole looks back, as of a room. Where all that is met at the hole ends only there
+    and at one another, what looks out closes it too: a niche, a panel, the wall itself in a frame of its bevels. Where nothing
+    goes into the wall, or over inner and flat corners alone, there is no opening.
     """
     facts, topology, rows = context.geometry_facts, context.topology_snapshot, _normals_to_scene(to_scene)
-    over, faces = _over(context, to_scene, binding), selected_edge_incidence(
-        context.source_snapshot, tuple(context.source_snapshot.faces))
+    over, (thin, flat) = _over(context, to_scene, binding), _without_area(context)
+    free = {edge for edge, sides in selected_edge_incidence(
+        context.source_snapshot, tuple(context.source_snapshot.faces)).items() if len(sides) == 1}
     bevels, found, walls, bare, joined = _beveled(binding), {}, [], [], []
 
-    def closes(patch, loop, area):
-        ends = [over.get((use, edge)) for ring in topology.patches[patch].loop_ids for use in topology.loops[ring].patch_chain_ids
-                for edge in topology.chains[topology.patch_chains[use].chain_id].source_edge_ids
-                if (use, edge) in over or len(faces[edge]) == 1]  # a seam of the patch with itself is no end of it
-        fact = facts.patch_facts[patch]
-        back = sum(size * max(0., dot(side, area)) for (side, _), size in zip(fact.face_normals, fact.face_areas))
-        return back > dot(area, area) or all(end and (end[0] is None or end[2].loop_id == loop) for end in ends)
+    def closing(met, near, loop, area):
+        """Those of the patches met at a hole that close it. near: all that stand at it, over any corner."""
+        ends = {patch: [(over.get((use, segment.source_edge_id)), segment.source_edge_id not in flat and normal)
+                        for ring in topology.patches[patch].loop_ids for use, segment, _, normal in _around(context, ring)
+                        if (use, segment.source_edge_id) in over or segment.source_edge_id in free]
+                for patch in met}  # a seam of the patch with itself is no end of it
+
+        def is_here(end):  # a free edge is not; without a fold it is a border of a bevel, and the patch goes on
+            return end is not None and (end[0] is None or end[2].loop_id == loop or end[2].patch_id in near)
+
+        nowhere_else = all(is_here(end) for rows in ends.values() for end, _ in rows)
+        for patch, rows in ends.items():
+            fact = facts.patch_facts[patch]
+            ends_back = any(normal and _through(normal, area) == (RunCornerKind.STRAIGHT, True) for _, normal in rows)
+            back = sum(size * max(0., dot(side, area)) for (side, _), size in zip(fact.face_normals, fact.face_areas))
+            if ends_back or back > dot(area, area) or nowhere_else and _through(fact.normal, area)[1] is False:
+                yield patch
+
+    def goes_in(patch, area):  # a panel, or a block in the wall, looks out with all of its faces
+        return any(_through(side, area)[1] is not False for face, (side, _) in zip(
+            topology.patches[patch].source_face_ids, facts.patch_facts[patch].face_normals) if face not in thin)
 
     for loop, area, edges in _holes(context):
-        wall, met, opening, goes_on = topology.loops[loop].patch_id, {}, False, False
+        wall, met, near, opening, goes_on = topology.loops[loop].patch_id, {}, set(), False, False
         aside = _lean(_turned(area, rows))[0] is RunCornerKind.RIGHT
         for use, edge, normal, across in edges if wall not in bevels else ():
             fold, _, other, _ = over.get((use, edge), (None, None, None, None))
+            near.update((other.patch_id,) if other else ())
             if not across:  # the wall itself goes into the opening
-                goes_on |= aside and (len(faces[edge]) == 1 or fold is DihedralKind.CONCAVE)
+                goes_on |= aside and (edge in free or fold is DihedralKind.CONCAVE)
             elif _lean(_turned(normal, rows))[0] is RunCornerKind.RIGHT:
-                opening |= len(faces[edge]) == 1 or bool(other) and fold not in (DihedralKind.COPLANAR, DihedralKind.CONCAVE)
+                opening |= edge in free or bool(other) and fold not in (DihedralKind.COPLANAR, DihedralKind.CONCAVE)
                 if fold is DihedralKind.CONVEX:
                     met[other.patch_id] = None
-        lining = [patch for patch in met if not closes(patch, loop, area)]
+        closed = set(closing(met, near, loop, area))
+        lining = [patch for patch in met if patch not in closed]
         found.update(dict.fromkeys(lining))
         if lining:
             walls.append((wall, frozenset(lining)))
-        elif opening or goes_on:
+        elif goes_on or opening and (not met or any(goes_in(patch, area) for patch in met)):
             (joined if met or goes_on else bare).append({wall, *met})
     openings = []  # the holes that share a reveal: one window from both sides, or two of them over one sill
     for hole in walls:

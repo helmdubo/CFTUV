@@ -869,6 +869,7 @@ WINDOWS = {  # the faces, the labels of the reveals, the openings with them, wit
     "a bay out of the wall": (FRONT + _lining(rows=(_plane(0.), _plane(-.5))), [], 0, 0, 0),
     "a flat panel": (FRONT + _pane("panel"), [], 0, 0, 0), "no reveals": (FRONT, [], 0, 1, 0),
     "a niche in one patch": (FRONT + _lining("niche") + _pane("niche", .5), [], 0, 0, 1),
+    "a niche whose back is one patch with the sill": (FRONT + _lining() + _pane("sill", .5), FOUR[:3], 1, 0, 0),
     "one patch with the wall behind": (FRONT + _lining("back") + BACK, [], 0, 0, 1),
     "the sill alone apart from the wall behind": (FRONT + [(f, "sill" if s == "sill" else "back") for f, s in _lining()] + BACK,
                                                   ["sill"], 1, 0, 0),
@@ -878,7 +879,9 @@ WINDOWS = {  # the faces, the labels of the reveals, the openings with them, wit
     "one patch with the wall in front": (_lining("wall") + FRONT + BACK, [], 0, 0, 1),
     "a raised panel, one patch with its slope": (FRONT + _lining("wall", (_plane(0.), _plane(-.1, -.4)))
                                                  + [([(x + (2. - x) * .4, -.1, z + (1.5 - z) * .4) for x, _, z in f], n)
-                                                    for f, n in _pane("panel")], [], 0, 0, 1),
+                                                    for f, n in _pane("panel")], [], 0, 0, 0),
+    "a casing flush with the wall behind": (FRONT + _lining("ring") + _lining("ring", (_plane(.5), _plane(.5, .2)))  # a wall but for its size
+                                            + _sheet("back", _plane(.5, .2), turn=-1), [], 0, 0, 1),
     "a wall cut through its window": (_sheet(lambda i: f"wall{i // 2}") + _lining("ring"), [], 0, 0, 0),
     "both walls cut through a splayed window": (_sheet(lambda i: f"wall{i // 2}") + _lining("ring", WIDE)
                                                + _sheet(lambda i: f"back{i // 2}", _plane(.5, .4), turn=-1), [], 0, 0, 1),
@@ -900,6 +903,52 @@ def test_the_reveals_are_what_a_wall_turns_into_at_its_hole(faces, labels, openi
         assert _revealed(moved(source, angle, offset), names_, [turned(axis, angle) for axis in SCENE]) == expected
     for scene in (*MIRRORS[:2], ((2., 0., 0.), (0., .3, 0.), (0., 0., 5.))):
         assert _revealed(source, names_, scene) == expected
+
+
+def _wide(label, y=0., turn=1, grow=.9):
+    """The wall with a window larger than all that is left of it."""
+    return _sheet(label, _plane(y, grow), turn=turn)
+
+
+@pytest.mark.parametrize("merged,labels,joined", (
+    ({}, FOUR, 0), (dict.fromkeys(FOUR, "back"), [], 1), (dict.fromkeys(FOUR, "wall"), [], 1),
+    (dict.fromkeys(FOUR[:3], "back"), ["sill"], 0), ({"sill": "back"}, FOUR[:3], 0),
+), ids=("apart", "with the wall behind", "with the wall in front", "but the sill", "the sill alone"))
+def test_a_wall_smaller_than_its_window_is_no_reveal(merged, labels, joined):
+    faces = _wide("wall") + _lining(rows=(_plane(0., .9), _plane(.5, .9))) + _wide("back", .5, -1)
+    source, names_ = _named([(face, merged.get(label, label)) for face, label in faces])
+    for angle, offset in ((0., 0.), (37., 60.)):
+        assert _revealed(moved(source, angle, offset), names_, [turned(axis, angle) for axis in SCENE]) == (labels, int(not joined), 0, joined)
+
+
+def test_a_face_without_area_at_the_end_of_a_reveal_does_not_look_back():
+    sill = [([(1., 0., 1.), (2., 0., 1.), (3., 0., 1.), (3., .5, 1.), (1., .5, 1.)], "sill"), ([(1., .5, 1.), (3., .5, 1.), (2., .5, 1.)], "sill")]
+    source, names_ = _named([face for face in FRONT + _lining() if face[1] != "sill"] + sill)
+    for angle in range(0, 360, 5):  # its normal is the rounding of the places
+        scene = [turned(axis, float(angle)) for axis in SCENE]
+        assert _revealed(moved(source, float(angle), 5.), names_, scene) == (FOUR, 1, 0, 0)
+
+
+def test_what_goes_on_with_the_wall_is_no_reveal_and_no_opening():
+    """A panel in the wall, of one patch or of two, on a wall bent by the hand or by its plan, and the face of a block in the
+    frame of its bevels: outer corners stand around them, and nothing goes into the wall."""
+    halves = [(face, "left" if max(x for x, *_ in face) <= 2. else "right") for face, _ in _pane("panel")]
+    frame = _lining("wall", (_plane(0.), _plane(-.1, -.2)))
+    raised = [([(x + (2. - x) * .2, -.1, z + (1.5 - z) * .2) for x, _, z in face], label) for face, label in halves]
+    bent = [([(x, y + .002 * sin(7. * x + 11. * z), z) for x, y, z in face], label) for face, label in FRONT + halves]
+    aslant = [([(x, {1.: -.002, 3.: .002}.get(x, 0.), z) for x, _, z in face], label) for face, label in FRONT + halves]  # outer at one alone
+    for faces in (bent, aslant, _tower(FRONT + halves, 3.), _tower(FRONT + _pane("panel"), 3.), FRONT + frame + raised):
+        assert _revealed(*_named(faces)) == ([], 0, 0, 0)
+
+
+def test_a_panel_with_a_face_without_area_is_no_opening():
+    low, high, rest = ((x, -.1, z) for x, z in ((2., 1.1), (2., 1.9), (2., 1.5)))
+    left, right = ([(x, -.1, z) for z in zs] for x, zs in ((1.2, (1.9, 1.1)), (2.8, (1.1, 1.9))))
+    panel = [([*left, low, rest, high], "panel"), ([low, *right, high], "panel"), ([low, high, rest], "panel")]
+    source, names_ = _named(FRONT + _lining("wall", (_plane(0.), _plane(-.1, -.2))) + panel)
+    for angle in range(0, 360, 5):  # its normal is the rounding of the places
+        scene = [turned(axis, float(angle)) for axis in SCENE]
+        assert _revealed(moved(source, float(angle), 5.), names_, scene) == ([], 0, 0, 0)
 
 
 @pytest.mark.parametrize("lining,labels", (("{}", FOUR), ("ring", RING)))
