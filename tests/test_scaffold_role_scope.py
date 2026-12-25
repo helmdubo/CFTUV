@@ -1,6 +1,7 @@
 """Only a speculative, disconnected role network may lose its virtual seams."""
 
 from dataclasses import make_dataclass, replace
+import sys
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, call, create_autospec
 
@@ -217,6 +218,58 @@ def test_select_corners_binds_the_bevels_and_asks_nothing_about_joins(host, conf
         "patch_adjacencies": ("adjacencies",), "patch_quad_ladder_relations": ("ladders",)}
     for joins in (api.passes.prepare_inferred_joins, api.passes.run_pass_1_relations, api.prepare_quilts):
         joins.assert_not_called()
+
+
+def test_pick_and_detach_take_the_bevels_that_unwrap_asks_about(host, capsys):
+    """Every strip and junction of the query; none where nothing was found, and none, by name, where a marked one is refused."""
+    _, ctx, roles, read = host
+    topology = roles.split.topology
+    assert scaffold_bevel.asked(ctx.active_object) == (*topology.chains, *topology.junctions)
+    branched = replace(topology, rails=(topology.rails[0], ("BRANCHED", *topology.rails[1][1:])))  # Unwrap does not ask about these
+    read.return_value = replace(roles, split=replace(roles.split, topology=branched))
+    assert scaffold_bevel.asked(ctx.active_object) == (topology.chains[0], topology.junctions[0])
+    read.return_value = replace(roles, overrides={1: 1})
+    capsys.readouterr()
+    assert scaffold_bevel.asked(ctx.active_object) == ()
+    assert "BEVEL_BIND_AUTHORED_ROLE face=1 using mesh seams" in capsys.readouterr().out
+    read.side_effect = RuntimeError("BEVEL_NATIVE_UNAVAILABLE")
+    assert scaffold_bevel.asked(ctx.active_object) == ()
+    read.side_effect = RuntimeError("BEVEL_NATIVE_BROKEN")
+    with pytest.raises(RuntimeError, match="BEVEL_NATIVE_BROKEN"):
+        scaffold_bevel.asked(ctx.active_object)
+
+
+@pytest.fixture
+def whole(host, monkeypatch):
+    """The rule of a press on a plan of three patches: two of three faces, and a face alone."""
+    monkeypatch.setitem(sys.modules, "mathutils.bvhtree", NS(BVHTree=None))
+    from cftuv import scaffold_apart
+    rows = ("f0", "f1", "f2"), ("f3", "f4", "f5"), ("f6",)
+    plan = NS(topology_snapshot=NS(patches={f"patch:{i}": NS(source_face_ids=row) for i, row in enumerate(rows)}))
+    return lambda *word: scaffold_apart._whole(plan, *word)
+
+
+@pytest.mark.parametrize("numbers, said, alone, word", [
+    ({}, {0: 1}, (), {0: 1, 1: 1, 2: 1}),  # a wall takes the bevels that Unwrap leaves in its patch, and no other patch
+    ({}, {0: 1, 6: 1}, {6}, {0: 1, 1: 1, 2: 1, 6: 1}),  # beside it a bevel that is a patch of its own
+    ({}, {0: 1, 3: 1}, (), dict.fromkeys(range(6), 1)),  # walls of two patches
+    ({}, {0: 1, 1: 1, 2: 1}, {1}, {0: 1, 1: 1, 2: 1}),  # the whole patch was selected
+    ({4: 1, 5: 2, 6: 3}, {0: 4, 1: 4, 2: 4}, (), {0: 4, 1: 4, 2: 4, 4: 1, 5: 2, 6: 3}),  # old words of other patches stay
+    ({3: 1, 4: 2, 6: 3}, {3: 0}, (), {3: 0, 4: 0, 5: 0, 6: 3}),  # Attach leaves no word in a patch
+])
+def test_a_word_goes_on_whole_patches(whole, numbers, said, alone, word):
+    assert whole(numbers, said, alone) == word
+
+
+@pytest.mark.parametrize("said, alone", [
+    ({0: 1}, {0}), ({0: 1, 1: 1}, {1}),  # inside a patch, by itself and with its wall
+    ({0: 1, 4: 1}, {4}), ({1: 1, 3: 1}, {1}), ({1: 1, 4: 1}, {1, 4}),  # in one of two patches, in both
+    ({1: 1, 6: 1}, {1, 6}),  # beside a bevel that Unwrap cuts out
+])
+def test_a_bevel_left_in_a_patch_is_refused(whole, said, alone):
+    with pytest.raises(ValueError) as refused:
+        whole({}, said, alone)
+    assert str(refused.value) == "APART_BEVEL_SEWN Unwrap does not cut this bevel out yet. Draw a seam around it"
 
 
 def test_only_unmarked_automatic_queries_can_request_an_original_seam_network(host):

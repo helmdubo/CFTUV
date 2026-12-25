@@ -444,7 +444,7 @@ def _bevelled(bm, width, segments, profile):
     their faces."""
     bm.normal_update()
     strength = bm.faces.layers.int.new("__mod_weightednormals_faceweight")
-    bmesh.ops.bevel(bm, geom=[e for e in bm.edges if e.calc_face_angle() > 1.], offset=width, segments=segments, profile=profile,
+    bmesh.ops.bevel(bm, geom=[e for e in bm.edges if e.calc_face_angle(0.) > 1.], offset=width, segments=segments, profile=profile,
                     affect="EDGES", face_strength_mode="ALL")
     for items in (bm.verts, bm.edges, bm.faces):
         items.index_update()
@@ -464,6 +464,8 @@ def _bevelled(bm, width, segments, profile):
         ends = [(j, tuple(e.index for e, f in rim.items() if f in node)) for j, node in enumerate(nodes) if node & {*rim.values()}]
         contacts += [(i, j, edges) for j, edges in ends]
         rails.append(("OPEN", *((e.index,) for e, f in rim.items() if not any(f in node for node in nodes)), *(edges for _, edges in ends)))
+        if len(ends) == 1:  # the other end of the strip is an open edge of the mesh
+            rails[-1] += (tuple(e.index for f in bm.faces if f.index in strip for e in f.edges if e.is_boundary),)
     mesh = bpy.data.meshes.new("bevelled")
     bm.to_mesh(mesh)
     bm.free()
@@ -488,6 +490,19 @@ def _bevelled_window(corners):
     for i in range(corners):
         bm.edges.get((front[0][i], front[1][i])).seam = True
     return _bevelled(bm, .1, 2, .5)
+
+
+def _bevelled_corners():
+    """Two inner corners of a room, apart, each of three walls: a strip of two faces at each edge, three faces where three
+    meet, and no seam. The roles are a guess of the search and no word of the artist, so Unwrap may refuse them."""
+    bm = bmesh.new()
+    for x in (0., 10.):
+        o, a, b, c, ab, ac, bc = (bm.verts.new((x + 3. * i, 3. * j, 3. * k)) for i, j, k in (
+            (0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 0), (1, 0, 1), (0, 1, 1)))
+        for ring in ((o, a, ab, b), (o, c, ac, a), (o, b, bc, c)):
+            bm.faces.new(ring)
+    mesh, roles = _bevelled(bm, .2, 2, .5)
+    return mesh, replace(roles, split=replace(roles.split, source=bf.BEVEL_SPLIT_GEOMETRIC), source=bf.BEVEL_SELECT_GEOMETRIC)
 
 
 def _press_apart(mesh, faces):

@@ -420,6 +420,17 @@ def query(obj, warnings, *, trace=None):
     return None, False
 
 
+def asked(obj):
+    """The faces of every strip and junction that Unwrap asks about and Select Corners reads, whether a seam runs around them or
+    not. None where their reading is refused, as for a wrong role of the user: the seams answer, and Unwrap says why."""
+    try:
+        roles, _ = query(obj, [])
+    except ValueError as exc:
+        print(f"[CFTUV][Scaffold] {exc} using mesh seams")
+        return ()
+    return (*roles.split.topology.chains, *roles.split.topology.junctions) if roles else ()
+
+
 def prepare(api, source, roles):
     """Project missing boundaries onto the immutable input. Keep every artist seam."""
     if problem := bevel_native.selection_problem(roles.split):
