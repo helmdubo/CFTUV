@@ -1,7 +1,7 @@
 """Нажатие «Build Decal Mesh» по выделенным граням бевела (BEVEL_FACES_INWARD_OUTWARD_V1): чтение bmesh и пакет анализа.
 
-Решения принимает `bevel_faces` (чистый Python); здесь только Blender:
-- локальный вид меша вокруг выделения (циклы граней, координаты, номера рёбер, атрибут Face Strength);
+Роли граней находит Rust (`bevel_native`), план - `bevel_faces`; здесь только Blender:
+- локальный вид меша вокруг выделения (циклы граней, координаты, номера рёбер);
 - пакет анализа ПОДМНОЖЕСТВА граней (`build_analysis_bundle(bm, scope, ...)`): грань вне анализа для него не существует, и граница
   выделения становится открытой границей меша (`_neighbor_for_side` даёт MESH_BORDER) - «как будто другой части нет»;
 - разрез «узел | полоса» INWARD (BEVEL_NODE_STRIP_SPLIT_V1) - флаги шва на рёбрах разреза ТОЛЬКО на время анализа, в `finally`
@@ -11,9 +11,8 @@
   а живая ширина сверяет с мешем ОТПЕЧАТОК МЕША (`mesh_digest` записи кнопки).
 Путь по рёбрам сюда не заходит и не меняется.
 
-Кнопка «Select Bevel Faces» (BEVEL_SELECT_FACES_V1): вид всего меша в координатах мира с выделенными гранями (`read_mesh_view`,
-семена BEVEL_SELECT_SEED_V1) и запись предложенного выделения граней (`apply_face_selection`); что выделять, решают
-`bevel_faces.select_bevel_faces` (весь меш) и `bevel_seed.select_from_seeds` (группа выделенных граней).
+Кнопка «Select Bevel Faces» (BEVEL_SELECT_FACES_V1): запись предложенного выделения граней (`apply_face_selection`); что выделять,
+решает `bevel_native.select_proposal`.
 """
 
 from __future__ import annotations
@@ -23,13 +22,11 @@ from dataclasses import dataclass, replace
 from .bevel_faces import (
     BEVEL_FACES_NO_SOURCE,
     BOTH,
-    FACE_STRENGTH_ATTRIBUTE,
     INWARD,
     OUTWARD,
     STRIP_BOUNDARIES,
     BevelFacesPlanV1,
     BevelFacesViewV1,
-    BevelMeshViewV1,
     scope_digest,
 )
 from .bevel_copy import BevelCopySpecV1, copy_spec
@@ -71,7 +68,7 @@ def face_side_of(context, mesh_settings) -> str | None:
 
 
 def read_view(bm, *, face_ids=None) -> BevelFacesViewV1:
-    """Выделенные грани, их соседи по рёбрам, координаты, номера рёбер выделенных граней и Face Strength выделенных граней."""
+    """Выделенные грани, их соседи по рёбрам, координаты и номера рёбер выделенных граней."""
 
     bm.faces.ensure_lookup_table()
     selected = [face for face in bm.faces if (face.select and not face.hide if face_ids is None else face.index in face_ids)]
@@ -89,9 +86,7 @@ def read_view(bm, *, face_ids=None) -> BevelFacesViewV1:
         for cycle in faces.values()
         for index in cycle
     }
-    layer = bm.faces.layers.int.get(FACE_STRENGTH_ATTRIBUTE)
-    strength = None if layer is None else {int(face.index): int(face[layer]) for face in selected}
-    return BevelFacesViewV1(coords, faces, frozenset(int(face.index) for face in selected), edge_ids, strength)
+    return BevelFacesViewV1(coords, faces, frozenset(int(face.index) for face in selected), edge_ids)
 
 
 @dataclass(frozen=True, slots=True)
@@ -262,25 +257,8 @@ def plan_face_build(bm, obj, side: str, *, strip_sides_only=False, selected_face
     return FaceBuildV1(plan, mesh_revision, revision, copy, buffers)
 
 
-def read_mesh_view(bm, matrix_world) -> BevelMeshViewV1:
-    """Все грани меша, координаты вершин в мире (ширина бевела - метры сцены), Face Strength всех граней либо `None` и выделенные
-    грани (семена).
-
-    Номера элементов обновляются (`index_update`): после правки топологии в Edit Mode они бывают устаревшими, а выделение пишется
-    по тем же номерам. Меш не меняется.
-    """
-
-    bm.verts.index_update()
-    bm.faces.index_update()
-    coords = {int(vertex.index): tuple(float(value) for value in matrix_world @ vertex.co) for vertex in bm.verts}
-    faces = {int(face.index): tuple(int(vertex.index) for vertex in face.verts) for face in bm.faces}
-    layer = bm.faces.layers.int.get(FACE_STRENGTH_ATTRIBUTE)
-    strength = None if layer is None else {int(face.index): int(face[layer]) for face in bm.faces}
-    return BevelMeshViewV1(coords, faces, strength, frozenset(int(face.index) for face in bm.faces if face.select))
-
-
 def apply_face_selection(bm, face_ids, extend: bool) -> None:
-    """Выделение граней `face_ids` (номера `read_mesh_view`) в режиме граней: заменяет выделение либо добавляет к нему."""
+    """Выделение граней `face_ids` (номера граней меша) в режиме граней: заменяет выделение либо добавляет к нему."""
 
     bm.select_mode = {"FACE"}
     if not extend:
@@ -319,7 +297,6 @@ __all__ = (
     "apply_face_selection",
     "face_side_of",
     "plan_face_build",
-    "read_mesh_view",
     "read_view",
     "restore_face_selection",
     "split_refused_patches",

@@ -383,7 +383,7 @@ def _contacts(contacts, strips, junctions, adjacent):
             continue
         strip_ids = {strip_index[p] for p in owners if p in strip_index}
         node_ids = {junction_index[p] for p in owners if p in junction_index}
-        if len(strip_ids) > 1 or len(node_ids) > 1:
+        if len(node_ids) > 1:  # two strips meet here end to end: a rail beside a bevel is refused before
             raise ValueError(f"BEVEL_BIND_GROUP_SPLIT edge={edge}")
         if strip_ids and node_ids:
             shared[strip_ids.pop(), node_ids.pop()].add(edge)

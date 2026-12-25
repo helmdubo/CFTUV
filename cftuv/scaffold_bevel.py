@@ -81,12 +81,18 @@ def _authored(roles):
 
 
 def _components(topology):
-    """Strip and junction contacts are indivisible when projecting virtual cuts."""
+    """Strip and junction contacts are indivisible when projecting virtual cuts, and so are two strips end to end."""
     n = len(topology.chains)
     graph = {i: set() for i in range(n + len(topology.junctions))}
     for i, j, _ in topology.contacts:
         graph[i].add(n + j)
         graph[n + j].add(i)
+    at = {}  # the end of a strip: the first strip that ends there
+    for i, (_, _, _, start, end) in enumerate(topology.rails):
+        for edge in (*start, *end):
+            other = at.setdefault(edge, i)
+            graph[i].add(other)
+            graph[other].add(i)
     seen = set()
     for start in graph:
         if start in seen:

@@ -216,7 +216,7 @@ def _run_case(name, obj, expect_source):
     bevel = frozenset(polygon.index for polygon in obj.data.polygons if polygon.material_index == 1)
     _enter_face_selection(obj, bevel)
     events = dict(plan_face_build(bmesh.from_edit_mesh(obj.data), obj, "INWARD").plan.events)
-    assert "BEVEL_CLASS_DISAGREES" not in events, (name, events)  # с атрибутом геометрия считается тоже и согласна
+    assert "BEVEL_STRENGTH_CONFLICT" not in events, (name, events)  # с атрибутом геометрия считается тоже и согласна
     before = _mesh_state(obj)
     assert before[1] == 0 and before[2] == bevel
     built, refused, status, seconds = _press(obj, "INWARD")

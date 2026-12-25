@@ -4,9 +4,12 @@ import sys
 from collections import Counter
 from inspect import getmodule
 from pathlib import Path
+from random import Random
 from unittest.mock import patch
 
+import bmesh
 import bpy
+from mathutils import Vector
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_scaffold_panel import _maps  # noqa: E402
@@ -15,7 +18,7 @@ from test_bevel_scaffold_source import _state  # noqa: E402
 from test_bevel_select_faces import _modifier_bevel  # noqa: E402
 
 import cftuv  # noqa: E402
-from cftuv import bevel_faces, bevel_native, envelope_wall_cut as bridge  # noqa: E402
+from cftuv import bevel_faces, bevel_native, envelope_wall_cut as bridge, scaffold_uv_operator as uv  # noqa: E402
 
 
 def _cube(segments, strength):
@@ -73,10 +76,131 @@ def _artist_cut():
     try:
         bpy.ops.hotspotuv.unwrap_scaffold(straighten_strips=False)
     except RuntimeError as exc:
-        assert "BEVEL_BIND_PATCH_SPLIT" in str(exc), exc
+        assert "BEVEL_BIND_RAIL_NEIGHBOR" in str(exc), exc
     else:
-        raise AssertionError("A strip spanning different artist patches must not bind")
+        raise AssertionError("A strip cut along by the artist must not bind")
     assert (_source(obj), _maps(mesh), mesh.uv_layers.active_index) == before
+
+
+def level_box(noise=0.):
+    """A box 4 x 1 x 3 on the ground, its upright and upper edges beveled in two segments. The seams of the artist lie on the
+    borders of the bevels, on the lower edges and around the box at half its height, over the four upright bevels too."""
+    bm = bmesh.new()
+    low, high = ([bm.verts.new((x * 2., y * .5, z)) for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1))] for z in (0., 3.))
+    bm.faces.new(low[::-1])
+    bm.faces.new(high)
+    for i in range(4):
+        bm.faces.new((low[i], low[i - 3], high[i - 3], high[i]))
+    bmesh.ops.bevel(bm, geom=[e for e in bm.edges if any(v.co.z > 1. for v in e.verts)], offset=.05, offset_type="OFFSET",
+                    segments=2, profile=.5, affect="EDGES", material=1)
+    bmesh.ops.bisect_plane(bm, geom=[*bm.verts, *bm.edges, *bm.faces], plane_co=(0., 0., 1.5), plane_no=(0., 0., 1.))
+    for edge in bm.edges:
+        a, b = (v.co.z for v in edge.verts)
+        sides = sorted(face.material_index for face in edge.link_faces)
+        edge.seam = abs(a - 1.5) + abs(b - 1.5) < 1e-6 or sides == [0, 1] or sides == [0, 0] and max(a, b) < 1e-6
+    shift = Random(2)
+    for vert in bm.verts:
+        vert.co += Vector([shift.uniform(-noise, noise) for _ in range(3)])
+    mesh = bpy.data.meshes.new("Level")
+    for name in ("Wall", "Bevel"):
+        mesh.materials.append(bpy.data.materials.new(name))
+    bm.to_mesh(mesh)
+    bm.free()
+    obj = bpy.data.objects.new("Level", mesh)
+    bpy.context.collection.objects.link(obj)
+    return obj
+
+
+def _cut_across():
+    """The artist parts the upright bevels level: every piece is read and sewn to its wall, the seam between two stays cut.
+    A seam across one of the two segments alone parts nothing, and the program refuses its network."""
+    for missing in (0, 1):
+        _clean()
+        obj = level_box()
+        mesh = obj.data
+        bpy.context.view_layer.objects.active = obj
+        obj.select_set(True)
+        bevel = {f.index for f in mesh.polygons if f.material_index}
+        sides = {}
+        for f in bevel:
+            for i in mesh.polygons[f].loop_indices:
+                sides.setdefault(mesh.loops[i].edge_index, set()).add(f)
+        level = sorted(e for e, faces in sides.items() if len(faces) == 2 and mesh.edges[e].use_seam)
+        assert len(level) == 8
+        for edge in level[:missing]:
+            mesh.edges[edge].use_seam = False
+        with patch.object(uv, "_verify", wraps=uv._verify) as verify:
+            _unwrap(obj)
+        _, _, plan, result, info, *_ = verify.call_args.args
+        if missing:
+            assert plan.binding is None and len(result.assembly.islands) == 4
+            continue
+        assert {row["verdict"] for row in info["quality"].values()} == {"ACCEPTED"}
+        assert (len(plan.binding.strips), len(plan.binding.junctions), len(result.assembly.islands)) == (12, 4, 3)
+        assert {int(f[1:]) for s in plan.binding.strips for f in s.patch.source_face_ids} < bevel
+        assert {f"e{e}" for e in level} <= set(result.uv_cut_source_edge_ids)
+        ends = [side for s in plan.binding.strips for side in s.start + s.end if int(side.edge_id[1:]) in level]
+        assert len(ends) == 16 and all(side.neighbor for side in ends)
+
+
+def _house(target, x, segments, *levels, foot=True, split=None, over=False):
+    """A house 4 x 4 x 6 with a bevel on every edge, seams of the artist around it at the levels, added to the target.
+    split: a level without a seam between two of them, and below it one face of a bevel in two triangles. over: the bevel of the
+    upper edges is laid later, a ring over the ends of the upright ones, with the seam between them."""
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=1.)
+    for vert in bm.verts:
+        vert.co = vert.co.x * 4. + x, vert.co.y * 4., vert.co.z * 6. + 3.
+    first = [e for e in bm.edges if min(v.co.z for v in e.verts) < 1. and (foot or max(v.co.z for v in e.verts) > 1.) or not over]
+    bmesh.ops.bevel(bm, geom=first, offset=.1 if over else .05, segments=segments, profile=.5, affect="EDGES", material=1)
+    if over:
+        top = [e for e in bm.edges if all(v.co.z > 6. - 1e-6 for v in e.verts)]
+        bmesh.ops.bevel(bm, geom=top, offset=.02, segments=2, profile=.5, affect="EDGES", material=1)
+    for level in (*levels, *((split,) if split else ())):
+        bmesh.ops.bisect_plane(bm, geom=[*bm.verts, *bm.edges, *bm.faces], plane_co=(0., 0., level), plane_no=(0., 0., 1.), dist=1e-6)
+    for edge in bm.edges:
+        edge.seam = (any(all(abs(v.co.z - level) < 1e-5 for v in edge.verts) for level in levels)
+                     or len({face.material_index for face in edge.link_faces}) == 2)
+    if split:
+        faces = [f for f in bm.faces if f.material_index and levels[0] < f.calc_center_median().z < split]
+        bmesh.ops.triangulate(bm, faces=[max(faces, key=lambda f: f.calc_center_median().x + f.calc_center_median().y)])
+    mesh = bpy.data.meshes.new("House")
+    bm.to_mesh(mesh)
+    bm.free()
+    target.from_mesh(mesh)
+    bpy.data.meshes.remove(mesh)
+
+
+def _unread_pieces():
+    """A piece between two seams that is not read is left out alone. The strips beside it are read, and so is the other house."""
+    for house, strips, nodes, unread in (
+            (dict(segments=2), 24, 16, 0),
+            (dict(segments=3, levels=(2., 2.06)), 28, 16, 4),  # shorter than wide: its sides are taken for its ends
+            (dict(segments=2, levels=(2., 3.), split=2.5), 31, 16, 1),
+            (dict(segments=4, levels=(5.98,), over=True), 20, 12, 1)):  # the ends of four strips at the side of a ring
+        _clean()
+        bm = bmesh.new()
+        _house(bm, 0., 2)
+        alone = len(bm.faces)
+        _house(bm, 10., house.pop("segments"), *house.pop("levels", ()), **house)
+        mesh = bpy.data.meshes.new("Houses")
+        for name in ("Wall", "Bevel"):
+            mesh.materials.append(bpy.data.materials.new(name))
+        bm.to_mesh(mesh)
+        bm.free()
+        obj = bpy.data.objects.new("Houses", mesh)
+        bpy.context.collection.objects.link(obj)
+        bpy.context.view_layer.objects.active = obj
+        obj.select_set(True)
+        found = bevel_native.whole_mesh_roles(obj).split.topology
+        with patch.object(uv, "_verify", wraps=uv._verify) as verify:
+            _unwrap(obj)
+        _, _, plan, _, info, *_ = verify.call_args.args
+        binding = plan.binding
+        case = strips, nodes, len(found.chains)
+        assert (len(binding.strips), len(binding.junctions), len(found.chains) - len(binding.strips)) == (strips, nodes, unread), case
+        whole = [min(int(f[1:]) for f in s.patch.source_face_ids) < alone for s in binding.strips]
+        assert sum(whole) == 12 and {row["verdict"] for row in info["quality"].values()} == {"ACCEPTED"}, (case, info["quality"])
 
 
 def _joined_roles(api, context, binding, result):
@@ -145,6 +269,8 @@ if __name__ == "__main__":
             for mode in ("FSTR_NONE", "FSTR_NEW", "FSTR_ALL"):
                 assert _unwrap(_cube(segments, mode)) == expected, (segments, mode)
         _artist_cut()
+        _cut_across()
+        _unread_pieces()
         _joined_and_rejected()
     finally:
         _clean()
