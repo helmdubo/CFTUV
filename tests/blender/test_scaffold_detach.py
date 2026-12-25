@@ -16,6 +16,7 @@ import bpy
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_scaffold_apart_word as word
 from test_scaffold_apart_word import NAME, activate, corners, islands, op, pick, press, read, say, spelled, walls
+import test_scaffold_straight_button as straight
 import cftuv
 from cftuv import scaffold_apart as apart, scaffold_bevel
 from cftuv.scaffold_word import press_word
@@ -429,6 +430,24 @@ def hidden_faces():
             leave()
 
 
+def a_line_stays_beside_the_patch():
+    """The press writes one word and loses no other: the top of the middle wall, called straight, stays a line when the wall
+    at its corner goes and when it comes back."""
+    obj, side = straight.mesh_of(straight.walls()), {24, 25, 26}
+    mesh, top = obj.data, (range(9), straight.WALL)
+    press(obj)
+    assert straight.off(straight.places(mesh, *top)) > straight.WAVE and side < max(islands(mesh), key=len)
+    straight.pick(straight.TOP)
+    straight.press()
+    leave()
+    for attach in (False, True):
+        edit(obj, side, "FACE")
+        text, _ = button(attach)
+        assert " | 1 straight line, " in text, text
+        assert straight.off(straight.places(mesh, *top)) < straight.STRAIGHT, attach  # it leaves Edit Mode
+        assert (side in islands(mesh)) != attach
+
+
 def two_patches():
     """Selected together they lie together. One of them again, and they part. The word of the other one stays, and the
     press hears of the faces with another number alone: no other patch keeps an angle that nobody asked for."""
@@ -802,6 +821,7 @@ def run():
     a_bevel_that_stays_sewn()
     attach_sews()
     hidden_faces()
+    a_line_stays_beside_the_patch()
     two_patches()
     more_than_was_selected()
     undone()
