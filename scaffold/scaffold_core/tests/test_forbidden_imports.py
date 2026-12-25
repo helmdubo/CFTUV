@@ -273,9 +273,9 @@ def test_no_world_vertical_outside_the_user_filters() -> None:
     assert not violations
 
 
-def _display_mentions(path: Path) -> list[str]:
-    """Every way a module names the display: an import, absolute, relative or of the package itself, or a module
-    path in a string."""
+def _mentions(path: Path, named: str) -> list[str]:
+    """Every way a module names another one or a package: an import, absolute, relative or of the package itself, or a
+    module path in a string."""
     package = ("scaffold_core", *_module_parts_from_file(path)[:-1])
     found = []
     for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
@@ -287,12 +287,19 @@ def _display_mentions(path: Path) -> list[str]:
             found += [f"{module}.{alias.name}" for alias in node.names]
         elif isinstance(node, ast.Constant) and isinstance(node.value, str) and " " not in node.value:
             found.append(node.value)
-    return [name for name in found if f"{name}.".startswith("scaffold_core.pipeline.display.")]
+    return [name for name in found if f"{name}.".startswith(f"scaffold_core.pipeline.{named}.")]
 
 
 def test_only_the_display_imports_the_display() -> None:
     display = PACKAGE_ROOT / "pipeline" / "display"
     inside = list(display.glob("*.py"))
-    assert any(_display_mentions(path) for path in inside)
+    assert any(_mentions(path, "display") for path in inside)
     assert not {path.relative_to(PACKAGE_ROOT).as_posix(): names for path in _source_files()
-                if path not in inside and (names := _display_mentions(path))}
+                if path not in inside and (names := _mentions(path, "display"))}
+
+
+def test_no_module_of_the_core_reads_the_selection() -> None:
+    # What a command selects is an answer to the user: no cut, quilt, pin or UV may depend on it.
+    assert _mentions(PACKAGE_ROOT / "tests" / "test_selection.py", "selection")
+    assert not {path.relative_to(PACKAGE_ROOT).as_posix(): names for path in _source_files()
+                if (names := _mentions(path, "selection"))}
