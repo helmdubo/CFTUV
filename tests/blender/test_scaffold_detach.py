@@ -246,6 +246,38 @@ def the_angle(straighten):
         assert word.bits(mesh) == written
 
 
+def bevels():
+    """A strip, a junction, and the strip that both its junctions leave: each lies alone and stays in place under U and S in
+    turns, and Attach gives the map back. The status names the two junctions that fell, never the detached patch."""
+    shell, loose = word.partial._notched_box(False)[0], "Bevels beside a cut lie apart: "
+    with patch.object(word.bevel_native, "whole_mesh_roles", return_value=word.partial._from_seams()):
+        for face, fallen in ((12, ()), (7, ()), (13, (3, 7))):
+            mesh = word.partial._mesh(shell)
+            obj = bpy.context.active_object
+            whole = press(obj)["quilts"]
+            before = corners(mesh)
+            edit(obj, [face], "FACE")
+            text, level = button()
+            assert text.startswith("Detached 1 patch | ") and level == ("WARNING" if fallen else "INFO"), text
+            assert [line for line in text.split(" | ") if "apart" in line] == ([loose + "f3, f7"] if fallen else []), text
+            native_g((3., 2.))
+            leave()
+            alone = {frozenset((f,)) for f in (face, *fallen)}
+            assert alone <= islands(mesh) and islands(mesh) - alone == {q for old in whole if (q := old.difference(*alone))}
+            there = [corners(mesh)[i] for i in loops_of(mesh, [face])]
+            for straighten in (True, False, True, False):
+                press(obj, straighten)
+                assert [corners(mesh)[i] for i in loops_of(mesh, [face])] == there and alone <= islands(mesh)
+            edit(obj, [face], "FACE")
+            text, _ = button(attach=True)
+            assert text.startswith("Attached 1 patch | ") and "apart" not in text, text
+            leave()
+            assert islands(mesh) == whole
+            for quilt in whole:
+                angle, way = turned(mesh, quilt, before)
+                assert angle < 1e-3 and way < 2.5 * STEP, (face, angle, way)
+
+
 def two_patches():
     """Selected together they lie together. One of them again, and they part. The word of the other one stays, and the
     press hears of the faces with another number alone: no other patch keeps an angle that nobody asked for."""
@@ -600,6 +632,7 @@ def run():
     for straighten in (False, True):
         the_row(straighten)
         the_angle(straighten)
+    bevels()
     two_patches()
     undone()
     refusals()

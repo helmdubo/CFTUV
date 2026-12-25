@@ -231,28 +231,30 @@ def report():
     empty = frozenset()
     split = bf.BevelSplitV1(empty, empty, empty, bf.BEVEL_SELECT_GEOMETRIC)
     roles = bevel_native.WholeMeshRoles(split, empty, empty, empty, bf.BEVEL_SELECT_GEOMETRIC, {})
-    contact, loose = "Bevels and their corners are not detached from each other: ", "Bevels beside a cut lie apart: "
+    loose = "Bevels beside a cut lie apart: "
     shell = partial._notched_box(False)[0]
     strips = [i for i, ring in enumerate(shell[1]) if len(ring) == 4 and len({v // 3 for v in ring}) == 2]
-    assert len(strips) == 12
+    nodes = [i for i, ring in enumerate(shell[1]) if len(ring) == 3]
+    assert (strips[0], nodes, len(strips)) == (9, [*range(8)], 12)
+    upright, = (i for i in strips if {v // 3 for v in shell[1][i]} == {3, 7})  # at the inner corner: both its junctions fall
+    # A bevel that was detached is no news, whatever it was. Named is what fell beside it.
     with patch.object(bevel_native, "whole_mesh_roles", return_value=roles):
-        for count in (0, 1, 12):
+        for chosen, fallen, tail, count in (([], [], "", 0), (strips[:1], [], "", 1), ([upright], [3, 7], "", 3), ([7], [], "", 1),
+                                            (nodes, [], "", 8), (strips, nodes, "3 more", 20), (strips + nodes, [], "", 20)):
             mesh = partial._mesh(shell)
-            say(mesh, {f: n for n, f in enumerate(strips[:count], 1)})
+            say(mesh, {f: n for n, f in enumerate(chosen, 1)})
             seen = press(bpy.context.active_object)
-            lines = {start: [line.removeprefix(start) for line in seen["text"].split(" | ") if line.startswith(start)]
-                     for start in (contact, loose, mixed)}
-            assert not lines[mixed] and [len(lines[start]) for start in (contact, loose)] == [count > 0] * 2, seen["text"]
-            assert "BEVEL_JOIN" not in seen["text"] and "APART_" not in seen["text"]
-            for code, start, patches in (("APART_BEVEL_CONTACT", contact, 3 if count == 1 else 20), ("BEVEL_JOIN_APART_BY_USER", loose, count)):
-                notes = [line for line in seen["console"] if line.startswith(f"[CFTUV][Scaffold] {code} patch:")]
-                assert len(notes) == patches * (count > 0)
-                assert [note for note in seen["info"]["guide_notes"] if note.startswith(code)] == [n.partition("] ")[2] for n in notes]
-                if count:
-                    faces, _, more = lines[start][0].partition(" +")
-                    assert len(faces.split(", ")) == min(5, patches) and more == (f"{patches - 5} more" if patches > 5 else "")
-            if count == 1:
-                assert lines[loose] == [f"f{strips[0]}"]
+            lines = seen["text"].split(" | ")
+            named = [line.removeprefix(loose).partition(" +") for line in lines if line.startswith(loose)]
+            assert len(named) == bool(fallen) and all(more == tail for *_, more in named), seen["text"]
+            for faces, *_ in named:
+                assert {int(f[1:]) for f in faces.split(", ")} <= {*fallen} and faces.count("f") == min(5, len(fallen)), faces
+            assert "BEVEL_JOIN" not in seen["text"] and "APART_" not in seen["text"] and mixed not in seen["text"]
+            assert (seen["level"] == "INFO") == (not fallen), seen["text"]
+            code = "BEVEL_JOIN_APART_BY_USER"
+            notes = [line.partition("] ")[2] for line in seen["console"] if line.startswith(f"[CFTUV][Scaffold] {code} patch:")]
+            assert len(notes) == count and [note for note in seen["info"]["guide_notes"] if note.startswith(code)] == notes
+            assert {frozenset((f,)) for f in chosen} <= seen["quilts"] == islands(mesh)
 
 
 # --------------------------------------------------------------------------- edits of the mesh
