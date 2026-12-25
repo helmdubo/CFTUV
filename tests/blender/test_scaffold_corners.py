@@ -117,7 +117,7 @@ def answer(n, side, direction, picked, more="", edges="SHARP"):
 
 def button(side="OUTER", direction="VERTICAL", edges="SHARP", **fields):
     return heard(lambda: bpy.ops.hotspotuv.select_corners(
-        "EXEC_DEFAULT", True, side=side, direction=direction, edges=edges, **fields))
+        "EXEC_DEFAULT", True, side=side, direction=direction, edges=edges, **{"facing": "ANY", **fields}))
 
 
 def repeat(**fields):
@@ -254,6 +254,48 @@ def a_leaning_bevel():
 
 
 RAILS = {"seams": lambda edge, sides: sides == [0, 1]}  # a seam on each side of every bevel
+
+
+def up_or_down():
+    """A level corner looks where its level side does: the floor at a wall up, the ceiling down, through a bevel too. A roof
+    of slopes has no level side, and that is said."""
+    for matrix in (STANDS, LIES, LIES @ Matrix.Diagonal((-1., 1., 1., 1.))):
+        for faces, side, top in ((FACES, "OUTER", "UP"), ([face[::-1] for face in FACES], "INNER", "DOWN")):
+            obj = shape([face[::-1] for face in faces] if matrix.is_negative else faces, matrix=matrix)
+            edit(obj, [])
+            for facing in ("UP", "DOWN"):
+                assert button(side, "HORIZONTAL", facing=facing) == (
+                    f"4 {side.lower()} horizontal corners facing {facing.lower()}, 4 edges")
+                assert picked(obj) == {pair for pair in LEVEL if (min(pair) > 3) == (facing == top)}
+                assert button(side, "VERTICAL", facing=facing) == f"4 {side.lower()} vertical corners, 4 edges"
+            leave()
+        obj = house(3, matrix, **RAILS)
+        edit(obj, [])
+        for facing in ("UP", "DOWN"):
+            said = f"outer horizontal corners facing {facing.lower()}"
+            assert button("OUTER", "HORIZONTAL", facing=facing) == f"0 {said}, 0 edges | 6 more with Edges: Beveled"
+            assert button("OUTER", "HORIZONTAL", "BEVELED", facing=facing) == f"6 {said}, 18 faces"
+            assert shown(obj) == {i for i in bevels(obj, "OUTER", "HORIZONTAL")
+                                  if ((matrix @ obj.data.polygons[i].center).z > 1.) == (facing == "UP")}
+        leave()
+    gable = shape([FACES[0], (4, 5, 9, 8), (8, 9, 6, 7), FACES[2], FACES[4], (1, 2, 6, 9, 5), (3, 0, 4, 8, 7)],
+                  points=BOX + [(0., .5, 1.5), (1., .5, 1.5)])
+    edit(gable, [])
+    left = " | Edges not selected: 4 inclined outer"
+    assert button("OUTER", "HORIZONTAL") == "7 outer horizontal corners, 7 edges" + left
+    left += ", 3 neither up nor down"
+    assert button("OUTER", "HORIZONTAL", facing="UP") == "0 outer horizontal corners facing up, 0 edges" + left
+    assert button("OUTER", "HORIZONTAL", facing="DOWN") == "4 outer horizontal corners facing down, 4 edges" + left
+    leave()
+
+
+def the_fields():
+    """F9 asks up or down of the horizontal corners alone."""
+    for direction in ("VERTICAL", "HORIZONTAL"):
+        ui = MagicMock()
+        corners.HOTSPOTUV_OT_SelectCorners.draw(SimpleNamespace(layout=ui, direction=direction), bpy.context)
+        assert [call.args[1] for call in ui.prop.call_args_list] == [
+            "side", "direction", *["facing"] * (direction == "HORIZONTAL"), "edges", "extend"]
 
 
 def what_is_not_read():
@@ -508,6 +550,8 @@ def run():
     mirrored_and_stretched()
     a_bevel_is_one_corner()
     a_leaning_bevel()
+    up_or_down()
+    the_fields()
     what_is_not_read()
     a_bevel_without_two_walls()
     one_refused_beside_another()

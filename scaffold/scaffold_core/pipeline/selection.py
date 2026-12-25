@@ -43,9 +43,16 @@ def _lean(direction: Vector3) -> tuple[RunCornerKind | None, bool | None]:
     return lean, None if lean in (None, RunCornerKind.RIGHT) else z > 0.
 
 
-def _answer(turn: float | None, error: float, direction: Vector3, to_scene: Sequence[Vector3]):
-    """(fold, lean) of one edge or one pair, see `seam_corners`."""
-    return DihedralKind.UNDEFINED if turn is None else classify_dihedral(turn, error), _lean(_turned(direction, to_scene))[0]
+def _answer(turn: float | None, error: float, direction: Vector3, to_scene: Sequence[Vector3], up=None, sides=()):
+    """(fold, lean) of one edge or one pair between two sides with these normals, see `seam_corners`."""
+    fold = DihedralKind.UNDEFINED if turn is None else classify_dihedral(turn, error)
+    lean = _lean(_turned(direction, to_scene))[0]
+    if up is not None and lean is RunCornerKind.RIGHT:
+        rows = _normals_to_scene(to_scene)
+        looks = {rises for side, rises in (_lean(_turned(n, rows)) for n in sides if n) if side is RunCornerKind.STRAIGHT}
+        if looks != {up}:
+            return (None if looks == {not up} else fold), None
+    return fold, lean
 
 
 def _rows(answers: Sequence, closed: bool) -> list[tuple[tuple, tuple[int, ...]]]:
@@ -58,7 +65,7 @@ def _rows(answers: Sequence, closed: bool) -> list[tuple[tuple, tuple[int, ...]]
 
 
 def seam_corners(
-    context: PipelineContext, to_scene: Sequence[Vector3], binding: BevelBinding = NO_BEVELS,
+    context: PipelineContext, to_scene: Sequence[Vector3], binding: BevelBinding = NO_BEVELS, up: bool | None = None,
 ) -> tuple[tuple[DihedralKind | None, RunCornerKind | None, PatchAdjacency, tuple[int, ...]], ...]:
     """The rows of edges with one answer at every seam of two patches, in the order of Layer 1: (fold, lean, seam, the
     segment indices of its Chain).
@@ -68,6 +75,9 @@ def seam_corners(
     the scene (`to_scene`: the three rows that turn a direction of the mesh into one of the scene, z up): STRAIGHT is
     upright, RIGHT level, OTHER inclined, None an edge without length. A closed seam has no first edge: its last row goes
     on in its first.
+
+    up asks a level corner where its level side looks, a floor up, a ceiling down (False). One that looks the other way is no
+    corner here, (None, None); one without a level side, or with two that look apart, keeps its fold and has no lean.
     """
     seams = {mark.target_id for mark in context.source_snapshot.marks if mark.value and mark.kind is SourceMarkKind.SEAM}
     joined = {contact.junction_index for contact in binding.contacts}
@@ -80,7 +90,8 @@ def seam_corners(
         answers = []
         for fold, segment in zip(seam.segment_dihedrals or (None,) * len(chain.segments), chain.segments, strict=True):
             angle = fold and fold.signed_angle_radians  # an UNPAIRED seam has no folds, a face without area no angle
-            answers.append(_answer(angle, fold and fold.angle_error_radians, segment.direction, to_scene)
+            sides = (fold.first_normal, fold.second_normal) if fold else ()
+            answers.append(_answer(angle, fold and fold.angle_error_radians, segment.direction, to_scene, up, sides)
                            if segment.source_edge_id in seams else (None, None))
         rows = _rows(answers, chain.source_vertex_run[0] == chain.source_vertex_run[-1])
         found += [(*answer, seam, row) for answer, row in rows]
@@ -114,16 +125,22 @@ def bevel_turns(
 
 
 def bevel_corners(
-    context: PipelineContext, to_scene: Sequence[Vector3], binding: BevelBinding = NO_BEVELS,
-) -> tuple[tuple[DihedralKind, RunCornerKind | None, BevelTransition, tuple[SourceFaceId, ...]], ...]:
-    """The rows of pairs with one answer in every bound bevel strip: (fold, lean, strip, the faces of their columns).
+    context: PipelineContext, to_scene: Sequence[Vector3], binding: BevelBinding = NO_BEVELS, up: bool | None = None,
+) -> tuple[tuple[DihedralKind | None, RunCornerKind | None, BevelTransition, tuple[SourceFaceId, ...]], ...]:
+    """The rows of pairs with one answer in every bound bevel strip: (fold, lean, strip, the faces of their columns). up asks
+    as in `seam_corners`; the sides of the corner are the two walls.
 
     A strip without two walls is one row, not measured. So is a strip without columns, a triangulated one, when its pairs
     answer differently: no faces are theirs alone.
     """
     transitions, found = bevel_transitions(context, binding), []
+    walls = {(use, fold.source_edge_id): wall for seam in context.relation_snapshot.patch_adjacencies.values()
+             for fold in seam.segment_dihedrals for use, wall in (
+                 (seam.first_patch_chain_id, fold.second_normal), (seam.second_patch_chain_id, fold.first_normal))}
     for strip, turns in zip(transitions, bevel_turns(context, transitions)):
-        reading, answers = strip.strip.reading, [_answer(turn, 0., axis, to_scene) for turn, axis in turns]
+        reading, answers = strip.strip.reading, [
+            _answer(turn, 0., axis, to_scene, up, [walls[side.use.id, side.edge_id] for side in pair])
+            for (turn, axis), pair in zip(turns, strip.stations)]
         rows = _rows(answers, reading.is_closed)
         if rows and isinstance(reading, PatchQuadLadderReading):
             columns = {edge: faces for rail in (reading.rail_a_source_edge_ids, reading.rail_b_source_edge_ids)

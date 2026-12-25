@@ -190,8 +190,9 @@ def the_whole_top_of_the_walls():
     obj = shape(FACES + [tuple(v + 8 for v in face) for face in FACES[2:]], points=apart)
     edit(obj, [3], mode="FACE")
     assert borders() == "Top: 4 border edges"
-    bpy.ops.hotspotuv.select_corners("EXEC_DEFAULT", True, side="OUTER", direction="HORIZONTAL", edges="SHARP", extend=True)
-    assert picked(obj) >= {(4, 5), (5, 6), (6, 7), (4, 7), (12, 13), (13, 14), (14, 15), (12, 15)}
+    bpy.ops.hotspotuv.select_corners("EXEC_DEFAULT", True, side="OUTER", direction="HORIZONTAL", facing="UP", edges="SHARP",
+                                     extend=True)
+    assert picked(obj) == {(4, 5), (5, 6), (6, 7), (4, 7), (12, 13), (13, 14), (14, 15), (12, 15)}
     leave()
 
 
