@@ -392,6 +392,23 @@ def a_bevel_without_two_walls():
     leave()
 
 
+def a_bevel_with_two_gaps():
+    """An upright bevel of four faces, its wall has a triangle without width beside the second and the fourth of them. Two
+    of its rows are not measured, and it is still one bevel."""
+    rails = (-2., 0.), (0., 0.), (.1, .1), (.1, 2.)  # wall, bevel, wall
+    points = [(x, y, float(z)) for z in range(5) for x, y in rails] + [(0., 0., 1.5), (0., 0., 3.5)]
+    polygons = [(4 * z + k, 4 * z + k + 1, 4 * z + k + 5, 4 * z + k + 4) for z in range(4) for k in (1, 2)]
+    for z in range(4):
+        gap = (20 + z // 2,) if z % 2 else ()
+        polygons += [(4 * z, 4 * z + 1, *gap, 4 * z + 5, 4 * z + 4), *[(4 * z + 1, 4 * z + 5, middle) for middle in gap]]
+    rail = lambda a, b: b - a == 4 and a % 4 in (1, 2)
+    obj = shape(polygons, rail, points)
+    edit(obj, range(0, 8, 2), mode="FACE")
+    assert bpy.ops.hotspotuv.bevel_role(role="STRIP") == {"FINISHED"}
+    assert button(edges="BEVELED") == "2 outer vertical corners, 2 faces | 1 bevel not read"
+    leave()
+
+
 def one_refused_beside_another():
     """Two houses in one mesh, the bevel of one is cut along its middle. The other one is read, and the borders laid around
     the refused bevels are gone: the seam lies inside one patch, as it does without them."""
@@ -609,6 +626,7 @@ def run():
     the_fields()
     what_is_not_read()
     a_bevel_without_two_walls()
+    a_bevel_with_two_gaps()
     one_refused_beside_another()
     one_after_the_other()
     the_same_words_in_joints()
