@@ -665,7 +665,7 @@ def _buttons(mesh):
                 settings.target_texel_density, settings.texture_size, settings.uv_scale, settings.uv_range_limit,
                 [(edge.use_seam, edge.select) for edge in mesh.edges])
 
-    api = bridge._scaffold(bands=True)
+    api = bridge._scaffold(bevels=True)
     button_maps = []
     with patch.object(bridge, "_scaffold", return_value=api), \
             patch.object(api, "features", wraps=api.features) as features, \
