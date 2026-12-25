@@ -272,8 +272,8 @@ def reveals(
     context: PipelineContext, to_scene: Sequence[Vector3], binding: BevelBinding = NO_BEVELS,
 ) -> tuple[tuple[Patch, ...], int, int, int]:
     """The patches an upright surface turns into at its holes over an outer corner, sharp or beveled; the number of the
-    openings they stand in, one seen from both sides of the wall is one; of the openings without reveals; of the openings
-    where the reveals are one patch with the wall, the niche or the room.
+    openings they stand in, one seen from both sides of the wall is one; of the holes without reveals, in a wall of two
+    sheets the front of a window too; of the openings where the reveals are one patch with the wall, the niche or the room.
 
     A patch that closes the hole is no reveal: it ends nowhere else, as a niche or a room does, or more of it than the hole
     looks back, the wall behind in one patch with the reveals. A hole with inner and flat corners alone is no opening.

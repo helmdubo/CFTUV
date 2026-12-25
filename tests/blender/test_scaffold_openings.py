@@ -89,16 +89,17 @@ def behind_a_bevel():
 
 
 def what_is_missing():
-    """The windows that give nothing are named by number, and so is a mesh without seams."""
+    """The windows that are skipped are named by number, with the seam they miss, before anything else that is left. A hole
+    with free edges alone may be the front of such a window in a wall of two sheets: it has a word and a number of its own."""
     obj = wall(5, merged=(1,), bare=(2, 4))
     edit(obj, [])
-    assert faces(which="REVEALS") == ("Reveals: 8 faces | 8 reveals at 2 openings | 2 openings without reveals"
-                                      " | 1 opening with a seam missing at the reveals")
+    assert faces(which="REVEALS") == ("Reveals: 8 faces | 8 reveals at 2 openings | 1 opening skipped: no seam between the "
+                                      "reveals and the wall | 2 holes without reveals")
     assert shown(obj) == {f for f in lining(obj) if not 2.5 < obj.data.polygons[f].center.x < 6.5}  # the first and the fourth
     leave()
     obj = wall(1, merged=(0,))
     edit(obj, [])
-    assert faces(which="REVEALS") == ("Reveals: 0 faces | 1 opening with a seam missing at the reveals | "
+    assert faces(which="REVEALS") == ("Reveals: 0 faces | 1 opening skipped: no seam between the reveals and the wall | "
                                       f"{obj.name} has no seams") and not shown(obj)
     leave()
 
