@@ -5,8 +5,8 @@ Rules:
 - Small synthetic meshes for the Layer 4 bevel rule: an extruded corner
   profile with one bevel strip (convex or concave, marked or not, with or
   without seams), a marked quad among bevel faces, an open slab, a marked
-  ladder strip of any rail shape, a marked ring cut by one seam and upright
-  walls over a plan whose corners are strips with mitred ends.
+  ladder strip of any rail shape and a marked ring cut by one seam.
+- Upright walls over a plan whose corners are strips with mitred ends.
 - Seams are given as vertex pairs; Face Strength marks per face index.
 - No production logic here.
 """
@@ -270,11 +270,8 @@ def make_mitred_walls(plan=L_PLAN, segments=2, *, width=.1, top=(2., .4, 0.), fo
     next one, strip{i}_{step}_{level} at corner i.
     """
     count = len(plan)
-    turns = {}
-    for i in range(count):
-        if not closed and i in (0, count - 1):
-            turns[i] = [plan[i]]
-            continue
+    turns = {i: [corner] for i, corner in enumerate(plan)}
+    for i in range(count) if closed else range(1, count - 1):
         (ax, ay), (bx, by), (cx, cy) = plan[i - 1], plan[i], plan[(i + 1) % count]
         to, on = math.atan2(by - ay, bx - ax), math.atan2(cy - by, cx - bx)
         turn = math.remainder(on - to, 2 * math.pi)
@@ -301,9 +298,7 @@ def make_mitred_walls(plan=L_PLAN, segments=2, *, width=.1, top=(2., .4, 0.), fo
     for i in range(count if closed else count - 1):
         a, b, n = f"c{i}p{len(turns[i]) - 1}z", f"c{(i + 1) % count}p0z", range(levels)
         faces.update({f"wall{i}_{k}": (f"{a}{k}", f"{b}{k}", f"{b}{k + 1}", f"{a}{k + 1}") for k in n})
-    for i, row in turns.items():
-        if len(row) == 1:
-            continue
+    for i, row in ((i, row) for i, row in turns.items() if len(row) > 1):
         own = {f"strip{i}_{j}_{k}": (f"c{i}p{j}z{k}", f"c{i}p{j + 1}z{k}", f"c{i}p{j + 1}z{k + 1}", f"c{i}p{j}z{k + 1}")
                for j in range(segments) for k in range(levels)}
         faces.update(own)

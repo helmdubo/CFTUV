@@ -271,7 +271,7 @@ def build_islands(context: Any, relations, rigidity, *, transitions=(), openings
 
     decisions: list[StitchDecision] = []
     placements, invalid_transitions, refusals = _initial_placements(context, rigidity, transitions)
-    _leave_one_bank(context, rigidity, transitions, placements)
+    refusals.update(_open_banks(context, rigidity, transitions, placements))
     directive_by_adjacency = _directives_by_adjacency(context, measured.patch_adjacencies.values())
     adjacencies, ties = _ordered_contacts(context, rigidity, directive_by_adjacency)
     adjacencies.sort(key=lambda a: a.chain_id in openings)
@@ -375,7 +375,7 @@ def build_islands(context: Any, relations, rigidity, *, transitions=(), openings
         again = [d for d in decisions if d.chain_id in rails]
         if (transition.origin == "BEVEL" and placements[root] and rails.isdisjoint(taken)
                 and not any(d.directive and d.directive.by_user for d in again)):
-            placements[root] = None
+            placements[root], refusals[transition.patch_id] = None, "NO_ROOM"
             decisions = [d for d in decisions if d.chain_id not in rails]
             for d in again:
                 decide(seam_by_chain[d.chain_id])
@@ -1094,11 +1094,11 @@ def _laid_over(first_part, second_part, first, second, chain, context, rigidity)
     return turn, shift, targets, gaps
 
 
-def _leave_one_bank(context, rigidity, transitions, placements):
-    """Take the frame of every strip by role with a rail that does not lie on its framed neighbour. Each rail is
-    asked of the two patches alone, before anything is sewn."""
+def _open_banks(context, rigidity, transitions, placements):
+    """Take the frame of every strip by role with a rail that does not lie on its framed neighbour, and name it. Each
+    rail is asked of the two patches alone, before anything is sewn."""
     seams = {a.chain_id: a for a in context.relation_snapshot.patch_adjacencies.values()}
-    loose = set()
+    loose = {}
     for transition in transitions:
         for key in transition.patch_chain_ids if transition.origin == "BEVEL" else ():
             seam = seams[context.topology_snapshot.patch_chains[key].chain_id]
@@ -1106,8 +1106,9 @@ def _leave_one_bank(context, rigidity, transitions, placements):
             parts = [placements[p] for p in sides]
             laid = None if None in parts else _laid_over(*parts, *sides, seam.chain_id, context, rigidity)
             if None not in parts and not (laid and _station_proof(context, seam, laid[-1]).reason == "CLOSED"):
-                loose.add(transition.patch_id)
+                loose[transition.patch_id] = "RAIL_OFF_ITS_WALL"
     placements.update(dict.fromkeys(loose))
+    return loose
 
 
 def _join_placements(first_part, second_part, adjacency, rigidity, context):

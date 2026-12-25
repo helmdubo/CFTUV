@@ -225,11 +225,18 @@ def test_only_the_rails_of_a_strip_by_role_are_read_as_one_direction(monkeypatch
 @pytest.mark.parametrize("microns", [10., 100., 1000., 3000.])
 @pytest.mark.parametrize("segments, levels", [(2, 1), (2, 3), (5, 3)])
 def test_noise_never_leaves_a_strip_without_a_wall(segments, levels, microns):
-    """A rail that does not lie on its wall takes the frame of the strip, and the strip hangs on one wall as before."""
+    """A rail that does not lie on its wall takes the frame of the strip, by name, and the strip hangs on one wall as
+    before."""
     source, roles = make_mitred_walls(segments=segments, levels=levels)
+    given_up = 0
     for seed in range(4):
         plan = _plan(moved(source, 37., 0., microns, seed), roles, turned(UP, 37.))
         assert min(_rails(plan)) >= 1 and len(_quilts(plan)) <= 6
+        framed = {patch for island in plan.topology.assembly.islands if island.frame for patch, _ in island.frame.developments}
+        named = {note.split()[1] for note in plan.notes if note.endswith(" RAIL_OFF_ITS_WALL")}
+        assert named == {t.patch_id for t in plan.structure.transitions} - framed
+        given_up += len(named)
+    assert given_up or microns != 100.
 
 
 @pytest.mark.parametrize("levels", [1, 3])
@@ -351,6 +358,7 @@ def test_a_strip_without_room_on_both_sides_hangs_as_before_and_beside_the_word_
     assert [t.layout for t in context.feature_snapshot.transitions] == ["PARALLEL_RAILS"]
     lies, rails, notes = _lain(source, roles)
     assert lies == "stripwalla wallb" and rails["s0"] is TREE and not any("APART" in note for note in notes)
+    assert "FRAME_TRANSFER_REFUSED patch:seed:strip_0 NO_ROOM" in notes
     lies, rails, notes = _lain(source, roles, "walla")
     assert lies == "strip walla wallb" and rails == {"s0": SPLIT, "s2": OVERLAP}
     assert "BEVEL_JOIN_APART_BY_USER patch:seed:strip_0 chain:e_s2_s2t OVERLAP" in notes
