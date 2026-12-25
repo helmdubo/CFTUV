@@ -16,10 +16,13 @@ from dataclasses import dataclass, replace
 from math import fsum
 
 from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
+from scaffold_core.layer_1_topology.queries import patch_chains_in_loop
+from scaffold_core.layer_2_geometry.build import chain_segments
 from scaffold_core.layer_2_geometry.measures import dot, float32_radius
 from scaffold_core.layer_3_relations.line_lattice import chain_order
 from scaffold_core.layer_3_relations.build import is_normal_patch_adjacency
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
+from scaffold_core.layer_4_features.build import straight_in_space
 from scaffold_core.layer_5_runtime.islands import QuiltTopology, StitchOutcome, is_rigid_seam
 from scaffold_core.pipeline.bevel_binding import (
     BevelBinding, BevelChainKind, bevel_transitions, exact_patches, excluded_borders, patch_owners,
@@ -135,12 +138,28 @@ def _coverage_error(required, covered, *, missing_contacts=False):
     return None
 
 
+def _rail_refusal(source, topology, patch, rails, seams):
+    """What no plan can join: a rail on a part of a Chain, or with a turn from one Chain to the next."""
+    for slot, rail in zip(("RAIL_A", "RAIL_B"), map(set, rails)):
+        parts = {c: part for c in seams if (part := rail.intersection(topology.chains[c].source_edge_ids))}
+        if any(len(part) != len(topology.chains[c].source_edge_ids) for c, part in parts.items()):
+            return ValueError(f"BEVEL_JOIN_PARTIAL_SIDE {patch.id} {slot}")
+        segments = {c: chain_segments(source, topology, topology.chains[c], [])[1] for c in parts}
+        for loop in patch.loop_ids:
+            uses = patch_chains_in_loop(topology, loop)
+            for a, b in zip(uses, uses[1:] + uses[:1]):
+                if {a.chain_id, b.chain_id} <= parts.keys() and not straight_in_space(a, b, segments)[0]:
+                    return ValueError(f"BEVEL_JOIN_INCOMPATIBLE_SIDE {patch.id}")
+    return None
+
+
 def inferred_join_refusals(source, topology, components):
     """Prove rejection of every connected proposal or defer the entire review.
 
-    A strip can only decide its own seams. Even granting it every incident
-    adjacency cannot cover a junction's seam to an ordinary patch. Only a face
-    the user excluded there makes that seam a cut.
+    A rail that no plan can join refuses its proposal. A strip can only
+    decide its own seams. Even granting it every incident adjacency cannot
+    cover a junction's seam to an ordinary patch. Only a face the user
+    excluded there makes that seam a cut.
     """
     owner = patch_owners(source, topology)
     incident = defaultdict(set)
@@ -162,6 +181,10 @@ def inferred_join_refusals(source, topology, components):
             if not str(exc).startswith("BEVEL_BIND_PATCH_SPLIT "):
                 return ()
             bind_errors.append(exc)
+            continue
+        refused = filter(None, (_rail_refusal(source, topology, p, r[1:3], incident[p.id]) for p, r in zip(patches, rails)))
+        if error := next(refused, None):
+            join_errors.append(error)
             continue
         # A border is legal at a free end, never on a rail. Leave missing
         # or compound sides to binding and the ordered checks in the planner.

@@ -7,6 +7,7 @@ Rules:
 """
 
 from dataclasses import replace
+from itertools import pairwise
 from math import cos, radians, sin
 from unittest.mock import patch
 
@@ -102,6 +103,108 @@ def test_a_split_role_cannot_hide_a_blocking_loop_error():
     first, failures = passes.prepare_inferred_joins(source, [_split()])
     assert not failures and first.diagnostics.has_blocking
     assert first.diagnostics == passes.run_pass_0(source).diagnostics
+
+
+def _long_cross(quarter=0, side=0, bend=0., cut=True, short=False):
+    """Four strips of two faces on one junction, in a flat grid of five by five. One of the eight rails is under test.
+
+    `cut` parts the surface beside it, so it is two Chains; `bend` lifts it there; `cut=False` leaves it one Chain. With
+    `short` its strip has one face, and the other lies with the surface: one Chain runs along the rail and the end.
+    """
+    grid = make_quad_grid_source(5, 5)
+    edges = {frozenset(e.vertex_ids): k for k, e in grid.edges.items()}
+    faces = {frozenset(f.vertex_ids): k for k, f in grid.faces.items()}
+
+    def at(n, x, y):
+        for _ in range(n):
+            x, y = 5 - y, x
+        return f"v{x}_{y}"
+
+    def line(n, *points):
+        return tuple(edges[frozenset((at(n, *p), at(n, *q)))] for p, q in pairwise(points))
+
+    def face(n, x, y):
+        return faces[frozenset(at(n, x + i, y + j) for i in (0, 1) for j in (0, 1))]
+
+    rows, strips = [], []
+    for n in range(4):
+        first = int(short and n == quarter)
+        rows.append(("OPEN", *(line(n, *((x, y) for y in range(first, 3))) for x in (2, 3)),
+                     line(n, (2, first), (3, first)), line(n, (2, 2), (3, 2))))
+        strips.append(frozenset(face(n, 2, y) for y in range(first, 2)))
+    seams = {e for row in rows for part in row[1:] for e in part}
+    if short:
+        seams.update(line(quarter, (3 - side, 0), (3 - side, 1)))
+    if cut:
+        seams.update(line(quarter, *((x + 3 * side, 1) for x in range(3))))
+    middle = at(quarter, 2 + side, 1)
+    x, y, _ = grid.vertices[middle].position
+    source = replace(grid, vertices={**grid.vertices, middle: replace(grid.vertices[middle], position=(x, y, bend))},
+                     marks=tuple(SourceMark(SourceMarkKind.SEAM, e) for e in sorted(seams)))
+    request = dict(strips=tuple(strips), junctions=(frozenset({face(0, 2, 2)}),), rails=tuple(rows),
+                   contacts=tuple((i, 0, row[4]) for i, row in enumerate(rows)))
+    return source, request
+
+
+def _early(source, *requests):
+    """What is refused before the geometry is measured."""
+    with patch.object(passes, "build_geometry_facts", wraps=passes.build_geometry_facts) as geometry:
+        first, failures = passes.prepare_inferred_joins(source, requests)
+    assert geometry.called is (first is not None) is not failures
+    return list(map(str, failures))
+
+
+def _sewn_chains(source, request, quarter, side):
+    """The whole way: how many Chains of the rail under test are sewn."""
+    base = passes.run_pass_1_relations(passes.run_pass_0(source))
+    binding = bind_bevels(base, **request)
+    full = passes.run_pass_3_filters(passes.run_pass_2_features(replace(base, bound_bevel_roles=binding.feature_roles)),
+                                     FilterOptions((0, 0, 1)))
+    strip = binding.strips[quarter]
+    return len({s.use.chain_id for s in (strip.rail_a, strip.rail_b)[side]} & _sewn(_planned(full, binding)[1]))
+
+
+RAILS = [(quarter, side) for quarter in range(4) for side in (0, 1)]
+
+
+@pytest.mark.parametrize("quarter,side", RAILS)
+def test_a_rail_that_turns_from_chain_to_chain_is_refused_before_geometry_and_a_straight_one_is_sewn(quarter, side):
+    for bend in (6e-5, 1.):  # the turn is twice the bend, the tolerance is 1e-4
+        source, request = _long_cross(quarter, side, bend)
+        with pytest.raises(ValueError, match="^BEVEL_JOIN_INCOMPATIBLE_SIDE patch:seed:") as whole:
+            _sewn_chains(source, request, quarter, side)
+        assert _early(source, request) == [str(whole.value)]
+    for bend in (0., 4e-5):
+        source, request = _long_cross(quarter, side, bend)
+        assert not _early(source, request) and _sewn_chains(source, request, quarter, side) == 2
+
+
+@pytest.mark.parametrize("quarter,side", RAILS)
+def test_a_rail_on_a_part_of_a_chain_is_refused_before_geometry_and_a_bent_one_of_one_chain_is_sewn(quarter, side):
+    source, request = _long_cross(quarter, side, cut=False, short=True)
+    with pytest.raises(ValueError, match=f"^BEVEL_JOIN_PARTIAL_SIDE patch:seed:f[0-9]+ RAIL_{'AB'[side]}$") as whole:
+        _sewn_chains(source, request, quarter, side)
+    assert _early(source, request) == [str(whole.value)]
+    source, request = _long_cross(quarter, side, bend=.001, cut=False)  # twenty tolerances
+    assert not _early(source, request) and _sewn_chains(source, request, quarter, side) == 1
+
+
+@pytest.mark.parametrize("corner", range(4))
+def test_the_corner_a_face_starts_with_does_not_decide(corner):
+    """A loop of a patch starts at the first side of its first face, so it may start inside the rail."""
+    for quarter, side in RAILS:
+        for bend in (0., 1.):
+            source, request = _long_cross(quarter, side, bend)
+            turned = {k: replace(f, vertex_ids=f.vertex_ids[corner:] + f.vertex_ids[:corner],
+                                 edge_ids=f.edge_ids[corner:] + f.edge_ids[:corner]) for k, f in source.faces.items()}
+            assert bool(_early(replace(source, faces=turned), request)) is bool(bend), (quarter, side)
+
+
+def test_a_bent_rail_does_not_answer_for_another_network_or_for_a_named_face():
+    source, request = _long_cross(bend=1.)
+    named = {**request, "authored_faces": frozenset({"f2"})}
+    assert len(_early(source, request, request)) == 2
+    assert not _early(source, named) and not _early(source, request, named) and not _early(source, named, request)
 
 
 def _far(x, y, z):
