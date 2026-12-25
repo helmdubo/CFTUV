@@ -15,7 +15,7 @@ def _say(context, attach):
         raise ValueError("APART_EDIT_ONE_OBJECT Leave Edit Mode on the other objects")
     bm = bmesh.from_edit_mesh(mesh)
     bm.faces.index_update()
-    labels = patch_labels(bm)
+    labels = patch_labels(bm, ())
     chosen = [labels[face.index] for face in bm.faces if face.select]
     picked = set(chosen)
     if not picked:

@@ -605,7 +605,7 @@ def labels():
         bm = bmesh.new()
         bm.from_mesh(obj.data)
         before = [(e.select, e.seam) for e in bm.edges]
-        found = apart.patch_labels(bm)
+        found = apart.patch_labels(bm, ())
         assert found == expected and [(e.select, e.seam) for e in bm.edges] == before
         assert {frozenset(i for i, x in enumerate(found) if x == label) for label in found} == {
             frozenset(int(f[1:]) for f in p.source_face_ids) for p in patches}

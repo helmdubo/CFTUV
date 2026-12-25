@@ -1,6 +1,7 @@
 """Run in an empty background Blender. Pick: the ray, the events, the patches and the quilts, what is drawn and every way out."""
 
 from contextlib import contextmanager, nullcontext
+from dataclasses import replace
 import importlib.util
 from math import isclose
 from pathlib import Path
@@ -155,7 +156,7 @@ def pieces(mesh, level="patch"):
     bm.from_mesh(mesh)
     bm.faces.index_update()
     try:
-        return groups(sp.patch_labels(bm) if level == "patch" else sp.quilt_labels(bm, bm.loops.layers.uv.active))
+        return groups(sp.patch_labels(bm, ()) if level == "patch" else sp.quilt_labels(bm, bm.loops.layers.uv.active))
     finally:
         bm.free()
 
@@ -396,6 +397,36 @@ def the_patches():
     obj.data = bpy.data.meshes.new("empty")
     with picking(obj) as run:
         assert send(run, "LEFTMOUSE", aside()[0]) == {"RUNNING_MODAL"} and run.pick is sp._active
+
+
+def the_bevels():
+    """A bevel without a seam is a patch for the cursor, each strip and each junction, whether Unwrap cuts it or not. A seam
+    of the artist ends a strip. The bevels are read once, on entry; where a marked one is refused, the seams answer."""
+    row()
+    mesh, roles = word.partial._bevelled_corners()
+    obj, found = bpy.data.objects["bevelled"], roles.split.topology
+    walls = [{p.index} for p in mesh.polygons if p.index not in roles.split.strip | roles.split.node]
+    assert (len(found.chains), len(found.junctions), len(walls)) == (6, 2, 6)
+    read = patch.object(word.bevel_native, "whole_mesh_roles", return_value=roles)
+    edit(obj)
+    with read as asked, picking(obj) as run:
+        assert groups(run.pick.labels["patch"]) == set(map(frozenset, (*found.chains, *found.junctions, *walls)))
+        for piece in (found.chains[0], found.junctions[1], found.chains[5]):
+            run.pick.light(min(piece))
+            run.pick.select(False)
+            assert {f.index for f in bmesh.from_edit_mesh(mesh).faces if f.select} == piece
+        asked.assert_called_once_with(obj)
+    bpy.ops.object.mode_set(mode="OBJECT")
+    a, b = sorted(found.chains[0])
+    between, = {*mesh.polygons[a].edge_keys} & {*mesh.polygons[b].edge_keys}
+    mesh.edges[mesh.edge_keys.index(between)].use_seam = True
+    edit(obj)
+    with read, picking(obj) as run:
+        assert groups(run.pick.labels["patch"]) >= {frozenset((a,)), frozenset((b,)), found.chains[1]}
+    strange = replace(roles, overrides={min(walls[0]): 1})
+    with patch.object(word.bevel_native, "whole_mesh_roles", return_value=strange), picking(obj) as run:
+        assert len(groups(run.pick.labels["patch"])) == 2
+    bpy.ops.object.mode_set(mode="OBJECT")
 
 
 def next_float32(x):
@@ -758,6 +789,7 @@ def run():
     one_undo()
     the_keys_of_blender()
     the_patches()
+    the_bevels()
     the_quilts()
     pick_and_detach()
     several_objects()

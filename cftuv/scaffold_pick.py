@@ -6,6 +6,8 @@ import bpy
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
+from .scaffold_bevel import asked
+
 _FILL = (.1, .75, 1., .35)
 # The events that turn the view go on to Blender. With Ctrl three of them change the selection or the camera.
 _VIEW = ("MIDDLEMOUSE", "WHEEL", "TRACKPAD", "MOUSEROTATE", "MOUSESMARTZOOM", "NDOF_", "NUMPAD_")
@@ -29,9 +31,11 @@ def _flood(bm, joined):
     return labels
 
 
-def patch_labels(bm):
-    """The number of the patch of every face, by face index: faces lie together up to seams and edges without two faces."""
-    return _flood(bm, lambda edge: not edge.seam)
+def patch_labels(bm, bevels):
+    """The number of the patch of every face, by face index: faces lie together up to seams, edges without two faces and the
+    borders of these strips and junctions."""
+    part = {face: i for i, faces in enumerate(bevels) for face in faces}
+    return _flood(bm, lambda edge: not edge.seam and len({part.get(face.index) for face in edge.link_faces}) == 1)
 
 
 def quilt_labels(bm, uv):
@@ -67,7 +71,7 @@ class _Pick:
         self.corners = [[loop.vert.index for loop in t] for t in triangles]
         self.faces = [t[0].face.index for t in triangles]
         self.tree = BVHTree.FromPolygons(self.points, self.corners, all_triangles=True)
-        self.labels = {"patch": patch_labels(bm)}
+        self.labels = {"patch": patch_labels(bm, asked(self.obj))}
         if (uv := bm.loops.layers.uv.active) is not None:
             self.labels["quilt"] = quilt_labels(bm, uv)
 

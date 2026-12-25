@@ -219,6 +219,25 @@ def test_select_corners_binds_the_bevels_and_asks_nothing_about_joins(host, conf
         joins.assert_not_called()
 
 
+def test_pick_and_detach_take_the_bevels_that_unwrap_asks_about(host, capsys):
+    """Every strip and junction of the query; none where nothing was found, and none, by name, where a marked one is refused."""
+    _, ctx, roles, read = host
+    topology = roles.split.topology
+    assert scaffold_bevel.asked(ctx.active_object) == (*topology.chains, *topology.junctions)
+    branched = replace(topology, rails=(topology.rails[0], ("BRANCHED", *topology.rails[1][1:])))  # Unwrap does not ask about these
+    read.return_value = replace(roles, split=replace(roles.split, topology=branched))
+    assert scaffold_bevel.asked(ctx.active_object) == (topology.chains[0], topology.junctions[0])
+    read.return_value = replace(roles, overrides={1: 1})
+    capsys.readouterr()
+    assert scaffold_bevel.asked(ctx.active_object) == ()
+    assert "BEVEL_BIND_AUTHORED_ROLE face=1 using mesh seams" in capsys.readouterr().out
+    read.side_effect = RuntimeError("BEVEL_NATIVE_UNAVAILABLE")
+    assert scaffold_bevel.asked(ctx.active_object) == ()
+    read.side_effect = RuntimeError("BEVEL_NATIVE_BROKEN")
+    with pytest.raises(RuntimeError, match="BEVEL_NATIVE_BROKEN"):
+        scaffold_bevel.asked(ctx.active_object)
+
+
 def test_only_unmarked_automatic_queries_can_request_an_original_seam_network(host):
     uv, ctx, roles, read = host
     split = replace(roles.split, node=frozenset(), strip=frozenset(), topology=bf.BevelTopology((), (), (), (), ()))
