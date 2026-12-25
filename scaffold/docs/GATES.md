@@ -2,9 +2,7 @@
 
 Эпик, с которым согласился владелец, и его гейты: одна строка на гейт. Закрытый
 гейт из списка удаляется, его след — слитый PR. Пишет только координатор.
-Тест держит файл в 50 строках и сверяет список с папкой `gates/`.
-
-Строка гейта:
+Тест держит файл в 50 строках и сверяет список с папкой `gates/`. Строка гейта:
 
 ```text
 - <ACTIVE или NEXT> · <гейт> · ветка <имя> · gates/<гейт>.md · <что будет видно в Blender>
@@ -48,3 +46,4 @@
 - ACTIVE · bevel-whole · ветка claude/gate-bevel-whole · gates/bevel-whole.md · Программа читает фаски целиком: подоконник не фаска, шов режет полосу
 - NEXT · bevel-exclude · ветка claude/gate-bevel-exclude · gates/bevel-exclude.md · Исключённая полоса не портит соседние фаски, узел не ложится на соседа
 - NEXT · bevel-bridge · ветка claude/gate-bevel-bridge · gates/bevel-bridge.md · Стены через фаску лежат одним куском
+- NEXT · bevel-pick · ветка claude/gate-bevel-pick · gates/bevel-pick.md · Pick и Detach берут одну полосу фаски без Seam Bevel
