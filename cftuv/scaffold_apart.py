@@ -16,7 +16,8 @@ def _say(context, attach):
     bm = bmesh.from_edit_mesh(mesh)
     bm.faces.index_update()
     labels = patch_labels(bm)
-    picked = {labels[face.index] for face in bm.faces if face.select}
+    chosen = [labels[face.index] for face in bm.faces if face.select]
+    picked = set(chosen)
     if not picked:
         raise ValueError("APART_NOTHING_SELECTED Select at least one face of the patch")
     api = bridge._scaffold(bevels=True)
@@ -46,6 +47,9 @@ def _say(context, attach):
     bm.select_flush_mode()
     bmesh.update_edit_mesh(mesh, loop_triangles=False, destructive=False)
     done = f"{'Attached' if attach else 'Detached'} {len(picked)} patch" + ("es" if len(picked) != 1 else "")
+    whole = sum(label in picked for label in labels)
+    if whole > len(chosen):
+        done += f" | {whole} faces, {len(chosen)} {'was' if len(chosen) == 1 else 'were'} selected"
     return " | ".join((done, *changed, status)), level
 
 
