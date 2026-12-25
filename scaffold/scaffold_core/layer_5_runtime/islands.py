@@ -44,7 +44,7 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from enum import Enum
-from math import asin, atan2, cos, dist, fsum, isfinite, pi, sin
+from math import asin, atan2, cos, dist, fsum, isfinite, nan, pi, sin
 from types import MappingProxyType
 from typing import Any, Mapping
 
@@ -133,6 +133,11 @@ class StitchDecision:
     @property
     def vertex_defects(self) -> Mapping[str, float]:
         return MappingProxyType(dict(self.measured_defects))
+
+    @property
+    def angles_measured(self) -> bool:
+        """Whether the gate had every angle it asked for: then its refusal is the shape of the walls."""
+        return all(isfinite(self.vertex_defects.get(v, nan)) for v in self.gate_vertex_ids)
 
 
 @dataclass(frozen=True)
