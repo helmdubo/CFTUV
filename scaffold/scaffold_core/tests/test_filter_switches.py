@@ -460,6 +460,21 @@ def test_a_rail_beside_a_patch_without_a_class_is_refused_with_or_without_walls_
             rail_preferences("strip", (("wall",), ("unknown",)), {"wall": PatchClass.VERTICAL}, walls_apart)
 
 
+def test_a_neighbour_between_two_classes_has_no_voice():
+    classes = {"wall": PatchClass.VERTICAL, "floor": PatchClass.HORIZONTAL, "bent": PatchClass.UNRESOLVED}
+
+    def joined(a, b, walls_apart=True):
+        return rail_preferences("strip", (tuple(a.split()), tuple(b.split())), classes, walls_apart)[0]
+
+    # Not the rule that prefers a floor: a belt may still open at the wall.
+    assert rail_preferences("strip", (("wall",), ("bent",)), classes, True)[1] == RULE_BEVEL_WITH_ITS_SURFACES
+    assert joined("wall", "bent") == joined("floor", "bent") == (True, False) and joined("bent", "wall") == (False, True)
+    assert joined("bent", "bent") == joined("wall bent", "wall") == (True, True) and joined("wall bent", "floor") == (False, True)
+    assert joined("wall", "bent", False) == joined("wall floor", "bent", False) == (True, True)
+    with pytest.raises(ValueError, match="^BEVEL_JOIN_INCOMPATIBLE_SIDE strip$"):
+        joined("wall floor", "bent")
+
+
 # --------------------------------------------------------------------------- both
 
 

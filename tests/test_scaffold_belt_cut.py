@@ -338,7 +338,7 @@ def test_a_junction_without_a_place_and_a_broken_quilt_are_both_named(host):
     lines = message.split(" | ")
     assert level == "WARNING" and _verdicts(capture) == dict(plain="BROKEN", profile="ACCEPTED")
     assert sum(line.startswith("BROKEN plain/") for line in lines) == 1
-    assert {"Bevel junctions without a place lie apart: f1", "Bevels beside a cut lie apart: f2"} <= set(lines)
+    assert {"Bevels without a place lie apart: f1", "Bevels beside a cut lie apart: f2"} <= set(lines)
 
 
 @pytest.mark.parametrize("kind, word, count, named", [

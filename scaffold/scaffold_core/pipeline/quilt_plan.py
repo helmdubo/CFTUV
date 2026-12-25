@@ -28,6 +28,7 @@ from scaffold_core.pipeline.seam_plan import (
 )
 from scaffold_core.pipeline.slope_bands import SlopeBand, check_slope_frames, slope_axes, slope_proposals
 from scaffold_core.pipeline.wall_belts import wall_belt_islands, wall_proposals
+from scaffold_core.user_filters.model import SeamDirectiveKind
 
 
 @dataclass(frozen=True)
@@ -145,11 +146,15 @@ def _assembled(prepared: QuiltInput, relations, held=(), kept=()):
     cuts = tuple(replace(p.evidence, plan=context) for p in refined)
     openings = {p.evidence.cut for p in cycles} - {cut.previous_cut for cut in cuts} | panels
     leaves = [p.evidence for p in prepared.proposals if p.scope.kind == "JOIN_BEVELS" and p.evidence]
-    asked = {d.chain_id for d in context.filter_snapshot.directives if d.by_user} if binding else ()
-    rails = {s.patch.id: {r.use.chain_id for r in s.rail_a + s.rail_b} for s in binding.strips} if asked else {}
+    said = prepared.context.filter_snapshot.directives if binding else ()
+    asked = {d.chain_id for d in said if d.by_user}
+    rails = {s.patch.id: [{r.use.chain_id for r in rail} for rail in (s.rail_a, s.rail_b)] for s in binding.strips} if binding else {}
+    joined = {d.chain_id for d in said if d.kind is SeamDirectiveKind.JOIN}
+    spare = [(first, second) for pair in rails.values() for first, second in (pair, pair[::-1])
+             if first <= joined and second.isdisjoint(joined) and asked.isdisjoint(first | second)]
     assembly = build_islands(context, relations, structure.rigidity, transitions=structure.transitions,
                              openings=openings, held=held, kept=kept, leaves=leaves,
-                             beside={p: row - asked for p, row in rails.items() if row & asked})
+                             beside={p: (a | b) - asked for p, (a, b) in rails.items() if (a | b) & asked}, spare=spare)
     return context, assembly, opened, refined, cuts, panels, notes
 
 

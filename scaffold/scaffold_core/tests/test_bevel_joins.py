@@ -736,8 +736,31 @@ def test_a_strip_beside_the_cut_one_that_comes_off_is_noted_too():
     assert before[UP_X].accepted and not _apart(own)
     plan, _ = _planned(ctx, binding, {X_TOP})
     assert _apart(plan) == [f"BEVEL_JOIN_APART_BY_USER {strip.patch.id} {UP_Y} FRAME_BARRIER {UP_X} FRAME_BARRIER"]
+
+    # Without the word it lies apart as well: both rails were tried, and the note says what refused them.
+    topology = _without_the_word(plan.topology, {X_TOP})
+    barrier = "FRAME_BARRIER frame cannot cross between rigid parts"
+
+    def said(chain=None, refusals=(), **change):
+        decisions = tuple(replace(d, **change) if d.chain_id == chain else d for d in topology.assembly.decisions)
+        notes = []
+        check_bevel_joins(replace(topology, assembly=replace(
+            topology.assembly, decisions=decisions, transfer_refusals=refusals)), binding, notes=notes)
+        return notes
+
+    assert said() == [f"BEVEL_JOIN_APART {strip.patch.id} {min(UP_X, UP_Y)} {barrier} {max(UP_X, UP_Y)} {barrier}"]
+    assert said(refusals=((strip.patch.id, "RAIL_OFF_ITS_WALL"),)) == said()
+    room = {StitchOutcome.OVERLAP, StitchOutcome.FRAME_BARRIER, StitchOutcome.CUT_BEFORE_DETACH, StitchOutcome.GATE}
+    measured = dict(gate_vertex_ids=("v",), measured_defects=(("v", .1),))
+    for chain in (UP_X, UP_Y):
+        assert all(len(said(chain, outcome=outcome, **measured)) == 1 for outcome in room)
+        # Anything else is a seam that the program lost: a rail not tried, a cycle, an angle that was not measured.
+        for change in (*(dict(outcome=outcome, **measured) for outcome in set(StitchOutcome) - room),
+                       dict(outcome=StitchOutcome.GATE, gate_vertex_ids=("v",), measured_defects=()), dict(chain_id="chain:none")):
+            with pytest.raises(ValueError, match=f"^BEVEL_JOIN_DETACHED {strip.patch.id}$"):
+                said(chain, **change)
     with pytest.raises(ValueError, match=f"^BEVEL_JOIN_DETACHED {strip.patch.id}$"):
-        check_bevel_joins(_without_the_word(plan.topology, {X_TOP}), binding, notes=[])
+        said(refusals=((strip.patch.id, "METRIC_OR_WINDING"),))
 
 
 def test_a_strip_with_both_rails_cut_is_noted_by_name_alone():

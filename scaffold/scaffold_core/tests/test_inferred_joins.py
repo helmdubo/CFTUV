@@ -6,9 +6,10 @@ Rules:
 - An unresolved component keeps the ordinary pipeline and its topology.
 """
 
+from collections import Counter
 from dataclasses import replace
 from itertools import pairwise
-from math import cos, radians, sin
+from math import cos, radians, sin, sqrt
 from unittest.mock import patch
 
 import pytest
@@ -17,11 +18,14 @@ from scaffold_core.layer_0_source.marks import SourceMark, SourceMarkKind
 from scaffold_core.pipeline import passes
 from scaffold_core.pipeline.bevel_binding import bind_bevels
 from scaffold_core.pipeline.bevel_joins import check_bevel_joins
+from scaffold_core.pipeline.quilt_plan import prepare_quilts
 from scaffold_core.tests.fixtures.planning import plan_bevel_joins
 from scaffold_core.tests.fixtures.quad_ladders import make_quad_grid_source
 from scaffold_core.tests.test_bevel_belt_loops import _cube
-from scaffold_core.tests.test_bevel_joins import _apart, _cross, _inner, _planned, _sewn
-from scaffold_core.user_filters.model import RULE_BEVEL_WITH_ITS_SURFACES, FilterOptions, SeamDirective, SeamDirectiveKind
+from scaffold_core.tests.test_bevel_joins import _apart, _cross, _cubed, _inner, _planned, _sewn
+from scaffold_core.user_filters.model import (
+    RULE_BEVEL_WITH_ITS_SURFACES, RULE_WALL_FRAME, FilterOptions, SeamDirective, SeamDirectiveKind,
+)
 
 
 def _request(binding):
@@ -290,6 +294,62 @@ def test_a_junction_without_room_at_its_strips_hangs_on_the_excluded_one_or_lies
     ctx, binding, _ = _without("strip201", excluded=True, transform=_inner)
     plan, decisions = _planned(ctx, binding)
     assert _apart(plan) == ["BEVEL_JOIN_APART patch:seed:node3"] and not _sewn(decisions) & binding.excluded_borders
+
+
+@pytest.mark.parametrize("walls_apart", [True, False])
+@pytest.mark.parametrize("name", [f"strip{i}{side}{other}" for i in (1, 2) for side in (0, 1) for other in (0, 1)])
+def test_a_wall_and_a_floor_in_one_patch_through_an_excluded_strip_have_no_voice(name, walls_apart):
+    """Such a patch leans at 45 degrees and has no class. A wall that leans so by itself still refuses the bevel."""
+    ctx, binding, _ = _without(name, excluded=True, walls_apart=walls_apart)
+    kinds = {c.patch_id: c.patch_class.value for c in ctx.filter_snapshot.patch_classes}
+    bent, = binding.excluded_patches
+    assert kinds[bent] == "UNRESOLVED" and len(ctx.topology_snapshot.patches[bent].source_face_ids) == 3
+    plan, decisions = _planned(ctx, binding)
+    assert len(binding.strips) == 11 and not _apart(plan)
+    with pytest.raises(ValueError, match="^BEVEL_JOIN_OWNER patch:seed:strip"):
+        _planned(ctx, replace(binding, excluded_patches=frozenset()))
+
+
+def test_a_leaning_wall_refuses_the_bevel_as_before():
+    c = sqrt(.5)
+    ctx, binding = _cubed(lambda x, y, z: (x, c * (y - z), c * (y + z)))
+    assert sum(k.patch_class.value == "UNRESOLVED" and not k.is_bevel for k in ctx.filter_snapshot.patch_classes) == 4
+    with pytest.raises(ValueError, match="^BEVEL_JOIN_OWNER patch:seed:strip"):
+        _planned(ctx, binding)
+
+
+def test_the_rule_of_the_wall_axes_gives_way_to_a_bevel_beside_excluded_faces_and_nowhere_else():
+    ctx, binding, _ = _without("strip000", excluded=True)
+    bent, = binding.excluded_patches
+    joins = {d.chain_id: d for p in prepare_quilts(ctx, binding).proposals if p.scope.kind == "JOIN_BEVELS" for d in p.directives
+             if d.kind is SeamDirectiveKind.JOIN}
+
+    def planned(chain, rule, patches=binding.excluded_patches):
+        said = {d.chain_id: d for d in ctx.filter_snapshot.directives}
+        said[chain] = replace(joins[chain], kind=SeamDirectiveKind.SPLIT, rule=rule)
+        filters = replace(ctx.filter_snapshot, directives=tuple(said.values()))
+        prepared = prepare_quilts(replace(ctx, filter_snapshot=filters), replace(binding, excluded_patches=patches))
+        return {d.chain_id: d for d in prepared.context.filter_snapshot.directives}[chain].kind
+
+    rails = {rail[0].use.chain_id: rail[0].opposite.patch_id == bent for s in binding.strips for rail in (s.rail_a, s.rail_b)}
+    assert Counter(rails[chain] for chain in rails.keys() & joins) == {True: 2, False: 12}
+    for chain in rails.keys() & joins:
+        if rails[chain]:
+            assert planned(chain, RULE_WALL_FRAME) is SeamDirectiveKind.JOIN
+        for rule, patches in ((RULE_WALL_FRAME, frozenset()), ("a rule of tomorrow", binding.excluded_patches),
+                              *([] if rails[chain] else [(RULE_WALL_FRAME, binding.excluded_patches)])):
+            with pytest.raises(ValueError, match=f"^BEVEL_JOIN_CONFLICT {chain}$"):
+                planned(chain, rule, patches)
+
+
+def test_a_strip_without_room_lies_apart_with_the_junctions_that_hang_on_it():
+    """Round an inner corner, with every surface sewn to the next."""
+    ctx, binding, _ = _without("strip110", excluded=True, transform=_inner, walls_apart=False)
+    plan, _ = _planned(ctx, binding)
+    note, = _apart(plan)
+    assert note.startswith("BEVEL_JOIN_APART patch:seed:strip011 ") and "OVERLAP" in note and "FRAME_BARRIER" in note
+    quilt, = (set(q.patch_ids) for q in plan.topology.assembly.islands if "patch:seed:strip011" in q.patch_ids)
+    assert quilt == {"patch:seed:strip011", "patch:seed:node3", "patch:seed:node7"}
 
 
 def test_a_cut_of_the_user_at_the_border_to_an_excluded_strip_stays_and_is_not_tried():

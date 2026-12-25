@@ -58,8 +58,9 @@ class BevelBinding:
     junctions: tuple[Patch, ...]
     contacts: tuple[ContactBinding, ...]
     feature_roles: tuple[BoundBevelRole, ...] = ()
-    excluded_borders: frozenset[str] = frozenset()  # the two answers of `excluded_borders`
+    excluded_borders: frozenset[str] = frozenset()  # the three answers of `excluded_borders`
     excluded_places: frozenset[str] = frozenset()
+    excluded_patches: frozenset[str] = frozenset()
 
     @property
     def joined_junctions(self):
@@ -440,12 +441,14 @@ def patch_owners(source, topology):
 def excluded_borders(source, topology, junctions, excluded):
     """The Chains of these junctions with a face the user excluded (Bevel Review) across every edge: each is a cut, not a
     missing contact. Then those of them where the patch across is made of such faces alone: a junction has a place there.
+    Last every patch with such a face: it is what the word of the user made it.
     """
     chains = {topology.patch_chains[use].chain_id for patch in junctions for loop in patch.loop_ids
               for use in topology.loops[loop].patch_chain_ids}
     alone = {f for p in topology.patches.values() if excluded.issuperset(p.source_face_ids) for f in p.source_face_ids}
     across = ({e for f in faces for e in source.faces[f].edge_ids} for faces in (excluded, alone))
-    return tuple(frozenset(c for c in chains if edges.issuperset(topology.chains[c].source_edge_ids)) for edges in across)
+    said = frozenset(p.id for p in topology.patches.values() if not excluded.isdisjoint(p.source_face_ids))
+    return *(frozenset(c for c in chains if edges.issuperset(topology.chains[c].source_edge_ids)) for edges in across), said
 
 
 def bevel_index(context: PipelineContext) -> BevelIndex:
