@@ -72,9 +72,10 @@ def _scaffold(*, bevels=False, inspection=False, graph=False, bands=False):
         from scaffold_core.layer_5_runtime.islands import seam_rigidity
         from scaffold_core.layer_3_relations.build import build_patch_adjacencies
         from scaffold_core.layer_3_relations.quad_ladders import build_patch_quad_ladder_relations
-        from scaffold_core.pipeline.selection import bevel_corners, bevel_turns, seam_corners
+        from scaffold_core.pipeline.selection import bevel_corners, bevel_turns, face_sides, free_borders, seam_corners
         api.apart_attribute = APART_ATTRIBUTE
         api.corners, api.bevel_corners = seam_corners, bevel_corners
+        api.face_sides, api.free_borders = face_sides, free_borders
         api.adjacencies, api.ladders = build_patch_adjacencies, build_patch_quad_ladder_relations
         api.bevel_index, api.check_bevel_scope, api.rigidity = bevel_index, bevel_proposals, seam_rigidity
         api.mark, api.mark_kind, api.bind_bevels = SourceMark, SourceMarkKind, bind_bevels

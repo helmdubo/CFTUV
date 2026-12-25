@@ -42,4 +42,3 @@
 - `tools/blender_scaffold_facade.py` и `blender_scaffold_variants.py`: KeyError на квилте из плоских граней (на самом фасаде первый зелёный).
 
 ## Гейты
-

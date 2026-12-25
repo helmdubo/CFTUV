@@ -12,7 +12,7 @@ Rules:
 
 from collections import Counter, defaultdict
 from dataclasses import replace
-from math import atan, cos, degrees, pi, radians, sin, tan
+from math import asin, atan, atan2, cos, degrees, hypot, pi, radians, sin, sqrt, tan
 
 import pytest
 
@@ -20,10 +20,12 @@ from dev.tools.scaffold_graph_debug.snapshot_io import load_source_snapshot
 from scaffold_core.layer_0_source.marks import SourceMark, SourceMarkKind
 from scaffold_core.layer_1_topology.model import SelfSeamKind
 from scaffold_core.layer_1_topology.queries import self_seam_kinds
+from scaffold_core.layer_2_geometry.build import build_geometry_facts
+from scaffold_core.layer_2_geometry.measures import cross, dot, normalize, scale, subtract
 from scaffold_core.layer_3_relations.model import DihedralKind, RunCornerKind
 from scaffold_core.pipeline.bevel_binding import bevel_transitions, bind_bevels
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features
-from scaffold_core.pipeline.selection import NO_BEVELS, bevel_corners, bevel_turns, seam_corners
+from scaffold_core.pipeline.selection import NO_BEVELS, bevel_corners, bevel_turns, face_sides, free_borders, seam_corners
 from scaffold_core.tests.fixtures.bevel_patches import _mesh
 from scaffold_core.tests.fixtures.non_manifold import make_three_quad_non_manifold_source
 from scaffold_core.tests.fixtures.quad_ladders import make_quad_grid_source
@@ -73,6 +75,16 @@ def _rim(first=0, count=8):
 
 def _read(source):
     return run_pass_1_relations(run_pass_0(source))
+
+
+def _tees():
+    """A wall with a vertex in its top edge, where the roof ends: a triangle of three corners on a line closes the gap. The
+    mesh as it is, there the triangle has no normal, and turned: there it has one, of the rounding alone. And its scene."""
+    points = {"0": (0., 0., 0.), "1": (3., 0., 0.), "2": (3., 0., 2.7), "m": (1.1, 0., 2.7), "3": (0., 0., 2.7),
+              "20": (3., 2., 2.7), "m0": (1.1, 2., 2.7), "30": (0., 2., 2.7)}
+    faces = [("0", "1", "2", "3"), ("3", "2", "m"), ("3", "m", "m0", "30"), ("m", "2", "20", "m0")]
+    tee = _mesh("tee", points, faces, _seams(faces))
+    return [(moved(tee, turn), [turned(axis, turn) for axis in SCENE]) for turn in range(0, 90, 10)]
 
 
 def _answers(source, to_scene=SCENE, bound=None):
@@ -171,6 +183,8 @@ def test_a_seam_with_a_wall_turned_over_or_an_edge_without_length_is_named_and_n
     point = _count(_cube({"111": BOX["110"]}))
     assert point[UNKNOWN, None] == 1 and sum(point.values()) == 12
     assert point[OUTER, UPRIGHT] == 3 and not any(lean is None for fold, lean in point if fold is not UNKNOWN)
+    for tee, scene in _tees():  # a face without area beside the wall and beside the two halves of the roof
+        assert _count(tee, scene) == {(UNKNOWN, LEVEL): 3, (FLAT, LEVEL): 1}
 
 
 def test_a_flat_seam_is_no_corner():
@@ -402,6 +416,31 @@ def test_a_bevel_without_two_walls_is_not_measured_and_its_seams_are_no_sharp_co
     assert [row[:2] for row in _answers(open_, bound=(context, alone))] == [(OUTER, UPRIGHT)]
 
 
+@pytest.mark.parametrize("first", (0, 5), ids=("the bevel first", "the walls first"))
+@pytest.mark.parametrize("rail", (1, 2), ids=("at the first wall", "at the last wall"))
+def test_a_bevel_beside_a_face_without_area_is_not_measured_at_that_pair(rail, first):
+    # The wall has a vertex more in its lower edge along the bevel: a triangle of three corners on a line closes the gap.
+    profile = [(-2., 0.), (0., 0.), (1., 1.), (1., 3.)]
+    source = _post(profile)[0].source_snapshot
+    points = {k: v.position for k, v in source.vertices.items()} | {"m": (*profile[rail], .4)}
+    faces = [f.vertex_ids for f in source.faces.values()]
+    wall = next(face for face in faces[2:] if {f"p{rail}_0", f"p{rail}_1"} <= {*face})
+    while wall[0][:2] != f"p{rail}" or wall[-1][:2] != f"p{rail}":
+        wall = wall[1:] + wall[:1]  # it closes along the bevel
+    walls = [face for face in faces[2:] if {*face} != {*wall}] + [(*wall, "m"), (wall[-1], wall[0], "m")]
+    faces, bevel = walls[:first] + faces[:2] + walls[first:], (f"f{first}", f"f{first + 1}")
+    laid = tuple((f"p{i}_{j}", f"p{i}_{j + 1}") for i in (1, 2) for j in (0, 1))
+    for turn in range(0, 90, 10):
+        gapped, scene = moved(_mesh("gapped", points, faces, laid), turn), [turned(axis, turn) for axis in SCENE]
+        edge = {frozenset(e.vertex_ids): k for k, e in gapped.edges.items()}
+        context = _read(gapped)
+        binding = bind_bevels(context, strips=(frozenset(bevel),), junctions=(), contacts=(), rails=(("OPEN", *(
+            tuple(edge[frozenset(pair)] for pair in side) for side in (
+                laid[:2], laid[2:], (("p1_0", "p2_0"),), (("p1_2", "p2_2"),)))),))
+        assert len(gapped.faces) == 7 and {row[:2] + row[3:] for row in bevel_corners(context, scene, binding)} == {
+            (UNKNOWN, UPRIGHT, bevel[:1]), (OUTER, UPRIGHT, bevel[1:])}
+
+
 def test_a_bevel_ends_inside_its_wall():
     # The wall goes on around the free end, without a seam: a side of the bevel and its end are one Chain.
     source = _post([(-2., 0.), (0., 0.), (1., 1.), (1., 3.)])[0].source_snapshot
@@ -438,6 +477,332 @@ def test_the_seam_at_the_free_end_of_a_bevel_answers_and_a_border_laid_there_doe
         (OUTER, LEVEL, edge[f"p{i}_2", f"p{i + 1}_2"]) for i in range(3) if i != 1 or not laid}
 
 
+# --------------------------------------------------------------------------- where a face looks
+
+UP, DOWN, WALL = (UPRIGHT, True), (UPRIGHT, False), (LEVEL, None)
+SLOPE_UP, SLOPE_DOWN, NOWHERE = (INCLINED, True), (INCLINED, False), (None, None)
+SCENES = {"stretched": ((2., 0., 0.), (0., .3, 0.), (0., 0., 5.)), "turned": [turned(axis, 37.) for axis in SCENE]}
+MIRRORS = [tuple(tuple(-v if i == axis else v for v in row) for i, row in enumerate(SCENE)) for axis in range(3)]
+
+
+def _looks(source, to_scene=SCENE, binding=None):
+    """{face: (lean, up)}; every face that is no part of a bound bevel answers, and answers once."""
+    context = _read(source)
+    binding = binding(context) if binding else NO_BEVELS
+    rows = face_sides(context, to_scene, binding)
+    beveled = {f for strip in binding.strips for f in strip.patch.source_face_ids}
+    beveled |= {f for patch in binding.joined_junctions for f in patch.source_face_ids}
+    assert sorted(face for *_, face in rows) == sorted(source.faces.keys() - beveled)
+    return {face: (lean, up) for lean, up, face in rows}
+
+
+def test_a_face_looks_where_its_own_normal_shows():
+    walls = dict.fromkeys(("f2", "f3", "f4", "f5"), WALL)
+    assert _looks(_cube()) == {"f0": DOWN, "f1": UP, **walls}
+    assert _looks(_cube(faces=INSIDE_OUT)) == {"f0": UP, "f1": DOWN, **walls}
+
+
+@pytest.mark.parametrize("angle,floor,ceiling,left,right", (
+    (5.6, UP, DOWN, WALL, WALL), (5.8, SLOPE_UP, SLOPE_DOWN, SLOPE_UP, SLOPE_DOWN)))
+@pytest.mark.parametrize("stretch", (1., .1, 3.))
+def test_a_slope_starts_at_the_angle_of_the_core_as_it_stands_in_the_scene(stretch, angle, floor, ceiling, left, right):
+    scene = (*SCENE[:2], (0., 0., stretch))
+    looks = _looks(_sheared(z=degrees(atan(tan(radians(angle)) / stretch))), scene)
+    assert (looks["f1"], looks["f0"]) == (floor, ceiling) and all(looks[f"f{i}"] == WALL for i in range(2, 6))
+    looks = _looks(_sheared(x=degrees(atan(tan(radians(angle)) * stretch))), scene)
+    assert (looks["f5"], looks["f3"]) == (left, right) and (looks["f1"], looks["f0"]) == (UP, DOWN)
+
+
+@pytest.mark.parametrize("scene", MIRRORS, ids="xyz")
+def test_a_mirrored_object_looks_outside(scene):
+    # The roof of the mesh is below in an object mirrored in z: there it looks down.
+    looks, over = _looks(_sheared(x=30.), scene), scene is MIRRORS[2]
+    assert looks == {"f0": UP if over else DOWN, "f1": DOWN if over else UP, "f2": WALL, "f4": WALL,
+                     "f3": SLOPE_UP if over else SLOPE_DOWN, "f5": SLOPE_DOWN if over else SLOPE_UP}
+
+
+def test_a_face_without_area_looks_nowhere():
+    # A wall as low as its floor. The roof comes down to it.
+    assert _looks(_cube({"001": BOX["000"], "101": BOX["100"]})) == {
+        "f0": DOWN, "f1": SLOPE_UP, "f2": NOWHERE, "f3": WALL, "f4": WALL, "f5": WALL}
+    for tee, scene in _tees():
+        assert _looks(tee, scene) == {"f0": WALL, "f1": NOWHERE, "f2": UP, "f3": UP}
+
+
+@pytest.mark.parametrize("scene", (SCENE, *MIRRORS, *SCENES.values()), ids=("as it is", *"xyz", *SCENES))
+@pytest.mark.parametrize("source", (_artist(), _beveled("u_rounded_wall_noise_top")), ids=("house", "noise"))
+def test_every_face_looks_as_its_corners_stand_in_the_scene(source, scene):
+    """Read off the places of the corners in the scene, without the facts of the core."""
+    side = 1 if dot(scene[0], cross(scene[1], scene[2])) > 0. else -1
+    truth, places = {}, {k: [dot(row, v.position) for row in scene] for k, v in source.vertices.items()}
+    for name, face in source.faces.items():
+        x, y, z = (side * sum((places[a][i] - places[b][i]) * (places[a][j] + places[b][j])
+                              for a, b in zip(face.vertex_ids, face.vertex_ids[1:] + face.vertex_ids[:1]))
+                   for i, j in ((1, 2), (2, 0), (0, 1)))
+        lean = degrees(atan2(hypot(x, y), abs(z)))
+        truth[name] = (UPRIGHT, z > 0.) if lean < 5.7 else WALL if lean > 84.3 else (INCLINED, z > 0.)
+    assert _looks(source, scene) == truth
+
+
+def test_the_faces_of_a_bevel_are_a_part_of_its_corner_and_no_slopes():
+    source = _beveled("a_cube_s3")
+    assert Counter(_looks(source, binding=_bound).values()) == {UP: 1, DOWN: 1, WALL: 4}
+    loose = Counter(_looks(source).values())
+    assert loose[SLOPE_UP] > 20 and loose[SLOPE_DOWN] > 20
+    # A junction with no strip at it is a part of no corner, a strip without two walls is one that is not measured.
+    context, binding = _post([(-2., 0.), (0., 0.), (1., 1.), (1., 3.)])
+    faces = tuple(s.patch.source_face_ids for s in binding.strips)
+    alone = bind_bevels(context, strips=(), junctions=(frozenset(*faces),), rails=(), contacts=())
+    assert _looks(context.source_snapshot, binding=lambda _: binding).keys() == {"f2", "f3", "f4", "f5"}
+    assert _looks(context.source_snapshot, binding=lambda _: alone) == dict.fromkeys(("f0", "f1", "f2", "f3", "f4", "f5"), WALL)
+
+
+# --------------------------------------------------------------------------- where a level corner looks
+
+
+def _looking(source, to_scene=SCENE, bound=None):
+    """The number of the corners by fold: those whose level side looks up, those that look down, those with neither. The
+    corners through a bevel are counted too. What is no level corner or is not measured answers as it does when nobody asks."""
+    context, binding = bound or (_read(source), NO_BEVELS)
+
+    def rows(up):
+        return [*seam_corners(context, to_scene, binding, up=up), *bevel_corners(context, to_scene, binding, up=up)]
+
+    every = Counter(row[:2] for row in rows(None))
+    found = {fold: [Counter(row[:2] for row in rows(up))[fold, LEVEL] for up in (True, False)]
+             + [Counter(row[:2] for row in rows(True))[fold, None]] for fold in (OUTER, INNER)}
+    for up in (True, False):
+        asked = Counter(row[:2] for row in rows(up))
+        assert all(asked[kind] == n for kind, n in every.items() if kind[0] is DihedralKind.UNDEFINED
+                   or kind[0] and kind[1] in (UPRIGHT, INCLINED))
+        assert [asked[fold, None] for fold in found] == [neither for *_, neither in found.values()]
+    assert all(sum(found[fold]) == every[fold, LEVEL] for fold in found)
+    return found
+
+
+def _gable(lean=30.):
+    """A house with a roof of two slopes: the ridge and the eaves have no level side, the floor has."""
+    points = {**BOX, "05": (0., .5, 1. + .5 * tan(radians(lean))), "15": (1., .5, 1. + .5 * tan(radians(lean)))}
+    faces = [FACES[0], ("001", "101", "15", "05"), ("05", "15", "111", "011"), FACES[2], FACES[4],
+             ("100", "110", "111", "15", "101"), ("010", "000", "001", "05", "011")]
+    return _mesh("gable", points, faces, _seams(faces))
+
+
+@pytest.mark.parametrize("source,outer,inner", (
+    (_cube(), [4, 4, 0], [0, 0, 0]), (_cube(faces=INSIDE_OUT), [0, 0, 0], [4, 4, 0]), (_artist(), [12, 12, 0], [12, 12, 0]),
+    (_sheared(z=5.6), [4, 4, 0], [0, 0, 0]), (_sheared(z=5.8), [0, 0, 4], [0, 0, 0]),
+    (_gable(), [0, 4, 3], [0, 0, 0]), (_gable(4.), [7, 4, 0], [0, 0, 0]),
+), ids=("a cube", "a room", "a house", "a sloping floor", "a slope", "a gable roof", "a low gable roof"))
+def test_a_level_corner_looks_where_its_level_side_does(source, outer, inner):
+    assert _looking(source) == _looking(source, MIRRORS[0]) == {OUTER: outer, INNER: inner}
+    swapped = {fold: [down, up, neither] for fold, (up, down, neither) in {OUTER: outer, INNER: inner}.items()}
+    assert _looking(source, MIRRORS[2]) == swapped
+    assert _looking(moved(source, 37., 40.), [turned(axis, 37.) for axis in SCENE]) == {OUTER: outer, INNER: inner}
+    assert all(_looking(mesh) == {OUTER: outer, INNER: inner} for mesh in _orders(source))
+
+
+def test_a_floor_that_lies_level_in_the_scene_alone_is_a_level_side():
+    slope = _sheared(z=30.)
+    assert _looking(slope)[OUTER] == [0, 0, 4] and _looking(slope, (*SCENE[:2], (0., 0., .1)))[OUTER] == [4, 4, 0]
+
+
+def test_a_corner_that_is_not_measured_is_named_whichever_way_is_asked():
+    turned_lid = _cube(faces=[FACES[0], FACES[1][::-1], *FACES[2:]])
+    assert Counter(row[:2] for row in _answers(turned_lid))[DihedralKind.UNDEFINED, LEVEL] == 4
+    assert _looking(turned_lid) == {OUTER: [0, 4, 0], INNER: [0, 0, 0]}
+
+
+def test_the_edge_of_a_card_looks_neither_up_nor_down():
+    # Its top and its underside meet there, both level.
+    card = _mesh("card", {k: BOX[k] for k in ("000", "100", "110", "010")} | {"011": (0., 1., -1e-3), "111": (1., 1., -1e-3)},
+                 [("000", "100", "110", "010"), ("100", "000", "011", "111")], (("000", "100"),))
+    (up, down, neither), other = _looking(card)[OUTER], _looking(card)[INNER]
+    assert (up, down, neither, sum(other)) == (0, 0, 1, 0)
+
+
+@pytest.mark.parametrize("at", (lambda x, y, z: (z, x, y), lambda x, y, z: (z, y, x)), ids=("the first", "the last"))
+@pytest.mark.parametrize("turn", (1, -1), ids=("outside", "inside out"))
+def test_either_wall_of_a_bevel_can_be_the_level_side(at, turn):
+    context, binding = _post([(-2., 0.), (0., 0.), (1., 1.), (1., 3.)], at=at, turn=turn)
+    level, = set(_looks(context.source_snapshot, binding=lambda _: binding).values()) - {WALL}
+    fold = bevel_corners(context, SCENE, binding)[0][0]
+    for up in (True, False):
+        row, = bevel_corners(context, SCENE, binding, up=up)
+        assert row[:2] == ((fold, LEVEL) if level == (UPRIGHT, up) else (None, None))
+
+
+@pytest.mark.parametrize("name,outer,inner", (("a_cube_s1", [4, 4, 0], [0, 0, 0]), ("a_cube_s3", [4, 4, 0], [0, 0, 0]),
+                                              ("b_ring_s1", [6, 6, 0], [2, 2, 0]), ("f_rect_inarc", [6, 6, 0], [0, 0, 0])))
+def test_the_level_side_of_a_corner_with_a_bevel_is_a_wall_beside_the_bevel(name, outer, inner):
+    for source, expected in ((_beveled(name), {OUTER: outer, INNER: inner}),
+                             (_inside_out(_beveled(name)), {OUTER: inner[1::-1] + inner[2:], INNER: outer[1::-1] + outer[2:]})):
+        context, looks = _read(source), _looks(source)
+        binding = _bound(context)
+        assert _looking(source, bound=(context, binding)) == expected
+        uses, bevels = defaultdict(set), looks.keys() - _looks(source, binding=_bound).keys()
+        for face in source.faces.values():
+            for edge in face.edge_ids:
+                uses[edge].add(face.id)
+        for up in (True, False):
+            rows = [faces for _, lean, _, faces in bevel_corners(context, SCENE, binding, up=up) if lean is LEVEL]
+            assert rows
+            for faces in rows:
+                beside = {looks[f] for face in faces for edge in source.faces[face].edge_ids for f in uses[edge] - bevels}
+                assert beside & {UP, DOWN} == {(UPRIGHT, up)}
+
+
+# --------------------------------------------------------------------------- the free edges
+
+TOP, BOTTOM, SIDE, FLOOR, LEANING = (LEVEL, True), (LEVEL, False), (UPRIGHT, None), (LEVEL, None), (INCLINED, None)
+
+
+def _borders(source, to_scene=SCENE):
+    """{edge: (lean, top)}; every edge with one face answers, and answers once, and no other edge does."""
+    rows = free_borders(run_pass_0(source), to_scene)
+    faces = Counter(edge for face in source.faces.values() for edge in face.edge_ids)
+    assert sorted(edge for *_, edge in rows) == sorted(edge for edge, n in faces.items() if n == 1)
+    return {edge: (lean, top) for lean, top, edge in rows}
+
+
+def _kinds(source, to_scene=SCENE):
+    return Counter(_borders(source, to_scene).values())
+
+
+def _wall(turn=0., columns=3, rows=3, seams=()):
+    """A sheet of quads that stands at x = 0..columns, leaning back by so many degrees."""
+    points = {f"{i}{j}": (float(i), j * sin(radians(turn)), j * cos(radians(turn)))
+              for i in range(columns + 1) for j in range(rows + 1)}
+    faces = [(f"{i}{j}", f"{i + 1}{j}", f"{i + 1}{j + 1}", f"{i}{j + 1}") for i in range(columns) for j in range(rows)]
+    return _mesh("wall", points, faces, seams)
+
+
+def _round_window():
+    """A wall of four corners around a window of twelve: the outline of the window has more edges than that of the wall."""
+    ring = {f"r{i}": (cos(radians(45 + 30 * i)), 0., sin(radians(45 + 30 * i))) for i in range(12)}
+    square = {f"w{i}": (x, 0., z) for i, (x, z) in enumerate(((2., 2.), (-2., 2.), (-2., -2.), (2., -2.)))}
+    faces = [(f"w{(i + 1) % 4}", f"w{i}", *(f"r{(3 * i + k) % 12}" for k in range(4))) for i in range(4)]
+    return _mesh("window", {**ring, **square}, faces, ())
+
+
+def _pipe(sides=12):
+    """A standing pipe without ends, one patch without a seam: two rims alike."""
+    points = {f"{i}{end}": (cos(2 * pi * i / sides), sin(2 * pi * i / sides), float(end)) for i in range(sides) for end in (0, 1)}
+    around = [(i, (i + 1) % sides) for i in range(sides)]
+    return _mesh("pipe", points, [(f"{i}0", f"{j}0", f"{j}1", f"{i}1") for i, j in around], ())
+
+
+@pytest.mark.parametrize("source,kinds", (
+    (_cube(), {}), (_cube(faces=FACES[2:]), {TOP: 4, BOTTOM: 4}), (_cube(faces=INSIDE_OUT[2:]), {TOP: 4, BOTTOM: 4}),
+    (_cube(faces=FACES[:1] + FACES[2:]), {TOP: 4}), (_cube(faces=FACES[1:]), {BOTTOM: 4}), (_cube(faces=FACES[1:2]), {FLOOR: 4}),
+    (_pipe(), {TOP: 12, BOTTOM: 12}), (_tube(caps=False), {TOP: 4, BOTTOM: 4}),
+    (_wall(), {TOP: 3, BOTTOM: 3, SIDE: 6}), (_round_window(), {TOP: 2, BOTTOM: 2, SIDE: 4, LEANING: 8}),
+), ids=("a closed box", "no ends", "a room without ends", "no lid", "no floor", "a lid alone", "a pipe", "a pipe with a seam",
+        "a wall", "a round window"))
+def test_the_top_is_where_the_surface_goes_down_from_its_free_edge(source, kinds):
+    assert _kinds(source) == kinds
+    over = {TOP: BOTTOM, BOTTOM: TOP}
+    assert _kinds(source, MIRRORS[0]) == kinds and _kinds(source, MIRRORS[2]) == {over.get(k, k): n for k, n in kinds.items()}
+
+
+def test_the_lower_edge_of_a_window_is_the_top_of_the_wall_under_it():
+    source = _round_window()
+    places = {kind: sorted(source.vertices[source.edges[e].vertex_ids[0]].position[2] for e, k in _borders(source).items()
+                           if k == kind) for kind in (TOP, BOTTOM)}
+    assert places == {TOP: pytest.approx([-sin(radians(75)), 2.]), BOTTOM: pytest.approx([-2., sin(radians(75))])}
+
+
+@pytest.mark.parametrize("seams,kind", (((("11", "12"), ("11", "21")), SelfSeamKind.SLIT), ((("10", "11"),), SelfSeamKind.SLIT)))
+def test_a_slit_in_a_wall_has_no_free_edge(seams, kind):
+    cut = _wall(seams=seams)
+    assert set(self_seam_kinds(_read(cut).topology_snapshot).values()) == {kind}
+    assert _borders(cut) == _borders(_wall())
+
+
+@pytest.mark.parametrize("turn,kinds", ((84.2, {TOP: 3, BOTTOM: 3, LEANING: 6}), (84.4, {FLOOR: 12}), (5.6, {TOP: 3, BOTTOM: 3, SIDE: 6}),
+                                        (5.8, {TOP: 3, BOTTOM: 3, LEANING: 6}), (-30., {TOP: 3, BOTTOM: 3, LEANING: 6})))
+@pytest.mark.parametrize("stretch", (1., .1, 3.))
+def test_a_level_surface_has_no_top_and_starts_at_the_angle_of_the_core(turn, kinds, stretch):
+    # The wall leans by this angle in the scene, in the space of the mesh by more or by less.
+    source = _wall(degrees(atan(tan(radians(turn)) * stretch)))
+    assert _kinds(source, (*SCENE[:2], (0., 0., stretch))) == kinds
+
+
+def test_the_surface_is_followed_square_to_its_edge():
+    # A square on its corner, drawn out along x: in the scene its edges lie at 2.9 degrees, the other two of the corner too.
+    s = sqrt(.5)
+    square = _mesh("square", {"0": (0., 0., -s), "1": (s, 0., 0.), "2": (0., 0., s), "3": (-s, 0., 0.)}, [("0", "1", "2", "3")], ())
+    assert _kinds(square) == {LEANING: 4}
+    assert _borders(square, ((20., 0., 0.), *SCENE[1:])) == {"e0": BOTTOM, "e1": TOP, "e2": TOP, "e3": BOTTOM}
+
+
+@pytest.mark.parametrize("bend", ((.3, 0.), (.2, .1), (-.3, -.1)))
+def test_the_rim_of_a_floor_is_no_top_though_the_floor_is_not_flat(bend):
+    # Its corners do not lie in one plane, and the object is drawn out across them: the border asks the normal of the face.
+    s = sqrt(.5)
+    points = {"0": (0., 0., 0.), "1": (s, s, 0.), "2": (0., 2 * s, bend[0]), "3": (-s, s, bend[1])}
+    floor, scene = _mesh("floor", points, [("0", "1", "2", "3")], ()), (SCENE[0], (0., 4., 0.), SCENE[2])
+    assert _looks(floor, scene) == {"f0": UP} and _borders(floor, scene)["e0"] == FLOOR
+    assert _kinds(floor, scene).keys() <= {FLOOR, LEANING}
+
+
+def test_a_chain_may_run_against_the_walk_of_its_use():
+    context = run_pass_0(_round_window())
+    known, topology = free_borders(context, SCENE), context.topology_snapshot
+    chains = {k: replace(c, start_vertex_id=c.end_vertex_id, end_vertex_id=c.start_vertex_id, source_edge_ids=c.source_edge_ids[::-1])
+              for k, c in topology.chains.items()}
+    uses = {k: replace(u, orientation_sign=-u.orientation_sign) for k, u in topology.patch_chains.items()}
+    topology = replace(topology, chains=chains, patch_chains=uses)
+    facts = build_geometry_facts(context.source_snapshot, topology)
+    turned_over = free_borders(replace(context, topology_snapshot=topology, geometry_facts=facts), SCENE)
+    assert turned_over != known and sorted(map(str, turned_over)) == sorted(map(str, known))
+
+
+def test_an_edge_that_is_not_measured_is_named():
+    low = _cube({"001": BOX["000"], "101": BOX["100"]}, FACES[2:3])  # a wall without height
+    assert _kinds(low) == {NOWHERE: 4}
+    thin = _cube({"100": BOX["000"], "101": BOX["001"]}, FACES[2:3])  # and one without width: its sides still stand
+    assert _kinds(thin) == {SIDE: 2, NOWHERE: 2}
+    crossed = _cube(faces=[("000", "100", "001", "101")], seams=())  # its halves look apart: an area and no normal
+    assert _looks(crossed) == {"f0": NOWHERE} and _kinds(crossed) == {LEANING: 2, NOWHERE: 2}
+    assert len(_borders(make_three_quad_non_manifold_source())) == 9
+    for tee, scene in _tees():
+        roofless = replace(tee, faces={k: tee.faces[k] for k in ("f0", "f1")}, selected_face_ids=("f0", "f1"))
+        assert _kinds(roofless, scene) == {SIDE: 2, BOTTOM: 1, NOWHERE: 2}
+
+
+def _torn(source):
+    """The mesh without each fifth of its faces: holes everywhere, whatever stands there."""
+    faces = {name: face for i, (name, face) in enumerate(source.faces.items()) if i % 5}
+    return replace(source, faces=faces, selected_face_ids=tuple(faces))
+
+
+def _into(points, i):
+    """The edge i of a polygon, and the direction from it into the polygon: a ray says which one it is, not the winding."""
+    area = tuple(map(sum, zip(*(cross(p, q) for p, q in zip(points, points[1:] + points[:1])))))
+    a, b = points[i], points[(i + 1) % len(points)]
+    along, middle = normalize(subtract(b, a)), scale(tuple(map(sum, zip(a, b))), .5)
+    away = normalize(cross(area, along))
+    flat = [(dot(subtract(p, middle), along), dot(subtract(p, middle), away)) for p in points]
+    crossed = sum((x > 0.) != (u > 0.) and y - x * (v - y) / (u - x) > 1e-6 for (x, y), (u, v) in zip(flat, flat[1:] + flat[:1]))
+    return along, away if crossed % 2 else scale(away, -1.)
+
+
+@pytest.mark.parametrize("scene", (SCENE, *MIRRORS, *SCENES.values()), ids=("as it is", *"xyz", *SCENES))
+@pytest.mark.parametrize("source", (_artist(), _torn(_artist()), _torn(_beveled("u_rounded_wall_noise_top")), _round_window()),
+                         ids=("house", "torn house", "torn noise", "window"))
+def test_a_free_edge_is_the_side_of_its_face_as_it_stands_in_the_scene(source, scene):
+    """Read off the places of the corners of the face, without the facts of the core."""
+    truth = {}
+    for face in source.faces.values():
+        points = [tuple(dot(row, source.vertices[v].position) for row in scene) for v in face.vertex_ids]
+        for i, name in enumerate(face.edge_ids):
+            lean, up = (degrees(asin(max(-1., min(1., v[2])))) for v in _into(points, i))
+            truth[name] = (SIDE if abs(lean) > 84.3 else LEANING if abs(lean) > 5.7 else
+                           FLOOR if abs(up) < 5.7 else TOP if up < 0. else BOTTOM)
+    known = _borders(source, scene)
+    assert known == {name: truth[name] for name in known} and len(known) >= 12
+
+
 # --------------------------------------------------------------------------- what decides nothing
 
 
@@ -472,3 +837,24 @@ def test_names_order_and_place_decide_nothing_through_a_bevel(name):
     assert corners(moved(source, 37., 40.), [turned(axis, 37.) for axis in SCENE]) == known
     sizes = Counter((fold, lean, len(faces)) for fold, lean, faces in known)
     assert all(Counter((fold, lean, len(faces)) for fold, lean, faces in corners(named(source, how))) == sizes for how in NAMES)
+
+
+@pytest.mark.parametrize("source,binding", ((_artist(), None), (_beveled("u_rounded_wall_noise_top"), _bound)),
+                         ids=("house", "noise"))
+def test_names_order_and_place_decide_nothing_of_a_face(source, binding):
+    known = _looks(source, binding=binding)
+    assert len(set(known.values())) >= 3
+    assert all(_looks(mesh, binding=binding) == known for mesh in _orders(source))
+    assert _looks(moved(source, 37., 40.), [turned(axis, 37.) for axis in SCENE], binding) == known
+    answers = Counter(known.values())
+    assert all(Counter(_looks(named(source, how), binding=binding).values()) == answers for how in NAMES)
+
+
+@pytest.mark.parametrize("source", (_artist(), _round_window(), _pipe()), ids=("house", "window", "pipe"))
+def test_names_order_and_place_decide_nothing_of_a_border(source):
+    known = _borders(source)
+    assert len(set(known.values())) >= 2
+    assert all(_borders(mesh) == known for mesh in _orders(source))
+    assert _borders(moved(source, 37., 40.), [turned(axis, 37.) for axis in SCENE]) == known
+    kinds = Counter(known.values())
+    assert all(_kinds(named(source, how)) == kinds for how in NAMES)
