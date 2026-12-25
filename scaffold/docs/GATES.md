@@ -43,4 +43,3 @@
 
 ## Гейты
 
-- ACTIVE · straighten-keep-u · ветка claude/gate-straighten-keep-u · gates/straighten-keep-u.md · Straighten Edges не двигает вершины вдоль прямой

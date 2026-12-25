@@ -1325,6 +1325,26 @@ def test_a_run_of_the_solve_does_not_lose_an_end_that_has_no_place():
     assert reasons == {16: "LINE_SIDE_FREE", 8: "LINE_END_FREE"} and heights == kept
 
 
+def test_a_sewn_seam_may_end_its_runs_elsewhere_on_its_other_side():
+    """A steep wave between two walls and a marked strip a metre wide: along the wall it is many runs, along the strip one."""
+    points = {f"{letter}{c}": (.4 * c, out, z or top) for c, top in enumerate((2., 1.5, 2.4, 2., 1.6, 2.))
+              for letter, out, z in (("a", 0., 1.e-9), ("l", 0., 0.), ("m", 1., 0.), ("s", 1., 5.))}
+    faces = [(f"{a}{c}", f"{a}{c + 1}", f"{b}{c + 1}", f"{b}{c}") for a, b in ("al", "lm", "ms") for c in range(5)]
+    rails = [[f"{letter}{c}" for c in range(6)] for letter in "lm"]
+    source = _marked(_mesh("steep", points, faces, tuple(pair for rail in rails for pair in pairwise(rail)),
+                           {i: MEDIUM if 5 <= i < 10 else STRONG for i in range(15)}), *rails)
+    runs = {}
+    for e in _planned(source).relations.patch_chain_directional_evidence:
+        runs.setdefault(e.parent_chain_id, {}).setdefault(e.patch_chain_id, set()).add(frozenset(e.source_edge_ids))
+    result = _solved(source)
+    assert any(len({*map(frozenset, sides.values())}) == 2 for chain, sides in runs.items() if chain in result.stitched_chain_ids)
+    places = {}
+    for site in result.vertices:
+        places.setdefault(site.source_vertex_id, []).append(site.uv)
+    sewn, = (rail for rail in rails if all({*rail[c:c + 2]} != {*source.edges[edge].vertex_ids} for c in range(5) for edge in result.uv_cut_source_edge_ids))
+    assert all(place == pytest.approx(places[vertex][0], abs=1.e-9) for vertex in sewn for place in places[vertex])
+
+
 def _without(skeleton, evidence, vertex):
     """The solve as if it had no rigid frame and no place for this vertex, and the node of the vertex."""
     node, = {skeleton.node_by_run_end[e.id, "START"] for e in evidence.values() if e.start_source_vertex_id == vertex}
