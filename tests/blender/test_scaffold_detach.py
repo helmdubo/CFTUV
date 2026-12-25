@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_scaffold_apart_word as word
 from test_scaffold_apart_word import NAME, activate, corners, islands, op, pick, press, read, say, spelled, walls
 import cftuv
-from cftuv import scaffold_apart as apart
+from cftuv import scaffold_apart as apart, scaffold_bevel
 from cftuv.scaffold_word import press_word
 
 STEP = 1 / 1024  # the gap of a fresh cut
@@ -276,6 +276,68 @@ def bevels():
             for quilt in whole:
                 angle, way = turned(mesh, quilt, before)
                 assert angle < 1e-3 and way < 2.5 * STEP, (face, angle, way)
+
+
+def bevels_without_seams():
+    """Two corners without a seam, Unwrap refuses the bevels of the second. In the first each strip, junction and wall goes
+    alone. The second is one patch: a wall goes with all its bevels, and a bevel is refused, whatever else is selected.
+    A refusal changes nothing at all, the strip of the first corner beside it stays sewn too. No seam is written."""
+    mesh, roles = word.partial._bevelled_corners()
+    obj = bpy.data.objects["bevelled"]
+    strips, nodes = ([set(row) for row in rows] for rows in (roles.split.topology.chains, roles.split.topology.junctions))
+    corner = [{p.index for p in mesh.polygons if (p.center.x > 5) == second} for second in (False, True)]
+    wall, other = (sorted(faces.difference(*strips, *nodes)) for faces in corner)
+    strip, twin = ([row for row in strips if row <= faces] for faces in corner)
+    node, knot = ({*row} for row in nodes)
+    assert (len(mesh.polygons), len(strip), len(twin), len(wall), len(other)) == (24, 3, 3, 3, 3)
+
+    def bind(api, base, asked, *index, real=scaffold_bevel.bind):
+        if asked.split.strip & corner[1]:
+            raise ValueError("BEVEL_JOIN_PARTIAL_SIDE")
+        return real(api, base, asked, *index)
+
+    with patch.object(word.bevel_native, "whole_mesh_roles", return_value=roles), patch.object(scaffold_bevel, "bind", bind):
+        whole = press(obj)["quilts"]
+        assert corner[1] in whole and len(whole) > 2, whole
+        before = word.bits(mesh)
+        for chosen, taken in ((strip[0], strip[0]), ({min(strip[1])}, strip[1]), ({min(node)}, node), ({wall[0]}, {wall[0]}),
+                              (strip[0] | node, strip[0] | node), ({other[0]}, corner[1]), (corner[1], corner[1]),
+                              ({wall[0], other[0]}, {wall[0]} | corner[1]), (strip[2] | {other[0]}, strip[2] | corner[1])):
+            edit(obj, chosen, "FACE")
+            text, _ = button()
+            assert (f" | {len(taken)} faces, {len(chosen)} " in text) == (len(taken) > len(chosen)), text
+            assert picked_faces() == taken and {f for f, n in enumerate(read(obj)) if n} == taken, (chosen, taken, read(obj))
+            leave()
+            assert all(q <= taken or q.isdisjoint(taken) for q in islands(mesh)), (chosen, islands(mesh))
+            assert not any(edge.use_seam for edge in mesh.edges)
+            edit(obj, taken, "FACE")
+            button(attach=True)
+            leave()
+            assert word.bits(mesh) == before and not any(read(obj)), chosen
+        for chosen in (twin[0], knot, twin[0] | {other[0]}, strip[0] | twin[0], strip[0] | knot | {wall[0], other[0]}):
+            edit(obj, chosen, "FACE")
+            old = state()
+            button(refused="APART_BEVEL_SEWN Unwrap does not cut this bevel out yet. Draw a seam around it")
+            same(state(), old)
+            leave()
+        # Unwrap cut two of these bevels before, their words are on the mesh. Attach on one frees the whole corner.
+        word.say(mesh, dict.fromkeys(twin[0], 1) | dict.fromkeys(twin[1], 2) | dict.fromkeys(strip[0], 3))
+        press(obj)
+        edit(obj, twin[0], "FACE")
+        text, _ = button(attach=True)
+        assert " | 12 faces, 2 were selected | " in text and picked_faces() == corner[1], text
+        assert {f for f, n in enumerate(read(obj)) if n} == strip[0]
+        leave()
+        edit(obj, strip[0], "FACE")
+        button(attach=True)
+        leave()
+        assert word.bits(mesh) == before
+        for edge in mesh.edges:  # as the refusal says
+            edge.use_seam = sum(p.index in twin[0] for p in mesh.polygons if edge.key in p.edge_keys) == 1
+        edit(obj, twin[0], "FACE")
+        button()
+        leave()
+        assert twin[0] in islands(mesh)
 
 
 def two_patches():
@@ -647,6 +709,7 @@ def run():
         the_row(straighten)
         the_angle(straighten)
     bevels()
+    bevels_without_seams()
     two_patches()
     more_than_was_selected()
     undone()

@@ -4,6 +4,7 @@ import bmesh
 import bpy
 
 from . import envelope_wall_cut as bridge
+from .scaffold_bevel import asked
 from .scaffold_pick import patch_labels
 from .scaffold_word import press_word
 
@@ -15,19 +16,31 @@ def _say(context, attach):
         raise ValueError("APART_EDIT_ONE_OBJECT Leave Edit Mode on the other objects")
     bm = bmesh.from_edit_mesh(mesh)
     bm.faces.index_update()
-    labels = patch_labels(bm, ())
-    chosen = [labels[face.index] for face in bm.faces if face.select]
-    picked = set(chosen)
-    if not picked:
+    bevels = asked(context.active_object)
+    labels, chosen = patch_labels(bm, bevels), {face.index for face in bm.faces if face.select}
+    if not chosen:
         raise ValueError("APART_NOTHING_SELECTED Select at least one face of the patch")
     api = bridge._scaffold(bevels=True)
     marks = api.read(context, include_face_strength=False).marks
     numbers = {int(m.target_id[1:]): m.value for m in marks if m.kind is api.mark_kind.APART}
     number = 0 if attach else 1 + max((0, *numbers.values()))
-    said = {index: number for index, label in enumerate(labels) if label in picked and numbers.get(index, 0) != number}
-    if not said:
-        return "Nothing to attach: no selected patch was detached", None
-    status, level = press_word(context, api.apart_attribute, "INT", "FACE", said, said=[f"f{index}" for index in said])
+    status = None
+    while status is None:
+        picked = {labels[index] for index in chosen}
+        said = {index: number for index, label in enumerate(labels) if label in picked and numbers.get(index, 0) != number}
+        if not said:
+            return "Nothing to attach: no selected patch was detached", None
+        try:
+            status, level = press_word(context, api.apart_attribute, "INT", "FACE", said, said=[f"f{index}" for index in said])
+        except ValueError as exc:
+            if len(exc.args) != 2:
+                raise
+            refusal, sewn = exc.args  # the patches taken in part: they hold bevels that Unwrap does not cut out
+            if not attach and any(chosen & patch & bevel for patch in sewn for bevel in bevels):
+                raise ValueError(refusal) from None
+            for i, patch in enumerate(sewn):  # A wall goes with such bevels, and Attach takes the word off them all.
+                for index in patch:
+                    labels[index] = -1 - i
     changed = []
     if not attach:
         if tuple(tools.mesh_select_mode) != (False, False, True):
