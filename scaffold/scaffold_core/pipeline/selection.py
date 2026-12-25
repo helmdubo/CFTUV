@@ -301,3 +301,14 @@ def reveals(
     return (tuple(topology.patches[patch] for patch in found),
             sum(max(Counter(wall for wall, _ in group).values()) for group in openings),
             *(sum(found.keys().isdisjoint(met) for met in part) for part in (bare, joined)))
+
+
+def opening_edges(context: PipelineContext, to_scene: Sequence[Vector3], binding: BevelBinding = NO_BEVELS) -> set[SourceEdgeId]:
+    """The edges of the openings: around every hole in a surface, whichever way it looks, of the reveals in a wall, and of
+    the bevels between them."""
+    topology, found = context.topology_snapshot, dict.fromkeys(patch.id for patch in reveals(context, to_scene, binding)[0])
+    found.update({strip.patch.id: None for strip in binding.strips for side in (*strip.rail_a, *strip.rail_b)
+                  if side.opposite and side.opposite.patch_id in found})
+    rims = {edge for *_, edges in _holes(context) for _, edge, *_ in edges}
+    return rims.union(*(topology.chains[topology.patch_chains[use].chain_id].source_edge_ids
+                        for patch in found for loop in topology.patches[patch].loop_ids for use in topology.loops[loop].patch_chain_ids))

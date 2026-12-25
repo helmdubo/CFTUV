@@ -1,5 +1,5 @@
 """Select Corners: select the edges where two patches meet at a seam in an outer or an inner corner, or the faces of the
-bevel that stands there instead. Select Faces: the faces that look one way. Select Borders:
+bevel that stands there instead. Select Faces: the faces that look one way, or the reveals of the openings. Select Borders:
 the edges with one face at the top, the bottom or the sides of a surface (G0 DD-59).
 
 Only the selection and the select mode change. The core answers for the whole mesh, this file picks what was asked and names the rest.
@@ -7,6 +7,7 @@ Only the selection and the select mode change. The core answers for the whole me
 
 from collections import Counter
 from dataclasses import replace
+from functools import partial
 from types import SimpleNamespace
 
 import bmesh
@@ -79,19 +80,33 @@ def _read(api, obj, up=None):
     return sharp + beveled, sum(not strip <= known for strip in found), notes
 
 
-def _read_faces(api, obj):
-    """Where each face looks, how many bevels answer by their faces, and the notes."""
+def _read_faces(api, obj, count, which="FACING"):
+    """Where each face looks, how many bevels answer by their faces, and the notes. REVEALS: the faces of the reveals alone,
+    the numbers of the reveals and of the openings go into the count.
+    """
     mesh, found, notes = _read_mesh(api, obj)
     sides = {int(face[1:]): "of bevels" for face in mesh[0].source_snapshot.faces}
     sides.update({int(face[1:]): _FACES[lean, up] for lean, up, face in api.face_sides(*mesh)})
-    return sides, sum(any(sides[face] != "of bevels" for face in strip) for strip in found), notes
+    unread = sum(any(sides[face] != "of bevels" for face in strip) for strip in found)
+    if which == "REVEALS":
+        patches, *openings = api.reveals(*mesh)
+        count.update(dict(zip(("reveals", "openings", "bare", "joined"), (len(patches), *openings))))
+        sides = {int(face[1:]): which for patch in patches for face in patch.source_face_ids}
+    return sides, unread, notes
 
 
-def _read_borders(api, obj):
-    """Which border each free edge is. No bevel is read for it."""
-    source, to_scene = _read_source(api, obj)
-    borders = api.free_borders(api.passes.run_pass_0(source), to_scene)
-    return {int(edge[1:]): _BORDERS[lean, top] for lean, top, edge in borders}, 0, []
+def _read_borders(api, obj, _count, closed=None):
+    """Which border each free edge is. closed: the side that is asked for without the edges of the openings. The bevels are
+    read for it alone, to find the reveals behind them.
+    """
+    if closed:
+        mesh, _, notes = _read_mesh(api, obj)
+    else:
+        source, to_scene = _read_source(api, obj)
+        mesh, notes = (api.passes.run_pass_0(source), to_scene), []
+    rims = api.opening_edges(*mesh) if closed else ()
+    names = ((edge, _BORDERS[lean, top]) for lean, top, edge in api.free_borders(*mesh[:2]))
+    return {int(edge[1:]): "of openings" if name == closed and edge in rims else name for edge, name in names}, 0, notes
 
 
 def _meshes(context, kind, extend, read, count, notes):
@@ -137,6 +152,10 @@ def _report(said, kind, count, left, notes, sharp=False):
     return " | ".join(said + [*dict.fromkeys(notes)]), "WARNING" if notes or not count["selected"] else "INFO"
 
 
+def _many(number, word):
+    return f"{number} {word}{'s' * (number != 1)}"
+
+
 def _select(context, side, direction, facing, edges, extend):
     """Select the corners of this kind in every mesh of this Edit Mode: what is said of it, and the level."""
     asked, inclined, beveled = (_FOLDS[side], _LEANS[direction]), f"inclined {side.lower()}", edges == "BEVELED"
@@ -177,18 +196,28 @@ def _select(context, side, direction, facing, edges, extend):
 def _select_sides(context, kind, read, side, left, extend):
     """Select the faces or the borders of one side in every mesh of this Edit Mode: what is said of it, and the level."""
     count, notes = Counter(), []
-    for _, bm, sides in _meshes(context, kind, extend, read, count, notes):
+    for obj, bm, sides in _meshes(context, kind, extend, lambda *mesh: read(*mesh, count), count, notes):
+        if side == "REVEALS" and not any(edge.seam for edge in bm.edges):
+            notes.append(f"{obj.name} has no seams")
         elements = bm.faces if kind == "face" else bm.edges
         for index, name in sides.items():
             if name == side:
                 name = "hidden" if elements[index].hide else "selected"
                 elements[index].select_set(name == "selected")
             count[name] += 1
-    said = [f"{side.capitalize().replace('_', ' ')}: {count['selected']} "
-            f"{'border ' * (kind == 'edge')}{kind}{'s' * (count['selected'] != 1)}"]
+    said = [f"{side.capitalize().replace('_', ' ')}: {_many(count['selected'], 'border ' * (kind == 'edge') + kind)}"]
+    if count["reveals"]:
+        said.append(f"{_many(count['reveals'], 'reveal')} at {_many(count['openings'], 'opening')}")
+    if count["bare"]:
+        said.append(f"{_many(count['bare'], 'opening')} without reveals")
+    if count["joined"]:
+        said.append(f"{_many(count['joined'], 'opening')} with a seam missing at the reveals")
     return _report(said, kind, count, (*left, "not measured", "hidden"), notes)
 
 
+_REVEALS = ("Select the patches that line the openings in the walls: the sides, the sill and the top of a window, behind a bevel "
+            "too. A seam has to stand between the wall and them. A door that reaches the foot of its wall is no opening but a "
+            "part of the outline. Shift adds to the selection. UVs and seams stay")
 _EXTEND = bpy.props.BoolProperty(name="Extend", description="Add to the selection instead of replacing it", options={"SKIP_SAVE"})
 
 
@@ -251,6 +280,9 @@ class HOTSPOTUV_OT_SelectFaces(_Press, bpy.types.Operator):
                       "its own normal. The faces of the bevels that were read are left out, they belong to a corner. Shift adds "
                       "to the selection. UVs and seams stay. Not measured: a face without area")
 
+    which: bpy.props.EnumProperty(name="Faces", default="FACING", options={"SKIP_SAVE"}, items=(
+        ("FACING", "Facing", "The faces that look one way"),
+        ("REVEALS", "Reveals", _REVEALS)))
     facing: bpy.props.EnumProperty(name="Facing", default="UP", items=(
         ("UP", "Up", "Floors, window sills, the tops of walls"),
         ("DOWN", "Down", "Ceilings, the tops of openings as seen from below"),
@@ -260,7 +292,17 @@ class HOTSPOTUV_OT_SelectFaces(_Press, bpy.types.Operator):
     extend: _EXTEND
 
     def select(self, context):
-        return _select_sides(context, "face", _read_faces, self.facing, ("of bevels",), self.extend)
+        side = self.facing if self.which == "FACING" else self.which
+        return _select_sides(context, "face", partial(_read_faces, which=self.which), side, ("of bevels",), self.extend)
+
+    @classmethod
+    def description(cls, _context, properties):
+        return {"REVEALS": _REVEALS}.get(properties.which, cls.bl_description)
+
+    def draw(self, _context):
+        self.layout.use_property_split, self.layout.use_property_decorate = True, False
+        for name in ("which", *["facing"] * (self.which == "FACING"), "extend"):
+            self.layout.prop(self, name)
 
 
 class HOTSPOTUV_OT_SelectBorders(_Press, bpy.types.Operator):
@@ -275,7 +317,11 @@ class HOTSPOTUV_OT_SelectBorders(_Press, bpy.types.Operator):
         ("TOP", "Top", "The surface goes down from it: the top of a wall, the lower edge of an opening in the wall"),
         ("BOTTOM", "Bottom", "The surface goes up from it: the foot of a wall, the upper edge of an opening in the wall"),
         ("VERTICAL", "Vertical", "The sides of a wall and of the openings in it")))
+    openings: bpy.props.BoolProperty(name="Openings", default=True, description="Take the edges of the openings too: those "
+                                     "around a hole in a surface and those of the reveals in it. A door that reaches the foot "
+                                     "of the wall is a part of its outline")
     extend: _EXTEND
 
     def select(self, context):
-        return _select_sides(context, "edge", _read_borders, self.side, ("inclined", "of level faces"), self.extend)
+        read = partial(_read_borders, closed=None if self.openings else self.side)
+        return _select_sides(context, "edge", read, self.side, ("inclined", "of level faces", "of openings"), self.extend)

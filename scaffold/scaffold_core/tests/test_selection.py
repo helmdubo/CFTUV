@@ -26,7 +26,7 @@ from scaffold_core.layer_3_relations.model import DihedralKind, RunCornerKind
 from scaffold_core.pipeline.bevel_binding import bevel_transitions, bind_bevels
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features
 from scaffold_core.pipeline.selection import NO_BEVELS, bevel_corners, bevel_turns, face_sides, free_borders, seam_corners
-from scaffold_core.pipeline.selection import reveals
+from scaffold_core.pipeline.selection import opening_edges, reveals
 from scaffold_core.tests.fixtures.bevel_patches import _mesh
 from scaffold_core.tests.fixtures.non_manifold import make_three_quad_non_manifold_source
 from scaffold_core.tests.fixtures.quad_ladders import make_quad_grid_source
@@ -1035,6 +1035,42 @@ def test_the_house_of_an_artist_has_four_reveals_at_each_window():
     patches, *counts = reveals(context, SCENE)
     assert (len(patches), *counts) == (24, 6, 0, 0)
     assert Counter(looks for patch in patches for looks in {_looks(source)[f] for f in patch.source_face_ids}) == {UP: 6, DOWN: 6, WALL: 12}
+
+
+def _openings(source):
+    """The free edges of the openings and all the others, each by the places of its ends."""
+    context = _read(source)
+    rims, free = opening_edges(context, SCENE), {edge for *_, edge in free_borders(context, SCENE)}
+    return [[[source.vertices[v].position for v in source.edges[edge].vertex_ids] for edge in part] for part in (free & rims, free - rims)]
+
+
+@pytest.mark.parametrize("lining,leans", (
+    ([], (0., 30., 90.)), (_lining("wall"), (0., 30., 90.)), (_lining(), (0.,)), (_lining("ring"), (0.,)), (_lining("ring", STEP), (0.,)),
+), ids=("none", "one patch with the wall", "four sides", "one ring", "a step"))
+def test_the_free_edges_of_an_opening_are_told_from_the_outline_of_its_wall(lining, leans):
+    for lean in leans:  # a skylight in a roof, a shaft in a floor
+        c, s = cos(radians(lean)), sin(radians(lean))
+        source, _ = _named([([(x, y * c + z * s, z * c - y * s) for x, y, z in face], label) for face, label in lining + FRONT])
+        rims, stays = _openings(source)
+        assert (len(rims), len(stays)) == (6, 14)
+        assert all(1e-6 < x < 4. - 1e-6 and 1e-6 < y * s + z * c < 3. - 1e-6 for edge in rims for x, y, z in edge)
+
+
+def test_the_rims_of_the_walls_around_a_house_are_no_openings():
+    for walls, more in ((lambda k: "wall", ()), (lambda k: "wall", CORNER), (lambda k: f"wall{k}", ())):
+        rims, stays = _openings(_named([face for face in _house(walls, "gone") if face[1].startswith("wall")], more)[0])
+        assert (len(rims), len(stays)) == (24, 32) and all(1. <= z <= 2. for edge in rims for *_, z in edge)
+
+
+@pytest.mark.parametrize("name", ("b_ring_s1", "f_rect_inarc"))
+def test_the_bevel_around_an_opening_belongs_to_it(name):
+    source = _beveled(name)
+    context = _read(source)
+    binding, places = _bound(context), [v.position for v in source.vertices.values()]
+    edges, ends = opening_edges(context, SCENE, binding), [[limit(p[i] for p in places) for limit in (min, max)] for i in (0, 2)]
+    assert not any(source.vertices[v].position[i] in ends[k] for edge in edges for v in source.edges[edge].vertex_ids
+                   for k, i in enumerate((0, 2)))
+    assert {side.edge_id for strip in binding.strips for side in (*strip.rail_a, *strip.rail_b)} <= edges
 
 
 # --------------------------------------------------------------------------- what decides nothing
