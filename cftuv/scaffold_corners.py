@@ -89,10 +89,11 @@ def _read_faces(api, obj, count, which="FACING", samples=None):
     sides = {int(face[1:]): "of bevels" for face in mesh[0].source_snapshot.faces}
     sides.update({int(face[1:]): _FACES[lean, up] for lean, up, face in api.face_sides(*mesh)})
     unread = sum(any(sides[face] != "of bevels" for face in strip) for strip in found)
+    silent = {face: name for face, name in sides.items() if name == "not measured"}
     if which == "REVEALS":
         patches, *openings = api.reveals(*mesh)
         count.update(dict(zip(("reveals", "openings", "bare", "joined"), (len(patches), *openings))))
-        sides = {int(face[1:]): which for patch in patches for face in patch.source_face_ids}
+        sides = {**silent, **{int(face[1:]): which for patch in patches for face in patch.source_face_ids}}
     if which == "SIMILAR":
         kinds, faces = api.patch_corners(*mesh), bmesh.from_edit_mesh(obj.data).faces
         picked = {f"f{i}" for i, face in enumerate(faces) if face.select}
@@ -102,12 +103,12 @@ def _read_faces(api, obj, count, which="FACING", samples=None):
         samples += filter(None, mine)
         count["samples"] += len(mine)
         if not all(mine):
-            notes.append(f"{obj.name}: {_many(mine.count(set()), 'selected patch', 'es')} without corners to compare")
+            notes.append(f"{obj.name}: {_many(mine.count(set()), 'selected patch', 'es')} without measured corners")
 
         def sides():
             like = [(row, chosen) for own, row, chosen in patches if chosen or any(sample <= own for sample in samples)]
             count["like"] += sum(not chosen for _, chosen in like)
-            return {int(face[1:]): which for row, _ in like for face in row}
+            return {**silent, **{int(face[1:]): which for row, _ in like for face in row}}
     return sides, unread, notes
 
 

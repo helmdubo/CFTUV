@@ -103,6 +103,23 @@ def what_is_missing():
     leave()
 
 
+def without_area():
+    """A sill as deep as a point is no reveal and no sample: it is not measured, as Faces says of it."""
+    obj = wall(2)
+    sides = sorted(lining(obj))
+    front, end, back_end, back = obj.data.polygons[sides[0]].vertices
+    for deep, rim in ((back, front), (back_end, end)):
+        obj.data.vertices[deep].co = obj.data.vertices[rim].co
+    edit(obj, [], mode="FACE")
+    left = " | Faces not selected: 1 not measured"
+    assert faces("UP") == "Up: 1 face" + left
+    assert faces(which="REVEALS") == "Reveals: 7 faces | 7 reveals at 2 openings" + left and shown(obj) == set(sides[1:])
+    assert similar(obj, {sides[4]}) == ("Similar: 1 face | 1 patch selected, 0 more like it" + left, {sides[4]})
+    assert similar(obj, {sides[0]}) == ("Similar: 1 face | 1 patch selected, 0 more like it | "
+                                        f"{obj.name}: 1 selected patch without measured corners", {sides[0]})
+    leave()
+
+
 def hidden():
     obj = wall(2)
     sides = lining(obj)
@@ -211,7 +228,7 @@ def the_sample():
     bpy.ops.mesh.select_mode(type="FACE")
     bpy.ops.mesh.select_all(action="DESELECT")
     said, found = similar(obj, {0})
-    assert said == (f"Similar: 8 faces | 1 patch selected, 0 more like it | {obj.name}: 1 selected patch without corners to compare | "
+    assert said == (f"Similar: 8 faces | 1 patch selected, 0 more like it | {obj.name}: 1 selected patch without measured corners | "
                     f"{obj.name} has no seams") and len(found) == 8 and not shown(other)
     leave()
 
@@ -282,6 +299,7 @@ def run():
     the_reveals()
     behind_a_bevel()
     what_is_missing()
+    without_area()
     hidden()
     the_borders()
     the_similar()
