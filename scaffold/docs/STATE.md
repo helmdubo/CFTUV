@@ -7,13 +7,13 @@ No commit of main, test count or list of finished work: git has them. The Coordi
 
 - Every gate that changes the output ends with something to look at in
   Blender. A run of slices judged by numbers alone was stopped for this.
-- Lower layers first: a consistent patch, line and island before the unwrap.
-- Saw teeth are left for a late stage.
+- Lower layers first: a consistent patch, line and island before the unwrap; saw teeth are left for a late stage.
 - Hard questions and the audits of gates go to an Advisor on Opus 5.6 (never Fable), a clean context in the Coordinator's session; the audit of a whole epic goes to a model of another maker. Hard slices and gates: Opus 5.6; every other task: Sonnet 5.6.
 
 ## For the user to look at
 
 - PR #97, #101, #105, Select: Corners (Edit Mode): all outer or inner, upright or level corners at the seams; F9 changes the kind, Shift adds. Edges: Beveled takes a corner cut off by a bevel, by its faces: 252 on Main_wall.001 instead of 22. Scene: D:/CFTUV-work/bevels/whole/look/bevel_whole.blend.
+- PR #106, U and Detach: walls that meet over a bevel lie in one quilt, 2.002 has 20 quilts instead of 32; when a wall is detached, the bevels beside it stay with the other walls. Scene: D:/CFTUV-work/bevels/bridge/look/bevel_bridge.blend.
 - PR #103 and #104, Select: Faces, Borders, Openings (Edit Mode): floors, walls, slopes; free edges, with or without the openings; the reveals of the windows; patches like the selected ones. Scenes: D:/CFTUV-work/selection, select-faces/look/select_faces.blend, openings/look/openings.blend.
 - PR #89 and #100, Pick Patch, Detach Patch, Attach Patch (Edit Mode): exactly the selection lies in its own quilt, moved with G, a bevel strip or a junction too; U and S keep it apart until Attach. A junction without a place is named. Scene: D:/CFTUV-work/selection/detach-exact/look/detach.blend.
 - PR #88 and #102, Straighten Edges (Edit Mode): the top of a wall is one straight line, the sides stand, the vertices stay in their columns. On the three scenes 83 of 116 uneven sides, the others are refused by name. Scene: D:/CFTUV-work/consolidation-2/straighten-gate/look/straighten.blend.

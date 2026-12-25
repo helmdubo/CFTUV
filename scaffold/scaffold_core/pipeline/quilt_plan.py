@@ -5,7 +5,7 @@ Rules:
 - Resolve structural directives before building the island assembly.
 - The user's word on faces only takes stitches away: a seam that the plan without the word leaves cut is held cut
   where no directive decides it, and the word opens no band. For that alone a mesh with the word is planned and
-  assembled once more, without it.
+  assembled once more, without it. It keeps a rail cut that found no room there, while the strip hangs on its other rail.
 - Placement consumes its frozen topology. UV validation cannot select a different quilt.
 """
 
@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 
 from scaffold_core.layer_3_relations.model import RelationSnapshot
 from scaffold_core.layer_4_features.form import form_relations
-from scaffold_core.layer_5_runtime.islands import QuiltTopology, build_islands, compile_quilt_topology
+from scaffold_core.layer_5_runtime.islands import QuiltTopology, StitchOutcome, build_islands, compile_quilt_topology
 from scaffold_core.layer_5_runtime.pins import solve_quilt_topology
 from scaffold_core.pipeline.bevel_binding import BevelBinding
 from scaffold_core.pipeline.bevel_joins import BeltCut, belt_proposal, bevel_proposals, check_bevel_joins
@@ -107,7 +107,19 @@ def prepare_quilts(context: PipelineContext, binding: BevelBinding | None = None
     return resolved(context, resolved(unsaid) if unsaid else None)
 
 
-def _assembled(prepared: QuiltInput, relations, held=()):
+def _rails_without_room(prepared, before):
+    """The rails the assembly without the word refused for an overlap, each of a bound strip that hangs on its other rail
+    and keeps it: the word cuts that one nowhere."""
+    decided = {d.chain_id: d for d in before.decisions}
+    asked = {d.chain_id for d in prepared.context.filter_snapshot.directives if d.by_user}
+    strips = prepared.binding.strips if prepared.binding else ()
+    sides = [[{r.use.chain_id for r in rail} for rail in (s.rail_a, s.rail_b)] for s in strips]
+    return {chain for pair in sides for refused, holding in (pair, pair[::-1])
+            if holding.isdisjoint(asked) and all(decided[c].accepted for c in holding)
+            and all(decided[c].outcome is StitchOutcome.OVERLAP for c in refused) for chain in refused}
+
+
+def _assembled(prepared: QuiltInput, relations, held=(), kept=()):
     """From the resolved proposals to the assembly, the one way of the plan with the user's word and without it."""
     context, binding, structure = prepared.context, prepared.binding, prepared.structure
     # Only now are the joined supports known. A second rim of the same
@@ -133,17 +145,20 @@ def _assembled(prepared: QuiltInput, relations, held=()):
     cuts = tuple(replace(p.evidence, plan=context) for p in refined)
     openings = {p.evidence.cut for p in cycles} - {cut.previous_cut for cut in cuts} | panels
     leaves = [p.evidence for p in prepared.proposals if p.scope.kind == "JOIN_BEVELS" and p.evidence]
+    asked = {d.chain_id for d in context.filter_snapshot.directives if d.by_user} if binding else ()
+    rails = {s.patch.id: {r.use.chain_id for r in s.rail_a + s.rail_b} for s in binding.strips} if asked else {}
     assembly = build_islands(context, relations, structure.rigidity, transitions=structure.transitions,
-                             openings=openings, held=held, leaves=leaves)
+                             openings=openings, held=held, kept=kept, leaves=leaves,
+                             beside={p: row - asked for p, row in rails.items() if row & asked})
     return context, assembly, opened, refined, cuts, panels, notes
 
 
 def assemble_quilts(prepared: QuiltInput) -> QuiltPlan:
-    binding, structure, relations, held = prepared.binding, prepared.structure, form_relations(prepared.context), ()
+    binding, structure, relations, held, kept = prepared.binding, prepared.structure, form_relations(prepared.context), (), ()
     if prepared.unsaid:
         _, before, *_ = _assembled(prepared.unsaid, relations)
-        held = {d.chain_id for d in before.decisions if not d.accepted}
-    context, assembly, opened, refined, cuts, panels, notes = _assembled(prepared, relations, held)
+        held, kept = {d.chain_id for d in before.decisions if not d.accepted}, _rails_without_room(prepared, before)
+    context, assembly, opened, refined, cuts, panels, notes = _assembled(prepared, relations, held, kept)
     top = context.topology_snapshot
     slopes = tuple(p.evidence for p in prepared.proposals if p.scope.kind == "SLOPE_BAND")
     belts = tuple(p.evidence for p in prepared.proposals if p.scope.kind == "WALL_BELT")

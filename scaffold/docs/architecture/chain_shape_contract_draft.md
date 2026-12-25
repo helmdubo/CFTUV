@@ -21,55 +21,7 @@ differ):
 - Layer 2 also stores the side face and its normal for every chain segment
   of a use.
 
-Origin: user review of an arch with bevels (`Decor_Roof_Left_lod00.003`,
-`buildings3_3.blend`) against the CFTUV result, 2026-11.
-
-## Problem
-
-CFTUV judges a boundary chain as a whole and per patch: a chain that lies in
-a plane and only bends along the patch normal counts as an axis chain for that
-patch, although it is not a straight line in 3D.
-
-Scaffold has no such notion:
-
-- a Chain is cut into straight runs wherever its direction turns by more than
-  about 5 degrees (`chain_refinement.py`), once per Chain, not per side;
-- two runs continue one line only by the face angle sum at their shared vertex
-  (DD-45), one vertex at a time;
-- a curve has no record of its own: an arc of 16 segments is 16 unrelated
-  single-run families;
-- the one-run chord shortcut for zigzag chains (`SAWTOOTH_STRAIGHT`) is taken
-  for the Chain, so both sides get it, whatever the chain is on each surface.
-
-## Measurement
-
-Two numbers per non-straight Chain (probe, no core change):
-
-- planarity: largest distance of the chain's vertices from its best-fit plane;
-- tilt, per side: angle between that plane and the normals of the patch faces
-  along the chain. 0 degrees: the normals lie in the chain's plane, the chain
-  bends in depth and is straight on the surface. 90 degrees: the chain's plane
-  is the surface, the chain is a curve on it.
-
-Sets: the arch, the 4 seamed objects of `buildings3_3.blend`, the 13 seamed
-buildings captures, the 7 in-repo captures.
-
-| Finding | Result |
-|---|---|
-| planarity | every non-straight chain is planar to 0.00% of its length; 5 spatial chains, all in `Main_wall.011` (2 patches on 2219 faces) |
-| tilt, buildings | 40 edges at 0-10 degrees, 1001 at 80-90, none between |
-| tilt, in-repo captures | 152 at 0-10, 361 at 80-90, none between |
-| tilt between the two | a ring on a cone (41-44 degrees, constant), and chains with real corners that pass faces of different orientation |
-| law | surface turn at a vertex = 3D turn x sin(tilt). Error against the measured face angle sum: median 0.00, p95 at most 0.15, max 1.0 degree; outliers only on warped single-face patches |
-| arcs with tilt near 0 | already one line in Layer 3 everywhere (rims) |
-| arcs with tilt near 90 | no record: N single-run families (arch: 16 and 11) |
-| chord shortcut on a non-straight chain, buildings | 12 sides, all bend in the surface with 90 degree steps, chord offset 4.5% to 30%; all 12 end as defects in Layer 5 (10 jogs, 2 OBLIQUE) |
-| chord shortcut, arch foot chain | correct for the front face (tilt 0-9), wrong for the foot cap (tilt 90): both get one run |
-
-So the plane and the tilt are the cause; the per-vertex angle rule is its
-consequence. On the buildings set the new facts do not change any line. They
-change behaviour through the chord shortcut (Stage B) and give curves a record
-(Stage C).
+The problem, the measurements that led here and the options of rule 1 are in git: `git show 09f9696a:scaffold/docs/architecture/chain_shape_contract_draft.md`.
 
 ## Terms
 
@@ -141,16 +93,6 @@ vertex, never a silent choice of one of the two.
    only for a side where it is a surface line. On a side where it bends in
    the surface it is split at its corners like any other chain.
 2. A surface curve is one record, not N single-run lines (Stage C).
-
-Rule 1 needs a user decision between two measured options:
-
-```text
-(i)  shortcut only for surface-line sides (recommended): fixes all 12 buildings
-     sides; no real mesh in the measured sets loses a line.
-(ii) keep the shortcut on surface-curve sides whose chord offset is below a
-     threshold: the smallest measured offset is 4.5%, so any threshold under
-     that gives the same result as (i) on these sets.
-```
 
 ## Interactions to guard
 

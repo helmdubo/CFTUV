@@ -218,7 +218,7 @@ RIGHT_CORNER_VETOED = "RIGHT_CORNER_VETOED"
 
 
 def island_groups(runs, line_of, lengths, corners, bridged, diagnostics, *, chords=(), drift=0., direction_by_run=None,
-                  flat=(), patch_facts=None, opposed=()):
+                  flat=(), patch_facts=None, opposed=(), rails=()):
     """The axis of each island line: the relations of the lattice that the island's drift upholds, coloured as the
     lattice colours its own (line_lattice.colour_lines).
 
@@ -226,8 +226,8 @@ def island_groups(runs, line_of, lengths, corners, bridged, diagnostics, *, chor
     when they turn from a right angle by more than the drift over the shorter run: on a flat patch by the chord
     directions, else by the corner's intrinsic angle. Such a corner is left out and named (RIGHT_CORNER_VETOED, one
     INFO each); its lines stay without an axis unless another relation reaches them. _beside gives the parallels,
-    opposed the pairs of runs a declared form lays parallel. Only the support of the largest total length gets axes,
-    of equal ones that of the strongest line; its seed is AXIS_A and comes first. lengths: the lines that can justify
+    opposed the pairs of runs a declared form lays parallel; rails: the runs on the two rails of each unfolded strip.
+    Only the support of the largest total length gets axes, of equal ones that of the strongest line; its seed is AXIS_A and comes first. lengths: the lines that can justify
     a support (surface_support); a line without a length can take an axis, but never gives one.
     """
     members = {e.id: e for e in runs if e.id in line_of}
@@ -235,7 +235,7 @@ def island_groups(runs, line_of, lengths, corners, bridged, diagnostics, *, chor
     right = [(c.first_directional_evidence_id, c.second_directional_evidence_id, c)
              for c in corners if c.kind is RunCornerKind.RIGHT]
     right.extend((c.arriving_directional_evidence_id, c.leaving_directional_evidence_id, c) for c in bridged)
-    pairs = [(a, b, 0) for a, b in (*opposed, *_beside(members, unit, drift, direction_by_run, flat, patch_facts))]
+    pairs = [(a, b, 0) for a, b in (*opposed, *_beside(members, unit, drift, direction_by_run, flat, patch_facts, rails))]
     for a, b, corner in right:
         if a not in members or b not in members:
             continue
@@ -261,21 +261,25 @@ def island_groups(runs, line_of, lengths, corners, bridged, diagnostics, *, chor
     return {line: roles[group] for line, group in groups.items()}
 
 
-def _beside(members, unit, drift, direction_by_run, flat, patch_facts):
+def _beside(members, unit, drift, direction_by_run, flat, patch_facts, rails=()):
     """Pairs of measured runs of one lattice direction (MeshLattice.direction_by_run) that the drift keeps parallel.
 
     They tie stretches of an outline that no corner joins. A run goes with the first longer run it stays beside:
     over its own length it leaves that direction by the drift at most, never through a chain of neighbours. Runs of
     one length tier come in source order. Across a fold the pair is of two different loops, each along a common
     tangent to all faces of the patch: such a direction is invariant under transport about each hinge, and a long
-    oblique return can share a direction with the true generators.
+    oblique return can share a direction with the true generators. The two rails of a strip the assembly unfolded are
+    such generators: its rows are mitred, and no corner of it joins them.
     """
     tier = _snap({key: members[key].length for key in unit})
     classes = defaultdict(list)
     for key in sorted(tier, key=tier.__getitem__, reverse=True):
         classes[direction_by_run[key]].append(members[key])
+        if key in rails:
+            classes[None, rails[key]].append(members[key])
     for (patch, *_), group in classes.items():
-        if patch not in flat:
+        free = patch is None or patch in flat
+        if not free:
             if len({e.loop_id for e in group}) < 2:
                 continue
             normals = patch_facts[patch].face_normals
@@ -290,7 +294,7 @@ def _beside(members, unit, drift, direction_by_run, flat, patch_facts):
             else:
                 sets.append([e])
         for found in sets:
-            yield from ((a.id, b.id) for a, b in combinations(found, 2) if patch in flat or a.loop_id != b.loop_id)
+            yield from ((a.id, b.id) for a, b in combinations(found, 2) if free or a.loop_id != b.loop_id)
 
 
 def orient_lines_by_corners(

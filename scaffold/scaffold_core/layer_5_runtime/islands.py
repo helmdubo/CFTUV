@@ -12,6 +12,16 @@ Rules:
   frame reaches every patch it can; longest seam first in each group.
 - A transition constraint can carry the frame across both its rails.
   Two placed parts need a common transform and a successful overlap test.
+- A bridge needs both banks. Before the first seam each rail of a strip by
+  role is laid on its wall alone and measured in the plane of the map, from
+  either end: so no name and no order decides which walls a bridge joins. A
+  rail off its wall takes the frame, and the strip hangs on one wall without a
+  proof of its room. So does a strip that no rail took for lack of room: it
+  gives the frame up on the spot, once; beside the user's word it keeps the
+  frame and lies apart, for without one it would cover its neighbours.
+- A strip that the user cut from one wall has only the other. It goes there
+  before any bridge, and a wall that would then touch it is not brought near:
+  beside a cut the walls part, not the bevels.
 - A strip with a declared form (layer_4_features/form.py, G0 DD-50) leaves the end seams its straight rails
   cannot carry (_leaving_ends): nothing ties the neighbour to the rails, or the ends measure two widths.
 - An island is a quilt: the patches that lie together in UV, known as data
@@ -247,13 +257,15 @@ def find_root(parents, item):
     return item
 
 
-def build_islands(context: Any, relations, rigidity, *, transitions=(), openings=(), held=(), leaves=()) -> IslandAssembly:
+def build_islands(context: Any, relations, rigidity, *, transitions=(), openings=(), held=(), kept=(), leaves=(), beside=None) -> IslandAssembly:
     """Choose a transport tree, then prove its compatible closures without UVs.
 
     relations, rigidity: form_relations(context), seam_rigidity(context).
     openings: the seams where the plan would open a ring. They are sewn last, so a ring cut elsewhere keeps them.
-    held: the seams that stay cut unless a directive decides them.
+    held: the seams that stay cut unless a directive decides them. kept: those that stay cut whatever the plan asks.
     leaves: for each leaf its seams in the order to try. A SPLIT of the plan on them says only that another one goes first.
+    beside: for each strip that the user cut along a rail the rails it has left. It has no other wall to lie on, so they
+    are sewn before the other seams a filter asks for, and the strip wants clear room: a touch is none.
     """
 
     topology = context.topology_snapshot
@@ -267,9 +279,12 @@ def build_islands(context: Any, relations, rigidity, *, transitions=(), openings
 
     decisions: list[StitchDecision] = []
     placements, invalid_transitions, refusals = _initial_placements(context, rigidity, transitions)
+    refusals.update(_open_banks(context, rigidity, transitions, placements))
     directive_by_adjacency = _directives_by_adjacency(context, measured.patch_adjacencies.values())
     adjacencies, ties = _ordered_contacts(context, rigidity, directive_by_adjacency)
-    adjacencies.sort(key=lambda a: a.chain_id in openings)
+    asked = {d.seam[0] for d in directive_by_adjacency.values() if d.kind is SeamDirectiveKind.JOIN} if beside else set()
+    asked.difference_update(*(beside or {}).values())
+    adjacencies.sort(key=lambda a: (a.chain_id in openings, a.chain_id in asked))
     history = defaultdict(list)
     for change in getattr(getattr(context, "filter_snapshot", None), "directive_changes", ()):
         history[(change.before or change.after).seam].append(change)
@@ -326,14 +341,14 @@ def build_islands(context: Any, relations, rigidity, *, transitions=(), openings
         elif chain_id in partial and partial[chain_id][1] in sewn:
             blocked_by = partial[chain_id]
             outcome, reason = StitchOutcome.PARTIAL_CORNER, "continuation of an angle-rejected corner"
-        elif not directive and chain_id in held:
+        elif chain_id in kept or not directive and chain_id in held:
             outcome, reason = StitchOutcome.CUT_BEFORE_DETACH, STITCH_HELD_REASON
         elif first_root == second_root:
             # The final tree must still have a verifiable common frame.
             outcome, reason = StitchOutcome.CYCLE, STITCH_NON_TREE_REASON
         else:
             placement, reason, checked, overlap = _join_placements(
-                a, b, adjacency, rigidity, context,
+                a, b, adjacency, rigidity, context, beside,
             )
             if reason:
                 outcome = StitchOutcome.OVERLAP if overlap else StitchOutcome.FRAME_BARRIER
@@ -362,6 +377,19 @@ def build_islands(context: Any, relations, rigidity, *, transitions=(), openings
     for adjacency in adjacencies:
         if adjacency.chain_id not in waiting:
             decide(adjacency)
+    seam_by_chain = {a.chain_id: a for a in adjacencies}
+    taken = {d.chain_id for d in decisions if d.accepted}
+    for transition in transitions:
+        rails = {topology.patch_chains[k].chain_id for k in transition.patch_chain_ids}
+        root = find_root(parents, transition.patch_id)
+        again = [d for d in decisions if d.chain_id in rails]
+        if (transition.origin == "BEVEL" and placements[root] and rails.isdisjoint(taken)
+                and any(d.outcome is StitchOutcome.OVERLAP for d in again)
+                and not any(d.directive and d.directive.by_user for d in again)):
+            placements[root], refusals[transition.patch_id] = None, "NO_ROOM"
+            decisions = [d for d in decisions if d.chain_id not in rails]
+            for d in again:
+                decide(seam_by_chain[d.chain_id])
     tree = defaultdict(list)
     banks = {}
     for d in decisions:
@@ -392,7 +420,7 @@ def build_islands(context: Any, relations, rigidity, *, transitions=(), openings
             overlap_checked=proof.reason != "NO_SHARED_RIGID_FRAME", closure=replace(proof, tree_path=path),
         )
 
-    seam_by_chain, row_by_first = {a.chain_id: a for a in adjacencies}, {row[0]: row for row in leaves}
+    row_by_first = {row[0]: row for row in leaves}
     for adjacency in adjacencies:
         row = row_by_first.get(adjacency.chain_id, ())
         for chain_id in row:
@@ -1064,8 +1092,45 @@ def _seam_turn(a, b, first, second, chain, context, rigidity):
     return None
 
 
-def _join_placements(first_part, second_part, adjacency, rigidity, context):
-    """Free patches carry no transform. Never discard a transform to force a JOIN."""
+def _laid_over(first_part, second_part, first, second, chain, context, rigidity):
+    """The turn and the shift of the second part onto the first over their seam, by its first station; where the first
+    part has each station, how far from it the second then lies, and how far if laid by the last station. None where no
+    frame crosses the seam."""
+    turn = _seam_turn(first_part, second_part, first, second, chain, context, rigidity)
+    if turn is None:
+        return None
+    source, stations = context.source_snapshot, context.geometry_facts.chain_facts[chain].source_vertex_run
+    targets = {v: first_part.point(first, v, source) for v in stations}
+    shift = subtract(targets[stations[0]], rotate(turn, second_part.point(second, stations[0], source)))
+    off = {v: subtract(targets[v], _place(turn, shift, second_part.point(second, v, source))) for v in stations}
+    if first in first_part.developments or second in second_part.developments:
+        # The map is flat: a station that stands off the plane of its wall leaves no gap on it.
+        off = {v: subtract(d, scale(first_part.normal, dot(first_part.normal, d))) for v, d in off.items()}
+    return turn, shift, targets, *(tuple((v, dist(off[v], off[end])) for v in stations) for end in (stations[0], stations[-1]))
+
+
+def _open_banks(context, rigidity, transitions, placements):
+    """Take the frame of every strip by role with a rail that does not lie on its framed neighbour, and name it. Each
+    rail is asked of the two patches alone, before anything is sewn."""
+    seams = {a.chain_id: a for a in context.relation_snapshot.patch_adjacencies.values()}
+    loose = {}
+    for transition in transitions:
+        for key in transition.patch_chain_ids if transition.origin == "BEVEL" else ():
+            seam = seams[context.topology_snapshot.patch_chains[key].chain_id]
+            sides = seam.first_patch_id, seam.second_patch_id
+            parts = [placements[p] for p in sides]
+            laid = None if None in parts else _laid_over(*parts, *sides, seam.chain_id, context, rigidity)
+            # From either end: which one a chain starts at is a name.
+            if None not in parts and not (laid and all(_station_proof(context, seam, gaps).reason == "CLOSED" for gaps in laid[3:])):
+                loose[transition.patch_id] = "RAIL_OFF_ITS_WALL"
+    placements.update(dict.fromkeys(loose))
+    return loose
+
+
+def _join_placements(first_part, second_part, adjacency, rigidity, context, beside=None):
+    """Free patches carry no transform. Never discard a transform to force a JOIN.
+
+    beside: the patches that want clear room round them; one they share a vertex with may touch them."""
     if first_part is None or second_part is None:
         return first_part if second_part is None else second_part, "", False, ()
     first, second, chain = adjacency.first_patch_id, adjacency.second_patch_id, adjacency.chain_id
@@ -1073,21 +1138,14 @@ def _join_placements(first_part, second_part, adjacency, rigidity, context):
         return None, STITCH_FRAME_BARRIER, False, ()
     if len(second_part.triangles) > len(first_part.triangles):
         first_part, second_part, first, second = second_part, first_part, second, first
-    geometry, source = context.geometry_facts, context.source_snapshot
-    stations = geometry.chain_facts[chain].source_vertex_run
     proof = None
-    turn = _seam_turn(first_part, second_part, first, second, chain, context, rigidity)
-    if turn is None:
+    laid = _laid_over(first_part, second_part, first, second, chain, context, rigidity)
+    if laid is None:
         return None, STITCH_FRAME_BARRIER, False, ()
-    target = first_part.point(first, stations[0], source)
-    moved = rotate(turn, second_part.point(second, stations[0], source))
-    shift = subtract(target, moved)
+    turn, shift, targets, gaps, _ = laid
     transfer = first in first_part.developments or second in second_part.developments
     fixed = {}
-    if transfer or (len(stations) > 2 and chain in rigidity.straight_chain_ids):
-        targets = {v: first_part.point(first, v, source) for v in stations}
-        gaps = tuple((v, dist(targets[v], _place(turn, shift, second_part.point(second, v, source))))
-                     for v in stations)
+    if transfer or (len(gaps) > 2 and chain in rigidity.straight_chain_ids):
         # Endpoints of an ordinary hinge are on its rotation axis. Interior
         # stations acquire a common position only across this pair of uses.
         fixed = {v: targets[v] for v, gap in gaps[1:-1] if gap > EPSILON}
@@ -1112,8 +1170,16 @@ def _join_placements(first_part, second_part, adjacency, rigidity, context):
             if min(areas) < -limit and max(areas) > limit:
                 return None, "station projection reverses winding", False, ()
             moved_triangles[i] = after
-    witness = []
-    if _overlaps(first_part, moved_triangles, witness=witness, widths=second_part.widths):
+    witness, sites = [], defaultdict(set)
+    for part in (first_part, second_part) if beside else ():
+        for patch, row in zip(part.triangle_patches, part.source_sites):
+            sites[patch].update(row)
+
+    def clear(i, j):
+        p, q = first_part.triangle_patches[i], second_part.triangle_patches[j]
+        return (p in beside or q in beside) and sites[p].isdisjoint(sites[q])
+
+    if _overlaps(first_part, moved_triangles, witness=witness, widths=second_part.widths, clear=clear if beside else None):
         a, b = witness
         pair = first_part.triangle_patches[a], second_part.triangle_patches[b]
         return None, "would overlap the island", True, pair
@@ -1132,7 +1198,7 @@ def _join_placements(first_part, second_part, adjacency, rigidity, context):
     return first_part, "", True, ()
 
 
-def _overlaps(part: _Placement, moved_triangles, tolerance=None, witness=None, widths=(), *, internal=False) -> bool:
+def _overlaps(part: _Placement, moved_triangles, tolerance=None, witness=None, widths=(), *, internal=False, clear=None) -> bool:
     u, v = _plane_basis(part.normal)
 
     def flat(triangle):
@@ -1141,8 +1207,11 @@ def _overlaps(part: _Placement, moved_triangles, tolerance=None, witness=None, w
     moved = [flat(triangle) for triangle in moved_triangles]
     if not moved:
         return False
-    moved_low = tuple(min(point[i] for triangle in moved for point in triangle) for i in range(2))
-    moved_high = tuple(max(point[i] for triangle in moved for point in triangle) for i in range(2))
+    reach = (0.,)
+    if clear:  # a touch is looked for as wide as its budget
+        reach = RESIDUAL_TOLERANCE_PER_SPAN * max(widths), -RESIDUAL_TOLERANCE_PER_SPAN * max(widths)
+    moved_low = tuple(min(point[i] for triangle in moved for point in triangle) - reach[0] for i in range(2))
+    moved_high = tuple(max(point[i] for triangle in moved for point in triangle) + reach[0] for i in range(2))
     low, high = moved_low, moved_high
     placed = []
     for index, triangle in enumerate(part.triangles):
@@ -1160,8 +1229,8 @@ def _overlaps(part: _Placement, moved_triangles, tolerance=None, witness=None, w
     last = tuple(int((moved_high[i] - low[i]) // cell) for i in range(2))
 
     def cells(triangle):
-        xs = [int((point[0] - low[0]) // cell) for point in triangle]
-        ys = [int((point[1] - low[1]) // cell) for point in triangle]
+        xs = [int((point[0] - low[0] + r) // cell) for point in triangle for r in reach]
+        ys = [int((point[1] - low[1] + r) // cell) for point in triangle for r in reach]
         x_range = range(max(first[0], min(xs)), min(last[0], max(xs)) + 1)
         y_range = range(max(first[1], min(ys)), min(last[1], max(ys)) + 1)
         return [(x, y) for x in x_range for y in y_range]
@@ -1182,6 +1251,8 @@ def _overlaps(part: _Placement, moved_triangles, tolerance=None, witness=None, w
                     limit = tolerance
                     if limit is None:  # the assembly budget on the narrower of the two faces
                         limit = RESIDUAL_TOLERANCE_PER_SPAN * min(part.widths[placed[index][0]], widths[other])
+                    if clear and clear(placed[index][0], other):
+                        limit = -limit
                     if _triangles_overlap(first_triangle, triangle, limit):
                         if witness is not None:
                             witness.extend((placed[index][0], other))
