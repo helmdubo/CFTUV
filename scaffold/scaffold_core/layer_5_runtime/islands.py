@@ -1090,8 +1090,11 @@ def _laid_over(first_part, second_part, first, second, chain, context, rigidity)
     source, stations = context.source_snapshot, context.geometry_facts.chain_facts[chain].source_vertex_run
     targets = {v: first_part.point(first, v, source) for v in stations}
     shift = subtract(targets[stations[0]], rotate(turn, second_part.point(second, stations[0], source)))
-    gaps = tuple((v, dist(targets[v], _place(turn, shift, second_part.point(second, v, source)))) for v in stations)
-    return turn, shift, targets, gaps
+    off = {v: subtract(targets[v], _place(turn, shift, second_part.point(second, v, source))) for v in stations}
+    if first in first_part.developments or second in second_part.developments:
+        # The map is flat: a station that stands off the plane of its wall leaves no gap on it.
+        off = {v: subtract(d, scale(first_part.normal, dot(first_part.normal, d))) for v, d in off.items()}
+    return turn, shift, targets, tuple((v, length(off[v])) for v in stations)
 
 
 def _open_banks(context, rigidity, transitions, placements):

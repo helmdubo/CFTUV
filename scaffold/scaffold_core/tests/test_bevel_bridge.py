@@ -220,8 +220,8 @@ def test_only_the_rails_of_a_strip_by_role_are_read_as_one_direction(monkeypatch
         asked.clear()
         _planned(context, binding)
         assert asked and {len(rails) for rails in asked} == {count}
-    source, roles = make_mitred_walls()
-    context, binding = _bound(moved(source, 0., 0., 100., 1), roles)
+    source, roles = make_mitred_walls(levels=3)
+    context, binding = _bound(moved(source, 0., 0., 60., 1), roles)
     asked.clear()
     islands = _planned(context, binding).topology.assembly.islands
     framed = {patch for island in islands if island.frame for patch, _ in island.frame.developments}
@@ -232,11 +232,31 @@ def test_only_the_rails_of_a_strip_by_role_are_read_as_one_direction(monkeypatch
 # --------------------------------------------------------------------------- both banks
 
 
-@pytest.mark.parametrize("microns", [10., 100., 1000., 3000.])
+@pytest.mark.parametrize("microns", [30., 100., 300.])
+@pytest.mark.parametrize("segments", [2, 5])
+def test_a_wall_that_leaves_its_plane_keeps_its_bridges(segments, microns):
+    """The map is flat: a corner that stands off the plane of its wall leaves no gap between the wall and the strip."""
+    source, roles = make_mitred_walls(segments=segments)
+    for seed in range(4):
+        plan = _plan(moved(source, 0., 0., microns, seed), roles)
+        assert sorted(_rails(plan)) == [1, 2, 2, 2, 2, 2] and not any("REFUSED" in note for note in plan.notes)
+
+
+@pytest.mark.parametrize("names", [(), ("jambl",), ("jambr",), ("facade",)])
+def test_nothing_comes_over_the_strips_of_a_facade_that_leaves_its_plane(names):
+    """Two strips fill the door and no jamb finds room. A strip that lost its frame there would hide its place."""
+    source, roles = _door(.09, .2)
+    lies = _lain(source, roles, *names)[0]
+    assert lies == ("facade jamblstripl jambrstripr" if names == ("facade",) else "facadestriplstripr jambl jambr")
+    assert {_lain(moved(source, 0., 0., microns, seed), roles, *names)[0]
+            for microns in (60., 100., 300.) for seed in range(4)} == {lies}
+
+
+@pytest.mark.parametrize("microns", [10., 60., 100., 1000., 3000.])
 @pytest.mark.parametrize("segments, levels", [(2, 1), (2, 3), (5, 3)])
 def test_noise_never_leaves_a_strip_without_a_wall(segments, levels, microns):
-    """A rail that does not lie on its wall takes the frame of the strip, by name, and the strip hangs on one wall as
-    before."""
+    """A rail of several edges that does not lie on its wall takes the frame of the strip, by name, and the strip hangs
+    on one wall. A rail of one edge always lies on it. From 1 mm on a rail of three is no line: no frame is offered."""
     source, roles = make_mitred_walls(segments=segments, levels=levels)
     given_up = 0
     for seed in range(4):
@@ -246,7 +266,7 @@ def test_noise_never_leaves_a_strip_without_a_wall(segments, levels, microns):
         named = {note.split()[1] for note in plan.notes if note.endswith(" RAIL_OFF_ITS_WALL")}
         assert named == {t.patch_id for t in plan.structure.transitions} - framed
         given_up += len(named)
-    assert given_up or microns != 100.
+    assert bool(given_up) is (levels == 3 and microns in (60., 100.))
 
 
 @pytest.mark.parametrize("levels", [1, 3])
@@ -269,12 +289,12 @@ def test_the_ring_opens_at_the_detached_strip():
         assert rails == [2 * (i != strip) for i in range(6)]
 
 
-@pytest.mark.parametrize("levels", [1, 3])
-def test_under_noise_no_name_and_no_order_decides_which_walls_a_bridge_joins(levels):
-    """0.1 mm on a strip 100 mm wide: some rails lie on their walls and some do not. On which of its two walls a strip
-    that is no bridge hangs is a tie of two equal rails: there the order decides, with or without bridges."""
-    source, roles = make_mitred_walls(levels=levels)
-    noisy, answers = moved(source, 0., 0., 100., 2), set()
+@pytest.mark.parametrize("microns, seed", [(100., 2)])
+def test_under_noise_no_name_and_no_order_decides_which_walls_a_bridge_joins(microns, seed):
+    """Of the rails of three edges some lie on their walls and some do not. On which of its two walls a strip that is no
+    bridge hangs is a tie of two equal rails: there the order decides, with or without bridges."""
+    source, roles = make_mitred_walls(levels=3)
+    noisy, answers = moved(source, 0., 0., microns, seed), set()
     for mesh, was in _meshes(noisy):
         new = {f: g for g, f in was.items()}
         edges = {frozenset(new_edge.vertex_ids): key for key, new_edge in mesh.edges.items()}
