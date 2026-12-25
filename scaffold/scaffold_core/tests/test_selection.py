@@ -77,6 +77,16 @@ def _read(source):
     return run_pass_1_relations(run_pass_0(source))
 
 
+def _tees():
+    """A wall with a vertex in its top edge, where the roof ends: a triangle of three corners on a line closes the gap. The
+    mesh as it is, there the triangle has no normal, and turned: there it has one, of the rounding alone. And its scene."""
+    points = {"0": (0., 0., 0.), "1": (3., 0., 0.), "2": (3., 0., 2.7), "m": (1.1, 0., 2.7), "3": (0., 0., 2.7),
+              "20": (3., 2., 2.7), "m0": (1.1, 2., 2.7), "30": (0., 2., 2.7)}
+    faces = [("0", "1", "2", "3"), ("3", "2", "m"), ("3", "m", "m0", "30"), ("m", "2", "20", "m0")]
+    tee = _mesh("tee", points, faces, _seams(faces))
+    return [(moved(tee, turn), [turned(axis, turn) for axis in SCENE]) for turn in range(0, 90, 10)]
+
+
 def _answers(source, to_scene=SCENE, bound=None):
     """The rows of the rule as (fold, lean, source edges); `bound` is a reading of the mesh and the bevels bound on it."""
     context, binding = bound or (_read(source), NO_BEVELS)
@@ -488,6 +498,8 @@ def test_a_face_without_area_looks_nowhere():
     # A wall as low as its floor. The roof comes down to it.
     assert _looks(_cube({"001": BOX["000"], "101": BOX["100"]})) == {
         "f0": DOWN, "f1": SLOPE_UP, "f2": NOWHERE, "f3": WALL, "f4": WALL, "f5": WALL}
+    for tee, scene in _tees():
+        assert _looks(tee, scene) == {"f0": WALL, "f1": NOWHERE, "f2": UP, "f3": UP}
 
 
 @pytest.mark.parametrize("scene", (SCENE, *MIRRORS, *SCENES.values()), ids=("as it is", *"xyz", *SCENES))
@@ -724,6 +736,9 @@ def test_an_edge_that_is_not_measured_is_named():
     thin = _cube({"100": BOX["000"], "101": BOX["001"]}, FACES[2:3])  # and one without width: its sides still stand
     assert _kinds(thin) == {SIDE: 2, NOWHERE: 2}
     assert len(_borders(make_three_quad_non_manifold_source())) == 9
+    for tee, scene in _tees():
+        roofless = replace(tee, faces={k: tee.faces[k] for k in ("f0", "f1")}, selected_face_ids=("f0", "f1"))
+        assert _kinds(roofless, scene) == {SIDE: 2, BOTTOM: 1, NOWHERE: 2}
 
 
 def _torn(source):

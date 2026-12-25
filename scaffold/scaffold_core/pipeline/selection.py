@@ -159,6 +159,12 @@ def _normals_to_scene(to_scene: Sequence[Vector3]) -> tuple[Vector3, ...]:
     return rows if dot(x, rows[0]) > 0. else tuple(scale(row, -1.) for row in rows)
 
 
+def _without_area(context: PipelineContext) -> tuple[set[SourceFaceId], set[SourceEdgeId]]:
+    """The faces that have no area by the word of Layer 2, and their edges: a normal there is the rounding of the places."""
+    faces = {d.entity_ids[1] for d in context.geometry_facts.diagnostics if d.code == "GEOMETRY_FACE_NEAR_ZERO_AREA"}
+    return faces, {edge for face in faces for edge in context.source_snapshot.faces[face].edge_ids}
+
+
 def face_sides(
     context: PipelineContext, to_scene: Sequence[Vector3], binding: BevelBinding = NO_BEVELS,
 ) -> tuple[tuple[RunCornerKind | None, bool | None, SourceFaceId], ...]:
@@ -167,7 +173,9 @@ def face_sides(
     """
     bevels = {patch.id for patch in (*(strip.patch for strip in binding.strips), *binding.joined_junctions)}
     rows = _normals_to_scene(to_scene)
-    return tuple((*_lean(_turned(normal, rows)), face) for patch in context.topology_snapshot.patches.values() if patch.id not in bevels
+    flat, _ = _without_area(context)
+    return tuple((*((None, None) if face in flat else _lean(_turned(normal, rows))), face)
+                 for patch in context.topology_snapshot.patches.values() if patch.id not in bevels
                  for face, (normal, _) in zip(
                      patch.source_face_ids, context.geometry_facts.patch_facts[patch.id].face_normals, strict=True))
 
@@ -182,6 +190,7 @@ def free_borders(
     """
     faces = selected_edge_incidence(context.source_snapshot, tuple(context.source_snapshot.faces))
     facts, found, rows = context.geometry_facts, [], _normals_to_scene(to_scene)
+    _, flat = _without_area(context)
     hand = dot(to_scene[0], cross(to_scene[1], to_scene[2]))  # below zero in a mirrored object
     for use in context.topology_snapshot.patch_chains.values():
         normals = facts.patch_chain_facts[use.id].segment_side_normals
@@ -190,7 +199,9 @@ def free_borders(
                 continue
             edge = _turned(segment.direction, to_scene)
             lean, top = _lean(edge)[0], None
-            if lean is RunCornerKind.RIGHT:  # the walk of a use has the surface on its left, mirrored on its right
+            if lean is RunCornerKind.RIGHT and segment.source_edge_id in flat:
+                lean = None
+            elif lean is RunCornerKind.RIGHT:  # the walk of a use has the surface on its left, mirrored on its right
                 into = cross(_turned(normal or (0., 0., 0.), rows), scale(edge, use.orientation_sign * hand))
                 surface, up = _lean(into)
                 lean, top = lean if surface else None, None if up is None else not up
