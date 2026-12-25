@@ -260,12 +260,12 @@ def make_marked_cut_ring_source(sides: int = 12) -> SourceMeshSnapshot:
 L_PLAN = ((0., 0.), (4., 0.), (4., 2.), (2., 2.), (2., 4.), (0., 4.))
 
 
-def make_mitred_walls(plan=L_PLAN, segments=2, *, width=.1, top=(2., .4, 0.), levels=1, bulge=1., closed=True):
+def make_mitred_walls(plan=L_PLAN, segments=2, *, width=.1, top=(2., .4, 0.), foot=(0., 0., 0.), levels=1, bulge=1., closed=True):
     """Upright walls over a plan, a bevel strip at each corner, and the request that binds the strips.
 
     A strip leaves each wall `width` before the corner, tangent to it, in `segments` equal steps; it and the walls have
-    `levels` faces in height. The ends of the strips are free. The top is the plane z = top[0] + top[1] x + top[2] y:
-    where it slopes, a strip ends in a mitre. bulge scales the rise of the top profile of every strip over its chord: another profile at the two ends.
+    `levels` faces in height. The ends of the strips are free. The top is the plane z = top[0] + top[1] x + top[2] y,
+    the foot likewise: where one slopes, the strip ends there in a mitre. bulge scales the rise of the top profile of every strip over its chord: another profile at the two ends.
     A plan that is not closed has no strip at its first and last corner. Faces: wall{i}_{level} from corner i to the
     next one, strip{i}_{step}_{level} at corner i.
     """
@@ -292,7 +292,8 @@ def make_mitred_walls(plan=L_PLAN, segments=2, *, width=.1, top=(2., .4, 0.), le
             for k in range(levels + 1):
                 scale = 1. + (bulge - 1.) * k / levels
                 px, py = base[0] + scale * (x - base[0]), base[1] + scale * (y - base[1])
-                points[f"c{i}p{j}z{k}"] = (px, py, (top[0] + top[1] * px + top[2] * py) * k / levels)
+                low, high = (z + a * px + b * py for z, a, b in (foot, top))
+                points[f"c{i}p{j}z{k}"] = (px, py, low + (high - low) * k / levels)
 
     def edge(a, b):
         return "e_{}_{}".format(*sorted((a, b)))

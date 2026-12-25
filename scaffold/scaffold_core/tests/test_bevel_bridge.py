@@ -9,11 +9,12 @@ Rules:
 """
 
 from dataclasses import replace
-from math import cos, pi, radians, sin, sqrt
+from math import cos, dist, pi, radians, sin, sqrt
 
 import pytest
 
 from scaffold_core.layer_4_features.model import FeatureOptions
+from scaffold_core.layer_5_runtime import frame_free
 from scaffold_core.layer_5_runtime.islands import StitchOutcome
 from scaffold_core.pipeline.bevel_binding import bind_bevels
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
@@ -164,6 +165,58 @@ def test_a_bridge_and_a_strip_laid_as_a_form_lie_in_one_quilt():
         assert [f.patch_id for f in skeleton.laid_forms] == ["patch:seed:arch_1"] * straighten
         pinned = {v.patch_id for v in result.vertices if v.pinned}
         assert {"patch:seed:wall0_0", "patch:seed:strip1_0_0", "patch:seed:wall1_0"} <= pinned
+
+
+# --------------------------------------------------------------------------- the walls behind it
+
+
+def _pinned(result):
+    """The pinned corners of every patch."""
+    return {(v.patch_id, v.source_vertex_id): v.uv for v in result.vertices if v.pinned}
+
+
+@pytest.mark.parametrize("microns", [0., 10.])
+@pytest.mark.parametrize("segments, levels", [(2, 1), (5, 1), (2, 3)])
+def test_every_upright_wall_behind_a_mitred_strip_keeps_its_corners(segments, levels, microns):
+    """With a mitre at both ends no row of the strip is square to its rails: only the pair of rails carries the
+    direction over. All the walls stand upright, each corner at its height."""
+    source, roles = make_mitred_walls(segments=segments, levels=levels, foot=(0., -.1, .2))
+    source = moved(source, 0., 0., microns, 1)
+    plan = _plan(source, roles)
+    result, _ = solve_quilts(plan, structural_rows=True)
+    pins, at = _pinned(result), {k: v.position for k, v in source.vertices.items()}
+    walls = [p for p in plan.context.topology_snapshot.patches.values() if "wall" in p.id]
+    assert len(walls) == 6
+    for wall in walls:
+        corners = {v for f in wall.source_face_ids for v in source.faces[f].vertex_ids}
+        assert all((wall.id, v) in pins for v in corners)
+        own = {v: pins[wall.id, v] for v in corners}
+        upright = [(v, f"{v[:-1]}{levels}") for v in corners if v.endswith("z0")]
+        assert len(upright) == 2
+        for low, high in upright:
+            across = sorted(abs(a - b) for a, b in zip(own[low], own[high]))
+            assert across == pytest.approx([0., dist(at[low], at[high])], abs=1e-4 if microns else 1e-6)
+
+
+def test_only_the_rails_of_a_strip_by_role_are_read_as_one_direction(monkeypatch):
+    """The same strip with square ends, once a bevel and once only a shape: a mesh without bevels keeps its map. And
+    under noise only the strips that kept their frame."""
+    source, roles = make_mitred_walls(_corner(90.), closed=False, top=(2., 0., 0.))
+    asked, groups = [], frame_free.island_groups
+    monkeypatch.setattr(frame_free, "island_groups", lambda *args, rails, **rest: asked.append(rails) or groups(*args, rails=rails, **rest))
+    for faces, origin, count in ((roles["authored_faces"], "BEVEL", 2), (None, "GEOMETRY", 0)):
+        context, binding = _bound(source, {**roles, "authored_faces": faces})
+        assert [t.origin for t in context.feature_snapshot.transitions] == [origin]
+        asked.clear()
+        _planned(context, binding)
+        assert asked and {len(rails) for rails in asked} == {count}
+    source, roles = make_mitred_walls()
+    context, binding = _bound(moved(source, 0., 0., 100., 1), roles)
+    asked.clear()
+    islands = _planned(context, binding).topology.assembly.islands
+    framed = {patch for island in islands if island.frame for patch, _ in island.frame.developments}
+    assert 0 < len(framed) < len(context.feature_snapshot.transitions) == 6
+    assert set().union(*(rails.values() for rails in asked)) == framed
 
 
 # --------------------------------------------------------------------------- both banks
