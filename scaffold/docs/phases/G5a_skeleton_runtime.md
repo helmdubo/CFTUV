@@ -46,7 +46,8 @@ islands.py   - island assembly: spanning tree of stitch decisions.
   over the larger one; a non-rigid seam between two rigid parts stays
   cut; islands.unfold_rotation is the one unfolding for gate and frame.
   Quilts (plan Slice AH, G0 DD-55): an island is a quilt, the patches that
-  lie together in UV as one chart. A SPLIT seam is never stitched. A JOIN
+  lie together in UV as one chart. A SPLIT seam is never stitched,
+  but for a later contact of a junction beside the user's cut. A JOIN
   seam is stitched without the angle gate when its patches are in
   different parts; it keeps the overlap gate only between two rigid parts
   over a rigid seam, otherwise it joins and the larger part's frame is
