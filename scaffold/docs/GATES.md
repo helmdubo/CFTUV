@@ -44,6 +44,4 @@
 ## Гейты
 
 - ACTIVE · straighten-keep-u · ветка claude/gate-straighten-keep-u · gates/straighten-keep-u.md · Straighten Edges не двигает вершины вдоль прямой
-- NEXT · detach-exact · ветка claude/gate-detach-exact · gates/detach-exact.md · Detach отделяет ровно выделенное, и полосу, и узел фаски
-- NEXT · corners-bevel · ветка claude/gate-corners-bevel · gates/corners-bevel.md · Select Corners берёт углы через фаску, Joints подписывает градусы
 - NEXT · select-faces · ветка claude/gate-select-faces · gates/select-faces.md · Select берёт полы, стены, скаты и свободные края; у горизонтальных углов есть верх и низ
