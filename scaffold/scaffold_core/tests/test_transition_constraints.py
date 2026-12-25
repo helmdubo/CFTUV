@@ -146,8 +146,11 @@ def test_a_strip_with_parallel_rails_takes_the_difference_of_its_two_profiles(bu
         rows, sides = reading.profile_vertex_ids, reading.rail_a_patch_chain_ids + reading.rail_b_patch_chain_ids
         proposal = Transition(f"transfer:{patch}", ladder.id, patch, sides, (1., 1.), reading, ("a",), ("b",), "BEVEL")
         assert develop_transition(source, context.topology_snapshot, proposal) is None  # no rectangle
-        exact, parallel = (develop_transition(source, context.topology_snapshot, replace(proposal, layout=layout)).points
-                           for layout in ("FACE_BY_FACE", "PARALLEL_RAILS"))
+        back = replace(reading, rail_a_patch_chain_ids=reading.rail_b_patch_chain_ids,
+                       rail_b_patch_chain_ids=reading.rail_a_patch_chain_ids, profile_vertex_ids=tuple(r[::-1] for r in rows))
+        exact, parallel, mirrored = (
+            develop_transition(source, context.topology_snapshot, replace(proposal, layout=layout, reading=way)).points
+            for layout, way in (("FACE_BY_FACE", reading), ("PARALLEL_RAILS", reading), ("PARALLEL_RAILS", back)))
         assert _turn(at, rows) < 1e-9 > _turn(parallel, rows)
         assert (_turn(exact, rows) < 1e-9) is (bulge == 1.)
         axis = normalize(subtract(parallel[rows[-1][0]], parallel[rows[0][0]]))
@@ -160,5 +163,6 @@ def test_a_strip_with_parallel_rails_takes_the_difference_of_its_two_profiles(bu
             spans = [length(cross(axis, subtract(parallel[b], parallel[a]))) for a, b in zip(row, row[1:])]
             assert spans == pytest.approx([width * x / sum(profile) for x in profile], abs=1e-9)
         for face in context.topology_snapshot.patches[patch].source_face_ids:  # a face is not turned over
-            a, b, c = (parallel[v] for v in source.faces[face].vertex_ids[:3])
-            assert cross(subtract(b, a), subtract(c, a))[2] > 0.
+            for points in (parallel, mirrored):
+                a, b, c = (points[v] for v in source.faces[face].vertex_ids[:3])
+                assert cross(subtract(b, a), subtract(c, a))[2] > 0.

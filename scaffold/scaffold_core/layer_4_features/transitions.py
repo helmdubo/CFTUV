@@ -5,6 +5,8 @@ Rules:
 - Propose an open ladder or two outer profiles with disjoint holes.
 - Require whole neighboring pChain occurrences on both supports.
 - Metric, winding and overlap proof belongs to assembly.
+- A strip by role between two straight rails that is no translation of one
+  profile still carries a frame, if its faces unfold one after another.
 - Keep surface shape, transport eligibility and choice of a cut independent.
 - Rule C: the structural tolerance decides a profile, the flatness of a
   perforated patch and a contact; the error only counts UNCERTAIN verdicts in
@@ -17,7 +19,7 @@ from math import fsum, pi
 
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
 from scaffold_core.layer_1_topology.model import BoundaryLoopKind
-from scaffold_core.layer_2_geometry.measures import EPSILON, cross, dot, length, normalize, subtract
+from scaffold_core.layer_2_geometry.measures import EPSILON, cross, dot, length, normalize, subtract, unfold_faces
 from scaffold_core.layer_2_geometry.profile_translation import profile_translation
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind
 from scaffold_core.layer_3_relations.roundoff import (
@@ -63,10 +65,15 @@ def frame_transitions(topology, geometry, relations, source, bevels):
             if isinstance(metric, str):
                 declines.append(metric)
                 continue
-            groups = metric.stations, metric.obliquity, metric.bends
+            groups = metric.stations, metric.obliquity, metric.bends, metric.rails, metric.spread
             passed = [all(structural_match(residual, error) for residual, error in group) for group in groups]
-            profile_marks.append((patch, uncertain_reached(groups, passed)))
-            reason = _profile_reason(passed)
+            *profile, straight, parallel = passed
+            profile_marks.append((patch, uncertain_reached(groups, profile)))
+            reason, layout = _profile_reason(profile), 'LADDER'
+            if role and reason and reason != 'PLANAR':
+                profile_marks.append((patch, uncertain_reached(groups[3:], passed[3:])))
+                if straight and unfold_faces(source, topology.patches[patch].source_face_ids):
+                    reason, layout = None, 'PARALLEL_RAILS' if parallel else 'FACE_BY_FACE'
             if reason:
                 if reason != 'PLANAR':
                     declines.append(reason)
@@ -75,7 +82,7 @@ def frame_transitions(topology, geometry, relations, source, bevels):
                 id=f'transfer:{patch}',
                 instance_id=role.id if role else relation.id, patch_id=patch, patch_chain_ids=a + b,
                 target_lengths=(metric.rail_length, metric.profile_length), reading=reading,
-                origin='BEVEL' if role else 'GEOMETRY',
+                origin='BEVEL' if role else 'GEOMETRY', layout=layout,
                 rail_a_supports=tuple(supports[k][0] for k in a), rail_b_supports=tuple(supports[k][0] for k in b),
             ))
         if len(matches) == 1:

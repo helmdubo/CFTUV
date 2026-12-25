@@ -1,0 +1,303 @@
+"""
+Layer: tests
+
+Rules:
+- A bevel is a bridge (gate bevel-bridge): the walls on its two sides lie in one piece where the strip unfolds onto both.
+- What lies together is read off the assembled plan by the names of the faces, never off the directives.
+- Beside each case where the bridge joins stands the case where it must not, with the answer of a mesh without a bridge.
+- No production logic here.
+"""
+
+from dataclasses import replace
+from math import cos, pi, radians, sin, sqrt
+
+import pytest
+
+from scaffold_core.layer_4_features.model import FeatureOptions
+from scaffold_core.layer_5_runtime.islands import StitchOutcome
+from scaffold_core.pipeline.bevel_binding import bind_bevels
+from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
+from scaffold_core.pipeline.quilt_plan import solve_quilts
+from scaffold_core.tests.fixtures.bevel_patches import make_mitred_walls
+from scaffold_core.tests.fixtures.strip_patches import _mesh
+from scaffold_core.tests.test_apart_word import _meshes, _quilts, _walls, _word
+from scaffold_core.tests.test_filter_switches import UP, _planned
+from scaffold_core.tests.test_lattice_invariance import moved, turned
+from scaffold_core.user_filters.model import FilterOptions
+
+HELD, OVERLAP, SPLIT, TREE = (StitchOutcome.CUT_BEFORE_DETACH, StitchOutcome.OVERLAP, StitchOutcome.SPLIT, StitchOutcome.TREE)
+
+
+def _bound(source, roles, up=UP, straighten=False, **options):
+    """Pass 3 with the strips bound, as the add-on does it."""
+    context = run_pass_1_relations(run_pass_0(source))
+    binding = bind_bevels(context, **roles)
+    features = run_pass_2_features(replace(context, bound_bevel_roles=binding.feature_roles),
+                                   FeatureOptions(straighten_strips=straighten))
+    return run_pass_3_filters(features, FilterOptions(up, **options)), binding
+
+
+def _plan(source, roles, up=UP, **options):
+    return _planned(*_bound(source, roles, up, **options))
+
+
+def _rails(plan):
+    """How many of its two rails each strip is sewn by."""
+    sewn = plan.topology.stitched_chain_ids
+    return [sum(any(r.use.chain_id in sewn for r in rail) for rail in (s.rail_a, s.rail_b)) for s in plan.binding.strips]
+
+
+def _corner(angle):
+    """Two walls that meet at an angle."""
+    way = radians(180. - angle)
+    return (-3., 0.), (0., 0.), (3. * cos(way), 3. * sin(way))
+
+
+# --------------------------------------------------------------------------- the bridge
+
+
+@pytest.mark.parametrize("degrees, offset", [(0., 0.), (37., 60.)])
+@pytest.mark.parametrize("segments", [1, 2, 5])
+@pytest.mark.parametrize("angle", [90., 120., 270.])
+def test_two_walls_beside_a_strip_with_mitred_ends_lie_together(angle, segments, degrees, offset):
+    """As they do where the strip ends square, and where the strip has one flat segment."""
+    for top in ((2., 0., 0.), (2., .2, .1)):
+        source, roles = make_mitred_walls(_corner(angle), segments, closed=False, top=top)
+        plan = _plan(moved(source, degrees, offset), roles, turned(UP, degrees))
+        assert _walls(_quilts(plan)) == "strip1wall0wall1" and _rails(plan) == [2]
+
+
+@pytest.mark.parametrize("bulge", [1., .97])
+@pytest.mark.parametrize("levels", [1, 3])
+def test_a_house_with_a_sloping_top_is_one_ring_of_walls(levels, bulge):
+    """One seam opens the ring; a profile shorter at the mitre than at the foot changes nothing."""
+    source, roles = make_mitred_walls(levels=levels, bulge=bulge)
+    context, binding = _bound(source, roles)
+    assert {t.layout for t in context.feature_snapshot.transitions} == {"PARALLEL_RAILS"}
+    plan = _planned(context, binding)
+    assert len(_quilts(plan)) == 1 and sorted(_rails(plan)) == [1, 2, 2, 2, 2, 2]
+
+
+@pytest.mark.parametrize("taper", [1e-3, .05])
+@pytest.mark.parametrize("segments", [2, 5])
+def test_the_walls_of_a_tapered_house_lie_along_both_rails_of_each_strip(segments, taper):
+    """The two rails of a strip run together to the top: laid parallel, neither would be the line of its wall."""
+    source, roles = make_mitred_walls(((0., 0.), (4., 0.), (4., 4.), (0., 4.)), segments, top=(2., 0., 0.))
+    vertices = {}
+    for key, vertex in source.vertices.items():
+        x, y, z = vertex.position
+        vertices[key] = replace(vertex, position=(2. + (x - 2.) * (1. - taper * z), 2. + (y - 2.) * (1. - taper * z), z))
+    context, binding = _bound(replace(source, vertices=vertices), roles)
+    assert [t.layout for t in context.feature_snapshot.transitions] == ["FACE_BY_FACE"] * 4
+    plan = _planned(context, binding)
+    assert len(_quilts(plan)) == 1 and sorted(_rails(plan)) == [1, 2, 2, 2]
+
+
+@pytest.mark.parametrize("segments", [2, 5])
+def test_a_strip_that_follows_an_arc_is_no_bridge_and_says_so(segments):
+    """Its rails are lines on their surfaces and no lines of the mesh."""
+    source, roles = make_mitred_walls(_corner(90.), segments, closed=False, levels=segments, top=(2., 0., 0.))
+    vertices = {}
+    for key, vertex in source.vertices.items():
+        x, y, z = vertex.position
+        vertices[key] = replace(vertex, position=(x, (y + 1.) * cos(z) - 1., (y + 1.) * sin(z)))
+    context, _ = _bound(replace(source, vertices=vertices), roles)
+    assert not context.feature_snapshot.transitions
+    assert {d.message for d in context.feature_snapshot.diagnostics if d.code == "FRAME_TRANSFER_UNPROVEN"} <= {
+        "VARIABLE_PROFILE", "OBLIQUE_PROFILE"}
+
+
+def test_without_a_role_the_same_strip_is_read_as_before():
+    source, roles = make_mitred_walls(_corner(90.), closed=False)
+    context, _ = _bound(source, {**roles, "authored_faces": None})
+    assert not context.feature_snapshot.transitions
+    assert [d.message for d in context.feature_snapshot.diagnostics if d.code == "FRAME_TRANSFER_UNPROVEN"] == [
+        "VARIABLE_PROFILE"]
+
+
+def test_with_walls_apart_off_a_mitred_strip_keeps_no_frame():
+    """And the map of a house with square strips does not ask."""
+    for top, layouts in (((2., .4, 0.), 0), ((2., 0., 0.), 6)):
+        source, roles = make_mitred_walls(top=top)
+        context, binding = _bound(source, roles, walls_apart=False)
+        assert len(context.feature_snapshot.transitions) == 6
+        plan = _planned(context, binding)
+        assert len(plan.structure.transitions) == layouts
+        assert (len(_quilts(plan)) == 1) is bool(layouts)
+        assert layouts or _rails(plan) == [1] * 6
+
+
+def test_cut_inner_corners_cuts_through_a_strip():
+    source, roles = make_mitred_walls()
+    before, plan = (_plan(source, roles, cut_inner_corners=on) for on in (False, True))
+    inner = 3  # the one corner of the L that turns inwards
+    assert _rails(before)[inner] == 2 and _rails(plan)[inner] < 2
+    assert all(_rails(plan)[i] for i in range(6) if i != inner)
+
+
+def _arched():
+    """Two walls and a strip; behind the far side of the first wall a flat arch turns up: Straighten Strips lays it."""
+    source, roles = make_mitred_walls(_corner(90.), closed=False)
+    points = {k: v.position for k, v in source.vertices.items()}
+    faces, seams = {k: f.vertex_ids for k, f in source.faces.items()}, [source.edges[m.target_id].vertex_ids for m in source.marks]
+    end = "c0p0z0", "c0p0z1"
+    height = points[end[1]][2]
+    seams.append(end)
+    for i in range(1, 5):
+        turn, ring = pi / 8 * i, (f"o{i}", f"i{i}")
+        for key, radius in zip(ring, (1. + height, 1.)):
+            points[key] = (-3. - radius * sin(turn), 0., height + 1. - radius * cos(turn))
+        faces[f"arch_{i}"], end = (ring[0], *end, ring[1]), ring
+    points.update({key + "t": (points[key][0], 0., points[key][2] + 1.) for key in end})
+    faces["cap"] = (end[0] + "t", *end, end[1] + "t")
+    return _mesh("arched", points, faces, seams + [end]), roles
+
+
+def test_a_bridge_and_a_strip_laid_as_a_form_lie_in_one_quilt():
+    source, roles = _arched()
+    for straighten in (False, True):
+        context, binding = _bound(source, roles, straighten=straighten)
+        plan = _planned(context, binding)
+        assert _walls(_quilts(plan)) == "archcapstrip1wall0wall1" and _rails(plan) == [2]
+        result, _ = solve_quilts(plan, structural_rows=True)
+        skeleton, = result.skeletons
+        assert [f.patch_id for f in skeleton.laid_forms] == ["patch:seed:arch_1"] * straighten
+        pinned = {v.patch_id for v in result.vertices if v.pinned}
+        assert {"patch:seed:wall0_0", "patch:seed:strip1_0_0", "patch:seed:wall1_0"} <= pinned
+
+
+# --------------------------------------------------------------------------- both banks
+
+
+@pytest.mark.parametrize("microns", [10., 100., 1000., 3000.])
+@pytest.mark.parametrize("segments, levels", [(2, 1), (2, 3), (5, 3)])
+def test_noise_never_leaves_a_strip_without_a_wall(segments, levels, microns):
+    """A rail that does not lie on its wall takes the frame of the strip, and the strip hangs on one wall as before."""
+    source, roles = make_mitred_walls(segments=segments, levels=levels)
+    for seed in range(4):
+        plan = _plan(moved(source, 37., 0., microns, seed), roles, turned(UP, 37.))
+        assert min(_rails(plan)) >= 1 and len(_quilts(plan)) <= 6
+
+
+@pytest.mark.parametrize("levels", [1, 3])
+def test_under_noise_a_strip_hangs_on_the_other_wall_when_the_first_is_detached(levels):
+    """With a frame that fits one wall only it would lie apart: it gives the frame up before the first seam."""
+    source, roles = make_mitred_walls(levels=levels)
+    noisy = moved(source, 0., 0., 100., 1)
+    assert 1 in _rails(_plan(noisy, roles))
+    for wall in range(6):
+        plan = _plan(_word(noisy, {f"wall{wall}_{level}": 1 for level in range(levels)}), roles)
+        assert min(_rails(plan)) == 1
+
+
+def test_the_ring_opens_at_the_detached_strip():
+    """The rail where the ring was open is cut for the ring, not for lack of room: beside the word it is sewn."""
+    source, roles = make_mitred_walls()
+    assert _rails(_plan(source, roles)) == [2, 1, 2, 2, 2, 2]
+    for strip in range(6):
+        rails = _rails(_plan(_word(source, {f"strip{strip}_{step}_0": 1 for step in (0, 1)}), roles))
+        assert rails == [2 * (i != strip) for i in range(6)]
+
+
+@pytest.mark.parametrize("levels", [1, 3])
+def test_under_noise_no_name_and_no_order_decides_which_walls_a_bridge_joins(levels):
+    """0.1 mm on a strip 100 mm wide: some rails lie on their walls and some do not. On which of its two walls a strip
+    that is no bridge hangs is a tie of two equal rails: there the order decides, with or without bridges."""
+    source, roles = make_mitred_walls(levels=levels)
+    noisy, answers = moved(source, 0., 0., 100., 2), set()
+    for mesh, was in _meshes(noisy):
+        new = {f: g for g, f in was.items()}
+        edges = {frozenset(new_edge.vertex_ids): key for key, new_edge in mesh.edges.items()}
+        vertex = {v: w for g, f in was.items() for v, w in zip(noisy.faces[f].vertex_ids, mesh.faces[g].vertex_ids)}
+        again = lambda ids: tuple(edges[frozenset(vertex[v] for v in noisy.edges[e].vertex_ids)] for e in ids)
+        rows = dict(roles, strips=tuple(frozenset(map(new.get, s)) for s in roles["strips"]),
+                    rails=tuple((kind, *map(again, sides)) for kind, *sides in roles["rails"]),
+                    authored_faces=frozenset(map(new.get, roles["authored_faces"])))
+        plan = _plan(mesh, rows)
+        assert min(_rails(plan)) == 1
+        answers.add(frozenset(frozenset(f for f in quilt if f.startswith("wall")) for quilt in _quilts(plan, was)))
+    walls, = answers
+    assert 1 < len(walls) <= 6
+
+
+# --------------------------------------------------------------------------- no room
+
+
+def _door(half, depth, width=.1):
+    """A facade with a door down to its foot, open for 2 half, a strip and a jamb of the given depth on each side."""
+    points = {"a": (-3., 0., 0.), "b": (3., 0., 0.), "c": (3., 0., 3.), "d": (-3., 0., 3.)}
+    faces, seams, strips, rails, share = {}, [], [], [], 1. - sqrt(.5)
+
+    def edge(a, b):
+        return "e_{}_{}".format(*sorted((a, b)))
+
+    for side, n in ((-1., "l"), (1., "r")):
+        rows = ((half + width, 0., 2. + width), (half + share * width, share * width, 2. + share * width),
+                (half, width, 2.), (half, depth, 2.))
+        for i, (x, y, top) in enumerate(rows):
+            points[f"{n}{i}"], points[f"{n}{i}t"] = (side * x, y, 0.), (side * x, y, top)
+        quads = [(f"{n}{i}", f"{n}{i + 1}", f"{n}{i + 1}t", f"{n}{i}t")[::-int(side)] for i in range(3)]
+        faces.update(zip((f"strip{n}_0", f"strip{n}_1", f"jamb{n}"), quads))
+        strips.append(frozenset((f"strip{n}_0", f"strip{n}_1")))
+        seams += [(f"{n}0", f"{n}0t"), (f"{n}2", f"{n}2t")]
+        rails.append(("OPEN", (edge(f"{n}0", f"{n}0t"),), (edge(f"{n}2", f"{n}2t"),),
+                      tuple(edge(f"{n}{i}", f"{n}{i + 1}") for i in (0, 1)),
+                      tuple(edge(f"{n}{i}t", f"{n}{i + 1}t") for i in (0, 1))))
+    faces["facade"] = ("a", "l0", "l0t", "r0t", "r0", "b", "c", "d")
+    return _mesh("door", points, faces, seams), dict(
+        strips=tuple(strips), junctions=(), rails=tuple(rails), contacts=(), authored_faces=frozenset().union(*strips))
+
+
+def _outcomes(plan):
+    """The outcome of each rail: its side and l at the facade, r at the jamb."""
+    return {d.chain_id.split("_")[1]: d.outcome for d in plan.topology.assembly.decisions}
+
+
+def _lain(source, roles, *names):
+    """What lies together after the word on the faces of these patches, and the outcome of each rail."""
+    plan = _plan(_word(source, {f: 1 for f in source.faces if f.partition("_")[0] in names}), roles)
+    solve_quilts(plan, structural_rows=True)
+    return _walls(_quilts(plan)), _outcomes(plan), plan.notes
+
+
+def test_two_jambs_lie_in_a_wide_door_and_one_in_a_narrow_one():
+    assert _lain(*_door(.45, .2))[0] == "facadejambljambrstriplstripr"
+    lies, rails, _ = _lain(*_door(.45, .6))
+    assert lies == "facadejambrstriplstripr jambl" and list(rails.values()).count(OVERLAP) == 1
+
+
+def test_a_rail_that_found_no_room_stays_cut_beside_the_word():
+    """Detach of one strip or jamb frees the place: the other jamb does not move into it, so Attach gives the map back.
+    Where the word cuts the rail that holds the strip, the strip takes the other one."""
+    door = _door(.45, .6)
+    lies, before, _ = _lain(*door)
+    assert before == {"l0": TREE, "l2": OVERLAP, "r0": TREE, "r2": TREE}
+    lies, rails, _ = _lain(*door, "stripr")
+    assert lies == "facadestripl jambl jambr stripr" and rails == {"l0": TREE, "l2": HELD, "r0": SPLIT, "r2": SPLIT}
+    lies, rails, _ = _lain(*door, "jambr")
+    assert lies == "facadestriplstripr jambl jambr" and rails == {"l0": TREE, "l2": HELD, "r0": TREE, "r2": SPLIT}
+    lies, rails, _ = _lain(*door, "facade")
+    assert lies == "facade jamblstripl jambrstripr" and rails == {"l0": SPLIT, "l2": TREE, "r0": SPLIT, "r2": TREE}
+    lies, rails, _ = _lain(*_door(.45, .2), "stripr")  # nothing was refused: nothing is held
+    assert lies == "facadejamblstripl jambr stripr" and HELD not in rails.values()
+
+
+def test_a_strip_without_room_on_both_sides_hangs_as_before_and_beside_the_word_lies_apart():
+    """Each wall goes on behind a slot half as wide as the strip. Without a frame the strip hangs on one of them, as today;
+    where the word cuts that wall off, it lies apart under its own name: it would cover the other one."""
+    rails = ((-.1, 0., 2.1), (-.1 * (1. - sqrt(.5)), .1 * (1. - sqrt(.5)), 2.05), (0., .1, 2.))
+    points = {f"s{i}{end}": (x, y, z if end else 0.) for i, (x, y, z) in enumerate(rails) for end in ("", "t")}
+    points.update({f"a{i}": (x, 0., z) for i, (x, z) in enumerate(((-.02, 2.1), (-.02, 0.), (3., 0.), (3., 3.), (-3., 3.), (-3., 0.)))})
+    points.update({f"b{i}": (0., y, z) for i, (y, z) in enumerate(((3., 0.), (3., 3.), (-3., 3.), (-3., 0.), (.02, 0.), (.02, 2.)))})
+    faces = {"strip_0": ("s0", "s1", "s1t", "s0t"), "strip_1": ("s1", "s2", "s2t", "s1t"),
+             "walla": ("s0", "s0t", *(f"a{i}" for i in range(6))), "wallb": ("s2", *(f"b{i}" for i in range(6)), "s2t")}
+    source = _mesh("slots", points, faces, [("s0", "s0t"), ("s2", "s2t")])
+    roles = dict(strips=(frozenset(("strip_0", "strip_1")),), junctions=(), contacts=(), authored_faces=frozenset(("strip_0", "strip_1")),
+                 rails=(("OPEN", ("e_s0_s0t",), ("e_s2_s2t",), ("e_s0_s1", "e_s1_s2"), ("e_s0t_s1t", "e_s1t_s2t")),))
+    context, _ = _bound(source, roles)
+    assert [t.layout for t in context.feature_snapshot.transitions] == ["PARALLEL_RAILS"]
+    lies, rails, notes = _lain(source, roles)
+    assert lies == "stripwalla wallb" and rails["s0"] is TREE and not any("APART" in note for note in notes)
+    lies, rails, notes = _lain(source, roles, "walla")
+    assert lies == "strip walla wallb" and rails == {"s0": SPLIT, "s2": OVERLAP}
+    assert "BEVEL_JOIN_APART_BY_USER patch:seed:strip_0 chain:e_s2_s2t OVERLAP" in notes

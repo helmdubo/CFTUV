@@ -127,3 +127,23 @@ def test_the_unfolding_starts_from_the_longest_edge_whatever_the_names_and_the_o
         name = {v: w for f in own for v, w in zip(other.faces[f].vertex_ids, source.faces[was[f]].vertex_ids)}
         assert all(dist(again[a], again[b]) == pytest.approx(dist(laid[name[a]], laid[name[b]]), abs=1e-9)
                    for a, b in combinations(again, 2))
+
+
+def test_the_rails_are_measured_each_against_its_chord_and_one_against_the_other():
+    square = [[(x, 0., z), (x, .1, z + .1), (x, .2, z)] for x, z in ((0., 0.), (1., 0.), (2., 0.))]
+
+    def measured(rows):
+        metric = profile_translation(*_ladder(rows))
+        return [[structural_match(r, e) for r, e in group] for group in (metric.rails, metric.spread)]
+
+    assert measured(square) == [[True, True], [True]]
+    assert profile_translation(*_ladder(square[:2])).rails == ((0., pytest.approx(0., abs=1e-6)),) * 2
+    kink = [row[:] for row in square]
+    kink[1][2] = (1., .201, 0.)  # one rail of two leaves its chord by 1 mm on 2 m
+    assert measured(kink) == [[True, False], [True]]
+    both = [row[:] for row in square]
+    both[1] = [(x, y + .001, z) for x, y, z in both[1]]  # both rails bend the same way: parallel, and neither straight
+    assert measured(both) == [[False, False], [True]]
+    wedge = [row[:] for row in square]
+    wedge[1][2], wedge[2][2] = (1., .2005, 0.), (2., .201, 0.)
+    assert measured(wedge) == [[True, True], [False]]
