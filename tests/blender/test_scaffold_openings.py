@@ -9,7 +9,7 @@ from unittest.mock import MagicMock
 
 import bmesh
 import bpy
-from mathutils import Matrix, Vector
+from mathutils import Matrix
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_scaffold_apart_word import activate
@@ -175,7 +175,8 @@ def a_stone_at_the_window():
         rim = [e for e in bm.edges if e.is_boundary and all(2. <= v.co.x <= 4. and 2. <= v.co.z <= 4. for v in e.verts)]
         if lined:
             for vert in (e for e in bmesh.ops.extrude_edge_only(bm, edges=rim)["geom"] if isinstance(e, bmesh.types.BMVert)):
-                vert.co += Vector(((vert.co.x - 3.) * .2, .5, (vert.co.z - 3.) * .2))  # splayed: no side of the stone lies along it
+                x, y, z = vert.co
+                vert.co = x + (x - 3.) * .2, y + .5, z + (z - 3.) * .2  # splayed: no side of the stone lies along it
         bm.verts.index_update()
         seams = {tuple(sorted(v.index for v in e.verts)) for e in rim if lined}
         polygons = [[v.index for v in face.verts] for face in bm.faces]
