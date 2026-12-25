@@ -305,9 +305,10 @@ def _verify(api, mesh, plan, result, info, notes, trace):
             ("Overlapping face pairs across patches", between)) if count]
 
 
-_APART = {  # What became of the user's cuts, in the words of the report.
+_APART = {  # What became of the user's cuts, and what found no place, in the words of the report.
     "APART_MIXED": "Patches detached only in part, the larger area decides: {}",
     "BEVEL_JOIN_APART_BY_USER": "Bevels beside a cut lie apart: {}",
+    "BEVEL_JOIN_APART": "Bevel junctions without a place lie apart: {}",
 }
 
 

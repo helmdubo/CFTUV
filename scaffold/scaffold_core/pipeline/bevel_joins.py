@@ -6,8 +6,9 @@ Rules:
 - Keep DD-55 classes and all unrelated directives. G5 decides actual stitches.
 - A junction is a leaf. Only a strip with compatible rail owners may bridge.
 - A user's cut goes before the support preference: with one rail cut the strip is sewn on its other rail, and a contact
-  that is cut leaves the choice of its junction. A junction beside a cut is sewn last: the plan names its other
-  contacts too, in the order to try.
+  that is cut leaves the choice of its junction.
+- Every junction is sewn last, where it has room: the plan names all its contacts, in the order to try, and after them
+  its borders with a patch of excluded faces alone.
 """
 
 from collections import Counter, defaultdict
@@ -19,9 +20,9 @@ from scaffold_core.layer_2_geometry.measures import dot, float32_radius
 from scaffold_core.layer_3_relations.line_lattice import chain_order
 from scaffold_core.layer_3_relations.build import is_normal_patch_adjacency
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
-from scaffold_core.layer_5_runtime.islands import QuiltTopology, is_rigid_seam
+from scaffold_core.layer_5_runtime.islands import QuiltTopology, StitchOutcome, is_rigid_seam
 from scaffold_core.pipeline.bevel_binding import (
-    BevelBinding, BevelChainKind, bevel_transitions, exact_patches, patch_owners,
+    BevelBinding, BevelChainKind, bevel_transitions, exact_patches, excluded_borders, patch_owners,
 )
 from scaffold_core.pipeline.context import PipelineContext
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
@@ -138,7 +139,8 @@ def inferred_join_refusals(source, topology, components):
     """Prove rejection of every connected proposal or defer the entire review.
 
     A strip can only decide its own seams. Even granting it every incident
-    adjacency cannot cover a junction's seam to an ordinary patch.
+    adjacency cannot cover a junction's seam to an ordinary patch. Only a face
+    the user excluded there makes that seam a cut.
     """
     owner = patch_owners(source, topology)
     incident = defaultdict(set)
@@ -171,7 +173,8 @@ def inferred_join_refusals(source, topology, components):
                 return ()
         possible = {c for p in patches[:len(strips)] for c in incident[p.id]}
         required = {c for p in patches for c in incident[p.id]}
-        error = _coverage_error(required, possible)
+        cuts, _ = excluded_borders(source, topology, patches[len(strips):], request.get("excluded_faces", frozenset()))
+        error = _coverage_error(required - cuts, possible)
         if error is None:
             return ()
         join_errors.append(error)
@@ -204,10 +207,13 @@ def bevel_proposals(context: PipelineContext, binding: BevelBinding, rigidity, *
     else:
         # An isolated inferred component needs the same evidence, without rebuilding every spine.
         transitions = bevel_transitions(context, binding)
-    asked = {d.chain_id: d for d in filters.directives if d.by_user}
-    decisions, choices, reasons = {}, defaultdict(list), {}
+    borders = binding.excluded_borders & adjacent.keys()
+    # The cuts of the user, and at a border to excluded faces those of any rule: they stay as they are.
+    asked = {d.chain_id: d for d in filters.directives
+             if d.by_user or d.chain_id in borders and d.kind is SeamDirectiveKind.SPLIT}
+    decisions, choices, reasons = dict.fromkeys(borders, False), defaultdict(list), {}
     surfaces, changed = defaultdict(dict), set()
-    beside, tries = set(), {}  # the junctions beside a cut of the user, and the contacts of each in the order to try
+    beside, tries = set(), {}  # the junctions beside a cut of the user; the contacts of each junction in the order to try
     supports = defaultdict(lambda: defaultdict(list))
     logical_sides = {s.patch_chain_ids for c in context.feature_snapshot.candidates
                      for s in c.sides if len(s.sections) > 1} if context.feature_snapshot else set()
@@ -263,6 +269,11 @@ def bevel_proposals(context: PipelineContext, binding: BevelBinding, rigidity, *
     incomplete = choices.keys() | beside != junctions  # the user may have cut every contact of one
     if error := _coverage_error(adjacent.keys(), decisions.keys(), missing_contacts=incomplete):
         raise error
+    places = defaultdict(list)
+    for chain in borders & binding.excluded_places - asked.keys():
+        ends = adjacent[chain].first_patch_id, adjacent[chain].second_patch_id
+        rank = True, not is_rigid_seam(rigidity, chain, *ends), -adjacent[chain].shared_length, chain
+        places[ends[ends[1] in junctions]].append(rank)
     geometry = context.geometry_facts
     fans = defaultdict(Counter)
     if geometry and choices:
@@ -272,9 +283,9 @@ def bevel_proposals(context: PipelineContext, binding: BevelBinding, rigidity, *
         winner, reason = _junction_owner(junction, candidates, supports[junction], context, fans,
                                          surfaces[junction] if junction in changed else {})
         decisions[winner], reasons[winner] = True, reason
-        if junction in beside:
-            tries[junction] = [winner]
-            while rest := [c for c in candidates if c[-1] not in tries[junction]]:
+        tries[junction] = [winner]
+        for group in (candidates, places[junction]):
+            while rest := [c for c in group if c[-1] not in tries[junction]]:
                 tries[junction].append(_rank_contacts(context, junction, rest, _JOIN_RULE)[0])
 
     requests = defaultdict(list)
@@ -300,7 +311,8 @@ def check_bevel_joins(result: QuiltTopology, binding: BevelBinding, *, notes=Non
 
     What the assembly did not sew because of the user's cut lies apart. It is noted by name, with the outcome of each
     seam the plan joins. That is a strip with a cut rail, a junction where one ends, or another strip that ends there,
-    and a junction with a cut contact.
+    and a junction with a cut contact. A junction without a cut lies apart too, by name, when the assembly tried
+    every contact of it and none had a place. Only a border the user excluded holds a junction in place of a contact.
     """
     def note(message):
         if notes is None:
@@ -339,13 +351,24 @@ def check_bevel_joins(result: QuiltTopology, binding: BevelBinding, *, notes=Non
             if end and end[0].opposite and end[0].use.chain_id in sewn:
                 degree[end[0].opposite.patch_id] += 1
     error = "BEVEL_JOIN_JUNCTION expected one sewn contact per junction"
+    strips, nodes = {s.patch.id for s in binding.strips}, {p.id for p in binding.joined_junctions}
+    for d in result.assembly.decisions:
+        pair = {d.first_patch_id, d.second_patch_id}
+        if d.chain_id in sewn and pair & nodes and pair.isdisjoint(strips):
+            if d.chain_id not in binding.excluded_places:
+                raise ValueError(error)
+            degree.update(pair & nodes)
+    no_place = {d.chain_id for d in result.assembly.decisions
+                if d.outcome in (StitchOutcome.OVERLAP, StitchOutcome.FRAME_BARRIER)}
     for junction in binding.joined_junctions:
         if not degree[junction.id]:
-            apart(junction.id, error)
+            if junction.id not in beside and seams[junction.id] <= no_place:
+                note(f"BEVEL_JOIN_APART {junction.id}")
+            else:
+                apart(junction.id, error)
             degree[junction.id] = 1
     if degree != Counter(p.id for p in binding.joined_junctions):
         raise ValueError(error)
-    strips = {s.patch.id for s in binding.strips}
     return frozenset(islands[p] for seam in result.assembly.decisions
                      if seam.first_patch_id in strips or seam.second_patch_id in strips
                      for p in (seam.first_patch_id, seam.second_patch_id))
