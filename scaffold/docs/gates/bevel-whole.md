@@ -63,7 +63,8 @@ U после этого Seam Bevel даёт 306 квилтов и один `BROK
 
 ## Добавка к DD-54 и DD-59 (вносит координатор, G0 v1.71)
 
-DD-54: A strip does not run on over a seam of the artist that parts it: there are two strips, one on each side. They may meet end to end: the seam between them stays a cut, no junction stands there, and two strips that were read are taken or refused together. A piece between seams that was not read is refused alone: the strip beside it has a free end there.
+DD-54: A strip does not run on over a seam of the artist that parts it: there are two strips, one on each side. They may meet end to end: the seam between them stays a cut, no junction stands there, and two strips that were read are taken or refused together.
+A piece between seams that was not read is refused alone: the strip beside it has a free end there.
 A ring with one seam and a strip whose seam does not reach across stay one strip and are refused. Decals read the strip on over the seam.
 DD-59: The free end of a strip is a seam as any other; the seam of two strips end to end is a part of the bevels and no corner.
 После аудита кода, предложение к DD-59: Borders finds an opening that a border laid around a bevel runs into by the seams of the user alone, where the wall looks straight out of it. Reveals does not.
