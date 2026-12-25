@@ -76,7 +76,8 @@ def _seam_across():
         mesh.edges[index].use_seam = True
     parted = native.whole_mesh_roles(obj)
     assert (parted.split.strip, parted.split.node) == (whole.split.strip, whole.split.node) and not parted.split.unresolved
-    assert (parted.boundary, parted.cuts) == (whole.boundary, whole.cuts)
+    beside = {e for f in whole.split.strip for i in mesh.polygons[f].loop_indices if (e := mesh.loops[i].edge_index) in level}
+    assert len(beside) == 8 and (parted.boundary, parted.cuts) == (whole.boundary | beside, whole.cuts)
     rows, runs = parted.split.topology, whole.split.topology
     assert (len(runs.chains), len(rows.chains), len(rows.junctions)) == (12, 16, 8)
     assert {kind for kind, *_ in rows.rails} == {"OPEN"}

@@ -1021,8 +1021,11 @@ fn a_seam_across_a_strip_parts_the_patches_and_not_the_decal() {
         assert_eq!(decal.topology.chains, whole, "{seams:?}");
         let patches = ask("PATCHES", seams);
         assert_eq!(patches.strips, decal.strips);
-        assert_eq!(patches.boundary, decal.boundary);
         assert_eq!(patches.cuts, decal.cuts);
+        // The seam that parts two pieces of a strip is a border of both, so either is taken alone.
+        let parts = if seams.len() == 1 { &[][..] } else { seams };
+        assert_eq!(set(&patches.boundary), &set(&decal.boundary) | &set(parts));
+        assert_eq!(patches.boundary.len(), decal.boundary.len() + parts.len());
         assert_eq!(
             patches
                 .events
