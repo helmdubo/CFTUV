@@ -129,12 +129,12 @@ def host(monkeypatch):
     matrix = MagicMock()
     matrix.to_3x3.return_value.inverted.return_value.__matmul__.side_effect = lambda v: v
     class Mesh(dict):
-        uv_layers, users, library = layers, 1, None
+        uv_layers, users, library, override_library, is_editable = layers, 1, None, None, True
 
     mesh = Mesh()
     mesh.attributes = attrs = _Attributes(["sharp_face", REF, LAST, LONE, "color", *MAPS, "uv_b"], "color", layers)
     mesh.polygons = [NS(index=0, loop_start=0, loop_total=1, area=.5)]
-    obj = NS(mode="OBJECT", library=None, matrix_world=matrix, data=mesh)
+    obj = NS(mode="OBJECT", library=None, override_library=None, is_editable=True, matrix_world=matrix, data=mesh)
     ctx = NS(active_object=obj, scene=NS(hotspotuv_decal_mesh=NS(keep_texel_density=False, walls_apart=True,
                                                            cut_inner_corners=False)))
     monkeypatch.setattr(uv.bridge, "height_settings", lambda _: ("OFF", 1.))
