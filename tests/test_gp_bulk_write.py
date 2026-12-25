@@ -17,7 +17,9 @@ import pytest
 
 from cftuv.debug import (
     _GP_V3_RADIUS_PER_PIXEL,
+    GreasePencilDebugWriter,
     _GpStrokeBatch,
+    _clear_gp_layer,
     _write_gp_strokes,
 )
 from cftuv.envelope_debug_renderer import _exact_float
@@ -137,6 +139,75 @@ def test_batch_add_on_a_frame_without_a_drawing_is_the_same_named_failure():
         _GpStrokeBatch().add(
             SimpleNamespace(drawing=None), [_point(0, 0, 0), _point(1, 0, 0)], 0
         )
+
+
+def _writer(frames):
+    writer = GreasePencilDebugWriter.__new__(GreasePencilDebugWriter)
+    writer._frames = frames
+    writer._batch = _GpStrokeBatch()
+    return writer
+
+
+def test_stroke_count_of_a_frame_without_a_drawing_is_the_same_named_failure():
+    with pytest.raises(RuntimeError, match="frame has no drawing"):
+        _writer({"a": SimpleNamespace(drawing=None)}).stroke_count()
+
+
+def test_stroke_count_adds_the_pending_strokes_to_the_written_ones():
+    written, fresh = SimpleNamespace(drawing=_V3Drawing(2)), SimpleNamespace(drawing=_V3Drawing())
+    writer = _writer({"a": written, "b": fresh})
+    writer._batch.add(fresh, [_point(0, 0, 0), _point(1, 0, 0)], 0)
+
+    assert writer.stroke_count() == 3
+
+
+FIXED = "a frame of a fixed duration"
+
+
+class _Frames(list):
+    """Кадры слоя, как в Blender 4.5: кадр сразу за кадром с длительностью не снимается, а становится завершающим.
+    Снять завершающий нельзя, поэтому такая попытка роняет тест, а не крутит цикл."""
+
+    def remove(self, frame_number):
+        at = next(i for i, item in enumerate(self) if item.frame_number == frame_number)
+        if self[at].drawing is None:
+            pytest.fail("remove() of an end frame")
+        if at and self[at - 1].fixed:
+            self[at].drawing = None
+        else:
+            del self[at]
+
+
+def _layers(*rows):
+    data = SimpleNamespace(layers=[])
+    for row in rows:
+        frames = _Frames(SimpleNamespace(frame_number=n, drawing=_V3Drawing() if drawn else None, fixed=drawn == FIXED)
+                         for n, drawn in enumerate(row))
+        data.layers.append(SimpleNamespace(id_data=data, frames=frames))
+    return data.layers
+
+
+@pytest.mark.parametrize("rows", [
+    [(True, False)],
+    [(True, False, True)],
+    [(True,), (True, False)],  # в соседнем слое: снятие кадров первого портит и его
+])
+def test_clearing_beside_an_end_frame_is_a_named_failure_that_removes_nothing(rows):
+    layers = _layers(*rows)
+
+    with pytest.raises(RuntimeError, match="object has an end frame: press Clear and build again"):
+        _clear_gp_layer(layers[0])
+
+    assert [len(layer.frames) for layer in layers] == [len(row) for row in rows]
+
+
+@pytest.mark.parametrize("row", [(True, True, True), (True, FIXED, True), (FIXED, FIXED, FIXED)])
+def test_clearing_a_layer_without_an_end_frame_leaves_no_frames_in_it_alone(row):
+    layers = _layers(row, (True,))
+
+    _clear_gp_layer(layers[0])
+
+    assert [len(layer.frames) for layer in layers] == [0, 1]
 
 
 def test_empty_batch_writes_nothing():

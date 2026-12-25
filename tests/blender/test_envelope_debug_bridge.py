@@ -767,10 +767,13 @@ def _run_two_patch_smoke():
         2,
         expect_resolved=True,
     )
+    # Имя блока - у объекта: прежние смоки оставляют блок без объекта, и новый получает суффикс.
+    gp_data_name = bpy.data.objects["CFTUV_DEBUG_Envelope_" + source_obj.name].data.name
     assert bpy.ops.hotspotuv.clear_envelope_debug() == {"FINISHED"}
     assert bpy.data.objects.get(
         "CFTUV_DEBUG_Envelope_" + source_obj.name
     ) is None
+    assert gp_data_name not in bpy.data.grease_pencils_v3
     assert bpy.data.texts.get(
         "CFTUV_EnvelopeDebug_" + source_obj.name + ".json"
     ) is None

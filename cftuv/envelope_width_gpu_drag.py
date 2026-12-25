@@ -218,8 +218,7 @@ def _build_group(bpy):
 
     group = bpy.data.node_groups.new(GROUP_NAME, "GeometryNodeTree")
     group["cftuv_formula"] = FORMULA  # группа прежней формулы (без пределов), оставшаяся в файле, перестраивается
-    if hasattr(group, "is_modifier"):
-        group.is_modifier = True
+    group.is_modifier = True
     interface = group.interface
     interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
     interface.new_socket(WIDTH_SOCKET, in_out="INPUT", socket_type="NodeSocketFloat")
