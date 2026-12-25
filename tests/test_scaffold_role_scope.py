@@ -201,7 +201,7 @@ def test_select_corners_binds_the_bevels_and_asks_nothing_about_joins(host, conf
     obj = ctx.active_object
     obj.name, obj.matrix_world = "shape", NS(to_3x3=lambda: NS(determinant=lambda: 1.))
 
-    rows, unread, notes = corners._read(api, obj)
+    rows, unread, notes = corners._read(api, obj, corners.Counter())
     assert (rows, unread) == ([], 2) and notes == ([f"shape: no bevel is read, {why}" for why in (
         "BEVEL_BIND_AUTHORED_ROLE face=0" if not refused else "BEVEL_BIND_PATCH_SPLIT",)] if confirmed else [])
     read.assert_called_once_with(obj)
