@@ -190,8 +190,12 @@ def test_connected_window_can_keep_its_wall_belt_and_an_independently_sewn_lip()
 
 def test_independent_inclined_ends_move_only_their_own_provisional_opening():
     context, binding = _combine(_part(_curved_input(inner=True)), _part(_curved_input(inner=False)))
-    plan = plan_quilts(context, binding)
+    with patch.object(quilt_plan, "build_islands", wraps=build_islands) as built:
+        plan = plan_quilts(context, binding)
     assert len(plan.belt_cuts) == 2 and len(plan.belt_anchors) == 8
+    # A bevel that the cut of the belt parts from one side has no other rail to try: it would sew the belt again there.
+    spare, outer = built.call_args.kwargs["spare"], frozenset().union(*(cut.outer_cuts for cut in plan.belt_cuts))
+    assert len(outer) == 4 and spare and all(outer.isdisjoint(first | second) for first, second in spare)
     assert len(set(plan.belt_islands)) == 4 and plan.route == "BELT_CUT"
     for cut in plan.belt_cuts:
         assert cut.plan is plan.context

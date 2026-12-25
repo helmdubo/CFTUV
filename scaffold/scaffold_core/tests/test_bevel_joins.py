@@ -9,13 +9,13 @@ Rules:
 from collections import Counter
 from dataclasses import replace
 from itertools import combinations, groupby, product
-from math import cos, sin, sqrt
+from math import cos, nan, sin, sqrt
 from random import Random
 
 import pytest
 
 from scaffold_core.layer_5_runtime.islands import (
-    STITCH_NO_ROOM_REASON, StitchOutcome, build_islands, is_rigid_seam, seam_rigidity,
+    STITCH_DEFECT_REASON, STITCH_NO_ROOM_REASON, StitchOutcome, build_islands, is_rigid_seam, seam_rigidity,
 )
 from scaffold_core.pipeline import bevel_binding, bevel_joins
 from scaffold_core.pipeline.bevel_binding import BevelBinding, BevelChainKind, bevel_chain_roles, bind_bevels
@@ -751,12 +751,13 @@ def test_a_strip_beside_the_cut_one_that_comes_off_is_noted_too():
     assert said() == [f"BEVEL_JOIN_APART {strip.patch.id} {min(UP_X, UP_Y)} {barrier} {max(UP_X, UP_Y)} {barrier}"]
     assert said(refusals=((strip.patch.id, "RAIL_OFF_ITS_WALL"),)) == said()
     room = {StitchOutcome.OVERLAP, StitchOutcome.FRAME_BARRIER, StitchOutcome.CUT_BEFORE_DETACH, StitchOutcome.GATE}
-    measured = dict(gate_vertex_ids=("v",), measured_defects=(("v", .1),))
+    measured = dict(gate_reason=STITCH_DEFECT_REASON)
     for chain in (UP_X, UP_Y):
         assert all(len(said(chain, outcome=outcome, **measured)) == 1 for outcome in room)
         # Anything else is a seam that the program lost: a rail not tried, a cycle, an angle that was not measured.
         for change in (*(dict(outcome=outcome, **measured) for outcome in set(StitchOutcome) - room),
-                       dict(outcome=StitchOutcome.GATE, gate_vertex_ids=("v",), measured_defects=()), dict(chain_id="chain:none")):
+                       dict(outcome=StitchOutcome.GATE, gate_reason="missing angle data at v", gate_vertex_ids=("v",),
+                            measured_defects=(("v", nan),)), dict(chain_id="chain:none")):
             with pytest.raises(ValueError, match=f"^BEVEL_JOIN_DETACHED {strip.patch.id}$"):
                 said(chain, **change)
     with pytest.raises(ValueError, match=f"^BEVEL_JOIN_DETACHED {strip.patch.id}$"):

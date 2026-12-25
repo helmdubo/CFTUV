@@ -23,7 +23,7 @@ from scaffold_core.layer_3_relations.line_lattice import chain_order
 from scaffold_core.layer_3_relations.build import is_normal_patch_adjacency
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
 from scaffold_core.layer_4_features.build import straight_in_space
-from scaffold_core.layer_5_runtime.islands import QuiltTopology, StitchOutcome, is_rigid_seam
+from scaffold_core.layer_5_runtime.islands import STITCH_DEFECT_REASON, QuiltTopology, StitchOutcome, is_rigid_seam
 from scaffold_core.pipeline.bevel_binding import (
     BevelBinding, BevelChainKind, bevel_transitions, exact_patches, excluded_borders, patch_owners,
 )
@@ -365,7 +365,7 @@ def check_bevel_joins(result: QuiltTopology, binding: BevelBinding, *, notes=Non
     # No room for a strip. An angle defect is the shape of its wall; an angle that was not measured is no answer.
     no_room = {d.chain_id: f"{d.outcome.value} {d.reason}" for d in result.assembly.decisions
                if d.outcome in (StitchOutcome.OVERLAP, StitchOutcome.FRAME_BARRIER, StitchOutcome.CUT_BEFORE_DETACH)
-               or d.outcome is StitchOutcome.GATE and d.vertex_defects.keys() >= set(d.gate_vertex_ids)}
+               or d.gate_reason == STITCH_DEFECT_REASON and d.outcome is StitchOutcome.GATE}
     unproved = {patch for patch, reason in result.assembly.transfer_refusals if reason == "METRIC_OR_WINDING"}
     degree = Counter()
     for strip in binding.strips:

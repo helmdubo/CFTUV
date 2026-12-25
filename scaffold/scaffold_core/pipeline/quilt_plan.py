@@ -110,14 +110,15 @@ def prepare_quilts(context: PipelineContext, binding: BevelBinding | None = None
 
 def _rails_without_room(prepared, before):
     """The rails the assembly without the word refused for an overlap, each of a bound strip that hangs on its other rail
-    and keeps it: the word cuts that one nowhere."""
+    and keeps it: the word cuts that one nowhere. And both rails of a strip that it left apart."""
     decided = {d.chain_id: d for d in before.decisions}
     asked = {d.chain_id for d in prepared.context.filter_snapshot.directives if d.by_user}
     strips = prepared.binding.strips if prepared.binding else ()
     sides = [[{r.use.chain_id for r in rail} for rail in (s.rail_a, s.rail_b)] for s in strips]
     return {chain for pair in sides for refused, holding in (pair, pair[::-1])
             if holding.isdisjoint(asked) and all(decided[c].accepted for c in holding)
-            and all(decided[c].outcome is StitchOutcome.OVERLAP for c in refused) for chain in refused}
+            and all(decided[c].outcome is StitchOutcome.OVERLAP for c in refused) for chain in refused
+            } | {chain for a, b in sides if not any(decided[c].accepted for c in a | b) for chain in a | b}
 
 
 def _assembled(prepared: QuiltInput, relations, held=(), kept=()):
