@@ -97,7 +97,8 @@ def _read_borders(api, obj):
 def _meshes(context, kind, extend, read, count, notes):
     """Every mesh of this Edit Mode with its answers, ready to be selected in.
 
-    A mesh that cannot be read keeps what is selected and is named, the others go on.
+    A mesh that cannot be read keeps its selected faces, or edges, and is named; what the select mode does not show is
+    dropped. The others go on.
     """
     api, found = bridge._scaffold(bevels=True), []
     for obj in context.objects_in_mode_unique_data:
@@ -269,9 +270,10 @@ class HOTSPOTUV_OT_SelectBorders(_Press, bpy.types.Operator):
     bl_idname = "hotspotuv.select_borders"
     bl_label = "Select Borders"
     bl_description = ("Select the free edges of one side, those with one face: the open rim of a wall or of an opening in it. "
+                      "Top is where the surface goes down from the edge, so it takes the lower edge of an opening too. "
                       "Under a roof the top of a wall is a corner, see Corners. Shift adds to the selection. UVs and seams stay. "
-                      "Of level faces: the rim of a floor, which has no top. Not measured: an edge without length or its face "
-                      "without area")
+                      "Of level faces: the rim of a floor, which has no top. Not measured: an edge without length, or a level "
+                      "one whose face has no area")
 
     side: bpy.props.EnumProperty(name="Side", default="TOP", items=(
         ("TOP", "Top", "The surface goes down from it: the top of a wall, the lower edge of an opening in the wall"),
