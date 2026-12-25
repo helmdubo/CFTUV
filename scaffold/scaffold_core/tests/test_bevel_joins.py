@@ -8,12 +8,15 @@ Rules:
 
 from collections import Counter
 from dataclasses import replace
-from itertools import product
+from itertools import combinations, product
+from math import cos, sin, sqrt
 from random import Random
 
 import pytest
 
-from scaffold_core.layer_5_runtime.islands import StitchOutcome, build_islands, is_rigid_seam, seam_rigidity
+from scaffold_core.layer_5_runtime.islands import (
+    STITCH_NO_ROOM_REASON, StitchOutcome, build_islands, is_rigid_seam, seam_rigidity,
+)
 from scaffold_core.pipeline import bevel_binding, bevel_joins
 from scaffold_core.pipeline.bevel_binding import BevelBinding, BevelChainKind, bevel_chain_roles, bind_bevels
 from scaffold_core.pipeline.bevel_joins import check_bevel_joins
@@ -44,7 +47,7 @@ def _corner(up=(0, 0, 1), cuts=(), turn=0, source=None):
     return run_pass_3_filters(run_pass_2_features(context), FilterOptions(up)), binding
 
 
-def _cross(up=(0, 0, 1), slopes=(), profile=()):
+def _cross(up=(0, 0, 1), slopes=(), profile=(), places=()):
     # The four outer corners are ordinary surfaces. f4 touches the four strip ends.
     source = make_quad_grid_source(3, 3)
     vertices = dict(source.vertices)
@@ -54,6 +57,8 @@ def _cross(up=(0, 0, 1), slopes=(), profile=()):
     for x, y, z in profile:
         key = f"v{x}_{y}"
         vertices[key] = replace(vertices[key], position=(x, y, z))
+    for key, position in places:
+        vertices[key] = replace(vertices[key], position=position)
     context = _context(replace(source, vertices=vertices), *source.edges)
     sides = [(1, 5, 4, 6), (2, 11, 10, 12), (9, 16, 13, 15), (17, 20, 14, 21)]
     binding = bind_bevels(
@@ -641,17 +646,22 @@ def _without_the_word(topology, chains):
     return replace(topology, assembly=replace(topology.assembly, decisions=decisions))
 
 
-def test_a_strip_the_assembly_leaves_apart_is_noted_only_beside_a_cut_of_the_user():
+def test_a_junction_the_assembly_leaves_apart_is_noted_only_beside_a_cut_of_the_user():
+    """The frame of the flat junction crosses no bent strip. The strip is sewn to its other wall first and stays there:
+    the junction lies apart, not the strip."""
     ctx, binding = _cross(profile=((2, 1, .3), (1, 2, -.4)))
-    strip = binding.strips[-1]
+    strip, junction = binding.strips[-1], binding.junctions[0].id
     cut, other = _rails(strip)
     assert (cut, other) == ({"chain:e17"}, {"chain:e20"})
     own, before = _planned(ctx, binding)
     assert cut <= _sewn(before) and not _apart(own)
-    plan, _ = _planned(ctx, binding, cut)
-    assert _apart(plan) == [f"BEVEL_JOIN_APART_BY_USER {strip.patch.id} chain:e20 FRAME_BARRIER"]
-    assert (binding.junctions[0].id, strip.patch.id) in [q.patch_ids for q in plan.topology.assembly.islands]
-    with pytest.raises(ValueError, match=f"^BEVEL_JOIN_DETACHED {strip.patch.id}$"):
+    plan, decisions = _planned(ctx, binding, cut)
+    assert other <= _sewn(decisions)
+    contacts = {c.sides[0].use.chain_id for c in binding.contacts}
+    assert len(contacts) == 4 and {decisions[k].outcome for k in contacts} == {StitchOutcome.FRAME_BARRIER}
+    assert _apart(plan) == [f"BEVEL_JOIN_APART_BY_USER {junction} chain:e14 FRAME_BARRIER"]
+    assert (junction,) in [q.patch_ids for q in plan.topology.assembly.islands]
+    with pytest.raises(ValueError, match="^BEVEL_JOIN_JUNCTION"):
         check_bevel_joins(_without_the_word(plan.topology, cut), binding, notes=[])
 
 
@@ -806,7 +816,7 @@ def _bent_corner(transform):
 
 @pytest.mark.parametrize("transform", [None, _inner])
 def test_a_bent_junction_goes_to_the_strip_on_its_own_too(transform):
-    """It carries no frame: none of its contacts is rigid, and Layer 5 sews any of them without a check for overlap."""
+    """It carries no frame: none of its contacts is rigid, and Layer 5 has no check for overlap there but the corners."""
     ctx, binding = _bent_corner(transform)
     rigidity = seam_rigidity(ctx)
     sides = [c.sides[0] for c in binding.contacts]
@@ -819,33 +829,74 @@ def test_a_bent_junction_goes_to_the_strip_on_its_own_too(transform):
         assert not decisions[contact].overlap_checked
 
 
-def test_two_strips_off_the_top_at_a_bent_inner_corner_are_a_stated_limit():
-    """The upright strip keeps the junction, as at the flat corner below. The junction has no frame, so Layer 5 does not
-    see that it overlaps there. The written map says BROKEN: tests/blender/test_scaffold_partial.py."""
+def test_two_strips_off_the_top_at_a_bent_inner_corner_leave_the_junction_to_one_of_them():
+    """The upright strip goes first, as at the flat corner below. The junction has no frame: the corners at an end of the
+    contact say that it overlaps there. The written map: tests/blender/test_scaffold_partial.py."""
     cuts, _, (contact, _) = CORNER[-1]
     plan, decisions = _planned(*_bent_corner(_inner), cuts)
     assert (cuts, contact) == ((X_TOP, Y_TOP), UP)
-    assert decisions[UP].accepted and not decisions[UP].overlap_checked and not _apart(plan)
+    assert (decisions[UP].outcome, decisions[UP].reason) == (StitchOutcome.OVERLAP, STITCH_NO_ROOM_REASON)
+    assert decisions[X].accepted and not decisions[X].overlap_checked and not _apart(plan)
 
 
-def test_a_junction_no_strip_can_take_lies_apart_by_name():
-    """The upright strip shares a wall with either of the two (DD-55), so it keeps the junction, and there it overlaps."""
+def test_a_junction_the_first_strip_cannot_take_goes_to_the_next_one():
+    """The upright strip shares a wall with either of the two (DD-55), so it goes first, and there the junction overlaps.
+    It is sewn by one contact, whatever the plan says of the others."""
     cuts, _, (contact, _) = CORNER[-1]
     assert _planned(*_cubed(), cuts)[1][contact].accepted
     ctx, binding = _cubed(_inner)
     plan, decisions = _planned(ctx, binding, cuts)
-    junction, = {c.sides[0].opposite.patch_id for c in binding.contacts if c.sides[0].use.chain_id == contact}
-    assert decisions[contact].outcome.value == "OVERLAP"
-    assert _apart(plan) == [f"BEVEL_JOIN_APART_BY_USER {junction} {contact} OVERLAP"]
-    assert (junction,) in [q.patch_ids for q in plan.topology.assembly.islands]
-    with pytest.raises(ValueError, match="^BEVEL_JOIN_JUNCTION"):
-        check_bevel_joins(_without_the_word(plan.topology, cuts), binding, notes=[])
+    assert decisions[contact].outcome is StitchOutcome.OVERLAP and decisions[contact].overlap_checked
+    assert {UP, X, Y} & _sewn(decisions) == {X} and not _apart(plan)
+    assert [decisions[k].directive.kind.value for k in (contact, X, Y)] == ["JOIN", "SPLIT", "SPLIT"]
 
 
-def test_only_what_ends_at_a_junction_of_the_cut_strip_may_lie_apart():
-    """The plan of one cut on the cube, with one strip or junction unsewn by hand. A junction sewn twice is refused."""
+def test_only_a_junction_beside_a_cut_waits_and_names_all_its_contacts():
+    """Also beside a rail the plan leaves cut by itself. The first contact is the one the plan joins."""
     ctx, binding = _cubed()
-    plan, _ = _planned(ctx, binding, _rails(binding.strips[0])[0])
+    contacts = {}
+    for c in binding.contacts:
+        contacts.setdefault(c.sides[0].opposite.patch_id, set()).add(c.sides[0].use.chain_id)
+    assert not any(p.evidence for p in _planned(ctx, binding)[0].accepted if p.scope.kind == "JOIN_BEVELS")
+    for strip in binding.strips:
+        for cut in _rails(strip):
+            plan, _ = _planned(ctx, binding, cut)
+            rows = [p.evidence for p in plan.accepted if p.scope.kind == "JOIN_BEVELS" and p.evidence]
+            assert sorted(map(sorted, rows)) == sorted(sorted(contacts[end[0].opposite.patch_id]) for end in (strip.start, strip.end))
+            kinds = {d.chain_id: d.kind.value for d in plan.context.filter_snapshot.directives}
+            assert all([kinds[k] for k in row] == ["JOIN", "SPLIT", "SPLIT"] for row in rows)
+
+
+def test_the_contacts_of_a_junction_are_tried_by_the_rank_that_chose_the_first():
+    """Four strips lie alike, and only the lengths of their ends tell them apart: 1.32, 1.22, 1.1 and 1."""
+    ctx, binding = _cross(places=(("v2_1", (2.1, 1., 0.)), ("v2_2", (2.3, 2.2, 0.))))
+    for cut in (cut for strip in binding.strips for cut in _rails(strip)):
+        plan, _ = _planned(ctx, binding, cut)
+        row, = (p.evidence for p in plan.accepted if p.scope.kind == "JOIN_BEVELS" and p.evidence)
+        assert row == ("chain:e14", "chain:e13", "chain:e6", "chain:e10")
+
+
+def test_a_full_turn_of_corners_is_room_enough():
+    """A sheet folded along a line through the bent junction. Whichever rail is cut, a whole turn lies sewn round one
+    corner of the junction at least, and it has a place there: the sheet is flat."""
+    fold = {(x, y): (.5 * (x + y), .5 * (x - y)) for x in range(4) for y in range(x)}
+    ctx, binding = _cross(places=tuple((f"v{x}_{y}", (m + d * cos(.5), m - d * cos(.5), sqrt(2.) * d * sin(.5)))
+                                       for (x, y), (m, d) in fold.items()))
+    contacts = {c.sides[0].use.chain_id for c in binding.contacts}
+    for cut in (cut for strip in binding.strips for cut in _rails(strip)):
+        _, decisions = _planned(ctx, binding, cut)
+        sewn, = contacts & _sewn(decisions)
+        assert not decisions[sewn].overlap_checked  # no frame: the corners answer
+        assert not any(decisions[k].reason == STITCH_NO_ROOM_REASON for k in contacts)
+
+
+@pytest.mark.parametrize("at_contact", [False, True], ids=("rail", "contact"))
+def test_only_what_ends_at_a_junction_of_the_cut_strip_may_lie_apart(at_contact):
+    """The plan of one cut on the cube, with one strip or junction unsewn by hand. A junction sewn twice is refused.
+    Beside a cut contact only its junction may."""
+    ctx, binding = _cubed()
+    end = binding.strips[0].start[0]
+    plan, _ = _planned(ctx, binding, {end.use.chain_id} if at_contact else _rails(binding.strips[0])[0])
     sewn = plan.topology.stitched_chain_ids
     joined = {d.chain_id for d in plan.context.filter_snapshot.directives if d.kind is SeamDirectiveKind.JOIN}
     nodes = {s.patch.id: {end[0].opposite.patch_id for end in (s.start, s.end)} for s in binding.strips}
@@ -853,7 +904,7 @@ def test_only_what_ends_at_a_junction_of_the_cut_strip_may_lie_apart():
     seams = {s.patch.id: set().union(*_rails(s)) for s in binding.strips}
     contacts = {p.id: {c.sides[0].use.chain_id for c in binding.contacts if c.sides[0].opposite.patch_id == p.id}
                 for p in binding.junctions}
-    near = nodes[cut] | {p for p, at in nodes.items() if at & nodes[cut]}
+    near = {end.opposite.patch_id} if at_contact else nodes[cut] | {p for p, at in nodes.items() if at & nodes[cut]}
     seen = Counter()
     for patch, chains in (*seams.items(), *contacts.items()):
         unsewn = replace(plan.topology, stitched_chain_ids=sewn - chains)
@@ -867,7 +918,8 @@ def test_only_what_ends_at_a_junction_of_the_cut_strip_may_lie_apart():
             with pytest.raises(ValueError, match=f"^{error}"):
                 check_bevel_joins(unsewn, binding, notes=notes)
         seen[patch in seams, patch in near] += 1
-    assert seen == {(True, True): 5, (True, False): 7, (False, True): 2, (False, False): 6}
+    strips, corners = (0, 1) if at_contact else (5, 2)
+    assert seen == Counter({(True, True): strips, (True, False): 12 - strips, (False, True): corners, (False, False): 8 - corners})
     for chains in contacts.values():
         assert len(chains) == 3 and len(chains & sewn) == 1
         twice = replace(plan.topology, stitched_chain_ids=sewn | {min(chains - sewn)})
@@ -879,33 +931,32 @@ def test_only_what_ends_at_a_junction_of_the_cut_strip_may_lie_apart():
 @pytest.mark.parametrize("inner", [False, True])
 def test_a_cut_of_a_rail_beside_an_inclined_end_keeps_the_plan_but_for_two(side, inner):
     """A strip cut off the floor or the top leaves its two junctions to bent strips on their own. Layer 5 does not sew
-    a flat junction to those. Stated limit: a strip cut off so that only the detached end holds it goes with that end,
-    and the belt cut is refused."""
+    a flat junction to those, and the next contact takes it. Stated limit: a strip cut off so that only the detached end
+    holds it goes with that end, and the belt cut is refused."""
     ctx, binding = _curved_input(side=side, inner=inner)
     own = _planned(ctx, binding)[0].belt.members
     names = {p.id: p.source_face_ids[0] for p in ctx.topology_snapshot.patches.values()}
     assert {names[p] for p in own} == {"base01", "strip010", "strip011"}
-    belts, planned, loose, refused = 0, 0, set(), set()
+    belts, planned, later, refused = 0, 0, set(), set()
+    contacts = {c.sides[0].use.chain_id for c in binding.contacts}
     for strip in binding.strips:
-        ends = {end[0].opposite.patch_id for end in (strip.start, strip.end)}
         for cut, rail in zip(_rails(strip), (strip.rail_a, strip.rail_b)):
             key = names[strip.patch.id], names[rail[0].opposite.patch_id]
             try:
-                plan, _ = _planned(ctx, binding, cut)
+                plan, decisions = _planned(ctx, binding, cut)
             except ValueError as exc:
                 assert str(exc) == "BELT_CUT_CLUSTER_CHANGED"
                 refused.add(key)
                 continue
             planned += 1
-            if _apart(plan):
-                loose.add(key)
-                notes = [note.split() for note in _apart(plan)]
-                assert {patch for _, patch, _, _ in notes} == ends and len(notes) == 2
-                assert {outcome for *_, outcome in notes} == {"FRAME_BARRIER"}
+            assert not _apart(plan)
+            if tried := [d for k, d in decisions.items() if k in contacts and d.outcome is StitchOutcome.FRAME_BARRIER]:
+                later.add(key)
+                assert len(tried) == 2
             if plan.belt:
                 belts += 1
                 assert plan.belt.members == own
-    assert loose == {("strip200", "base20"), ("strip210", "base21")}
+    assert later == {("strip200", "base20"), ("strip210", "base21")}
     assert refused == {("strip201", "base20"), ("strip211", "base21")}
     assert (planned, belts) == (22, 14)
 
@@ -974,22 +1025,42 @@ def test_a_cut_at_every_upright_strip_is_planned(mesh):
             assert others <= _sewn(decisions) and not _apart(plan)
 
 
-def test_a_cut_of_a_free_end_is_kept_and_a_cut_of_a_contact_or_by_another_rule_is_refused():
+def test_a_cut_of_a_free_end_or_a_contact_is_kept_and_a_cut_by_another_rule_is_refused():
     ctx, cross = _cross()
     binding = BevelBinding((cross.strips[0],), (), ())
     own, asked = (plan_bevel_joins(c, binding).filter_snapshot for c in (ctx, _asked(ctx, ["chain:e6"])))
     assert [d.chain_id for d in asked.directives if d.by_user] == ["chain:e6"]
     assert {d.seam: d.kind for d in asked.directives} == {d.seam: d.kind for d in own.directives}
     assert {d for d in own.directives if d.chain_id != "chain:e6"} < set(asked.directives)
-    refused = Counter()
+    refused = 0
     for ctx, binding in ((ctx, cross), _cubed()):
         contacts = [c.sides[0].use.chain_id for c in binding.contacts]
         rails = [k for strip in binding.strips for rail in _rails(strip) for k in rail]
-        for rule, k in [*product([RULE_USER_CUT], contacts), *product(["user"], contacts + rails)]:
+        for k in contacts + rails:
             with pytest.raises(ValueError, match=f"^BEVEL_JOIN_CONFLICT {k}$"):
-                plan_bevel_joins(_asked(ctx, [k], rule), binding)
-            refused[rule] += 1
-    assert refused == {RULE_USER_CUT: 4 + 24, "user": 12 + 48}
+                plan_bevel_joins(_asked(ctx, [k], "user"), binding)
+            refused += 1
+    assert refused == 12 + 48
+
+
+@pytest.mark.parametrize("make", [_cross, _cubed], ids=("one junction", "cube"))
+def test_a_junction_leaves_by_the_contacts_the_user_cut(make):
+    """With one of its contacts cut, or all but one, it lies at another one. With all cut it lies apart, and only then
+    is it named, with no outcome: the plan joins nothing of it. No other seam changes, and no strip is named."""
+    ctx, binding = make()
+    own = _sewn(_planned(ctx, binding)[1])
+    contacts = {c.sides[0].use.chain_id for c in binding.contacts}
+    for i, junction in enumerate(binding.junctions):
+        row = [c.sides[0].use.chain_id for c in binding.contacts if c.junction_index == i]
+        for n in (1, len(row) - 1, len(row)):
+            for cut in combinations(row, n):
+                plan, decisions = _planned(ctx, binding, cut)
+                assert _sewn(decisions) - contacts == own - contacts
+                assert _sewn(decisions) & contacts - {*row} == own & contacts - {*row}
+                assert len(_sewn(decisions) & {*row}) == (n < len(row))
+                assert _apart(plan) == [f"BEVEL_JOIN_APART_BY_USER {junction.id}"] * (n == len(row))
+        with pytest.raises(ValueError, match="^BEVEL_JOIN_JUNCTION"):
+            check_bevel_joins(_without_the_word(plan.topology, row), binding, notes=[])
 
 
 def _orders(source):
