@@ -13,7 +13,6 @@ Rules:
 
 from __future__ import annotations
 
-from collections import Counter
 from collections.abc import Sequence
 from itertools import groupby
 from math import nan, pi
@@ -242,9 +241,10 @@ def _around(
 
 def _holes(
     context: PipelineContext,
-) -> list[tuple[BoundaryLoopId, Vector3, list[tuple[PatchChainId, SourceEdgeId, Vector3, bool]]]]:
+) -> list[tuple[BoundaryLoopId, Vector3, list[tuple[PatchChainId, SourceEdgeId, Vector3 | None, bool]]]]:
     """The holes of the patches: the outline, the area it goes around, and its edges with the normal of the surface there and
-    whether it lies across the hole. It goes along a window whose reveals are one patch with the wall.
+    whether it lies across the hole. It goes along a window whose reveals are one patch with the wall. Beside a face without
+    area there is no normal.
 
     On the surface an outer outline turns once with its walk, a hole once against it, both rims of a belt not at all, wherever
     the patch goes around a house: a hole turns half a round less than the widest outline, and than a rim.
@@ -259,9 +259,9 @@ def _holes(
         for loop, turn in turns.items():
             area = polyline_chord_area_vector(loop_points(context, topology.loops[loop]))
             if area and turn < max(0., *turns.values()) - pi:
-                holes.append((loop, area, [
-                    (use, segment.source_edge_id, normal, _through(normal, area)[1] is False)
-                    for use, segment, _, normal in edges[loop] if normal and segment.source_edge_id not in flat]))
+                sides = [(use, segment.source_edge_id, None if segment.source_edge_id in flat else normal)
+                         for use, segment, _, normal in edges[loop]]
+                holes.append((loop, area, [(*side, bool(side[2]) and _through(side[2], area)[1] is False) for side in sides]))
     return holes
 
 
@@ -325,7 +325,7 @@ def reveals(
     for loop, area, edges in _holes(context):
         wall, met, near, opening, goes_on = topology.loops[loop].patch_id, {}, set(), False, False
         aside = _lean(_turned(area, rows))[0] is RunCornerKind.RIGHT
-        for use, edge, normal, across in edges if wall not in bevels else ():
+        for use, edge, normal, across in (side for side in edges if side[2] and wall not in bevels):
             fold, _, other, _ = over.get((use, edge), (None, None, None, None))
             near.update((other.patch_id,) if other else ())
             if not across:  # the wall itself goes into the opening
@@ -338,15 +338,16 @@ def reveals(
         lining = [patch for patch in met if patch not in closed]
         found.update(dict.fromkeys(lining))
         if lining:
-            walls.append((wall, frozenset(lining)))
+            walls.append((loop, area, frozenset(lining)))
         elif goes_on or opening and (not met or any(goes_in(patch, area) for patch in met)):
             (joined if met or goes_on else bare).append({wall, *met})
-    openings = []  # the holes that share a reveal: one window from both sides, or two of them over one sill
+    openings = []  # the holes that share a reveal: one window from both sides of the wall, or several over one sill
     for hole in walls:
-        same = [group for group in openings if any(hole[1] & lining for _, lining in group)]
+        same = [group for group in openings if any(hole[-1] & lining for *_, lining in group)]
         openings = [group for group in openings if group not in same] + [{hole}.union(*same)]
     return (tuple(topology.patches[patch] for patch in found),
-            sum(max(Counter(wall for wall, _ in group).values()) for group in openings),
+            # The windows of a group: the most holes that look one way, the others are their other ends.
+            sum(max(sum(_through(side, area)[1] is True for _, side, _ in group) for _, area, _ in group) for group in openings),
             *(sum(found.keys().isdisjoint(met) for met in part) for part in (bare, joined)))
 
 

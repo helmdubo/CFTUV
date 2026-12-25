@@ -12,6 +12,7 @@ Rules:
 
 from collections import Counter, defaultdict
 from dataclasses import replace
+from itertools import product
 from math import asin, atan, atan2, cos, degrees, hypot, pi, radians, sin, sqrt, tan
 
 import pytest
@@ -958,23 +959,47 @@ def test_a_thick_wall_may_be_one_patch_around_its_end(lining, labels):
     assert _revealed(source, names_) == (labels, 1, 0, 0)
 
 
-def _mullion():
-    """A thick wall of blocks; a mullion stands in the front half of its window: from behind the two openings are one hole."""
-    lines = (0., 1., 1.9, 2.1, 3., 4.), (0., .3, .5), (0., 1., 2., 3.)
-    full = [(x, y, z) for x in range(5) for y in range(2) for z in range(3) if z != 1 or x in (0, 4) or (x, y) == (2, 0)]
-    names = {1: ("wall", "post", "back"), 2: ("foot", "sill", "head", "top"), 0: ("end", "left", "post", "post", "right", "end")}
+def _blocks(lines, gaps, label):
+    """A wall of blocks between these lines, all but those in the gaps. `label` is given the axis, the line and the block."""
+    full = [cell for cell in product(*(range(len(line) - 1) for line in lines)) if cell not in gaps]
     faces = []
-    for cell, axis, step in ((c, a, k) for c in full for a in range(3) for k in (0, 1)):
+    for cell, axis, step in product(full, range(3), (0, 1)):
         if tuple(c + (2 * step - 1) * (i == axis) for i, c in enumerate(cell)) not in full:
             a, b = (axis + 1) % 3, (axis + 2) % 3
             corner = lambda u, v: tuple(lines[i][cell[i] + {axis: step, a: u, b: v}[i]] for i in range(3))
-            label = names[axis][cell[axis] + step] + (str(cell[0] + step) if axis == 0 else "")
-            faces.append(([corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1)][::2 * step - 1], label))
+            faces.append(([corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1)][::2 * step - 1], label(axis, cell[axis] + step, cell)))
     return _named(faces)
 
 
+def _mullion(relabel=lambda name: name, cut=False):
+    """A window with a mullion in the front half of the wall: from behind the two openings are one hole. cut: a seam of the
+    front runs down the mullion."""
+    names = {1: ("wall", "post", "back"), 2: ("foot", "sill", "head", "top"), 0: ("end", "left", "post", "", "post", "right", "end")}
+    gaps = {(x, y, 1) for x in range(1, 5) for y in (0, 1) if y or x in (1, 4)}
+    return _blocks(((0., 1., 1.9, 2., 2.1, 3., 4.), (0., .3, .5), (0., 1., 2., 3.)), gaps, lambda axis, line, cell: relabel(
+        names[axis][line] + (str(line) if axis == 0 else "") + (" cut" if cut and (axis, line) == (1, 0) and cell[0] > 2 else "")))
+
+
 def test_a_mullion_makes_two_openings_with_one_sill():
-    assert _revealed(*_mullion()) == (["head", "left1", "post2", "post3", "right4", "sill"], 2, 0, 0)
+    lining = ["head", "left1", "post2", "post4", "right5", "sill"]
+    assert _revealed(*_mullion()) == (lining, 2, 0, 0)
+    # A hole is an outline: neither one patch of reveals nor a wall that is one patch from both sides makes one of the two.
+    ring, belt = dict.fromkeys(lining, "ring"), dict.fromkeys(("wall", "back", "end0", "end6"), "belt")
+    assert _revealed(*_mullion(lambda name: ring.get(name, name))) == (RING, 2, 0, 0)
+    assert _revealed(*_mullion(lambda name: belt.get(name, name))) == (lining, 2, 0, 0)
+    assert _revealed(*_mullion(lambda name: {**ring, **belt}.get(name, name))) == (RING, 2, 0, 0)
+    for cut in (_mullion(cut=True), _mullion(lambda name: ring.get(name, name), cut=True)):  # two walls in front, one behind
+        assert _revealed(*cut)[1:] == (2, 0, 0)
+
+
+def test_a_rebate_over_one_sill_is_one_window():
+    # The sill is flush through the wall, the rebate goes around the other three sides, in front or behind.
+    xs, zs = (0., 1., 1.2, 2.8, 3., 4.), (0., 1., 2., 2.2, 3.)
+    for front in (0, 1):
+        gaps = {(2, 1 - front, 1)} | {(x, front, z) for x in (1, 2, 3) for z in (1, 2)}
+        label = lambda axis, line, cell: "sill" if (axis, line) == (2, 1) else "xyz"[axis] + str(line)
+        assert _revealed(*_blocks((xs, (0., .2, .5), zs), gaps, label)) == (["sill", "x1", "x2", "x3", "x4", "z2", "z3"], 1, 0, 0)
+
 
 
 def test_a_face_without_area_at_the_sill_decides_nothing():
@@ -1156,6 +1181,28 @@ def test_the_free_edges_of_an_opening_are_told_from_the_outline_of_its_wall(lini
         rims, stays = _openings(source)
         assert (len(rims), len(stays)) == (6, 14)
         assert all(1e-6 < x < 4. - 1e-6 and 1e-6 < y * s + z * c < 3. - 1e-6 for edge in rims for x, y, z in edge)
+
+
+def test_an_edge_beside_a_face_without_area_belongs_to_the_opening_too():
+    cell = [(0., 0., 1.), (1., 0., 1.), (1., 0., 2.), (0., 0., 2.)]  # left of the window: a triangle closes the gap beside it
+    faces = [face for face in FRONT if {*face[0]} != {*cell}]
+    assert len(faces) == len(FRONT) - 1
+    faces += [([*cell[:2], (1., 0., 1.5), *cell[2:]], "wall"), ([(1., 0., 1.), (1., 0., 2.), (1., 0., 1.5)], "wall")]
+    for angle in (0., 37.):
+        source, names_ = _named(faces)
+        rims, stays = _openings(moved(source, angle))
+        assert (len(rims), len(stays)) == (6, 14)
+        assert _revealed(moved(source, angle), names_, [turned(axis, angle) for axis in SCENE]) == ([], 0, 1, 0)
+
+
+@pytest.mark.parametrize("top,tall,rims", ((3.5, 3., 0), (2., 1., 4)), ids=("a chimney", "a skirt of a roof"))
+def test_the_narrow_rim_of_a_belt_is_a_hole_once_the_belt_leans_far(top, tall, rims):
+    # A limit of DD-59: a hole in a level roof, a skirt with an open top and a pipe are one shape, more or less steep.
+    square = lambda side, z: [(x * side / 2., y * side / 2., z) for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+    low, high = square(4., 0.), square(top, tall)
+    belt = [([low[i], low[(i + 1) % 4], high[(i + 1) % 4], high[i]], "wall") for i in range(4)]
+    opening, stays = _openings(_named(belt)[0])
+    assert (len(opening), len(stays)) == (rims, 8 - rims) and all(z == tall for edge in opening for *_, z in edge)
 
 
 def test_the_rims_of_the_walls_around_a_house_are_no_openings():
