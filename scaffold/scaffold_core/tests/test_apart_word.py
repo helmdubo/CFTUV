@@ -23,7 +23,9 @@ from scaffold_core.layer_0_source.marks import SourceFaceStrength, SourceMark, S
 from scaffold_core.layer_2_geometry.measures import cross, dot, normalize, subtract
 from scaffold_core.layer_5_runtime.islands import StitchOutcome
 from scaffold_core.pipeline.bevel_binding import bind_bevels
+from scaffold_core.pipeline.display.uv_graph import build_uv_graph
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
+from scaffold_core.pipeline.quilt_plan import solve_quilts
 from scaffold_core.pipeline.wall_cut import plan_wall_cut
 from scaffold_core.tests.fixtures.capped_prism import (
     make_capped_decagon_prism_odd_strips_source, make_capped_square_prism_all_seams_source,
@@ -479,6 +481,22 @@ def test_a_junction_beside_a_detached_patch_lies_where_there_is_room(make, count
             assert len(named) == (kind != "plain") + sum(junction.id in named for junction in plan.binding.junctions
                                                          if junction.source_face_ids != patch.source_face_ids)
     assert seen == {key: 3 * n for key, n in count.items()}
+
+
+@pytest.mark.parametrize("make, detached, states", [
+    (lambda: _bent_window("1"), "base10", {"SUPERSEDED": 4 + 2}),
+    (lambda: (_cube(transform=_inner)[0].source_snapshot, FROM_SEAMS), "strip011", {"REJECTED": 2, "PARTIAL": 2}),
+], ids=("sewn by a later contact", "lies apart"))
+def test_the_graph_refuses_only_the_junction_that_lies_apart(make, detached, states):
+    """Four junctions hang by a later contact: they ask for the first one no more, nor do the two strips it belongs to.
+    Two junctions without a place: each is refused, and the strip of its first contact got its rails alone."""
+    source, roles = make()
+    plan = _planned(*_bevelled(_word(source, {detached: 1}), UP, roles))
+    graph = build_uv_graph(plan.context, plan.binding, solve_quilts(plan, structural_rows=True)[0], quilt_plan=plan)
+    contacts = {c.sides[0].use.chain_id for c in plan.binding.contacts}
+    joins = [n for n in graph["nodes"] if n["attrs"].get("proposal") == "JOIN_BEVELS"]
+    assert Counter(n["state"] for n in joins if n["attrs"]["decision"]["missing"]
+                   and contacts.issuperset(n["attrs"]["decision"]["missing"])) == states
 
 
 def test_a_wall_comes_off_with_its_bevels_and_all_the_strips_leave_the_junctions():

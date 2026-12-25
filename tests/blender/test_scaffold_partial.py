@@ -4,7 +4,9 @@ On the working map the previous map is the map itself: a bad quilt keeps its cor
 
 from array import array
 from collections import Counter
+import contextlib
 from dataclasses import replace
+from math import cos, pi, sin
 from pathlib import Path
 import random
 import re
@@ -437,23 +439,13 @@ def two_cuts_at_an_inner_corner():
             assert not seen["over"] and "BROKEN" not in seen["report"][0]
 
 
-def _bevelled_window(corners):
-    """A wall with an opening, its edges bevelled by Blender: a strip of two faces at each edge, three faces where three
-    meet. At this many corners of the opening a seam goes to the rim: at one the wall stays whole, at four it is cut.
-    Beside the mesh the roles of its bevels, by the strength that Blender gave their faces."""
-    rings = ((0., 0.), (4., 0.), (4., 3.), (0., 3.)), ((1.2, .9), (2.6, .9), (2.6, 2.1), (1.2, 2.1))
-    bm = bmesh.new()
-    front, back = ([[bm.verts.new((x, y, z)) for x, z in ring] for ring in rings] for y in (0., .6))
-    for i, j in zip(range(4), (1, 2, 3, 0)):
-        for ring in ((front[0][i], front[0][j], front[1][j], front[1][i]), (back[0][j], back[0][i], back[1][i], back[1][j]),
-                     (front[0][j], front[0][i], back[0][i], back[0][j]), (front[1][i], front[1][j], back[1][j], back[1][i])):
-            bm.faces.new(ring)
-    for i in range(corners):
-        bm.edges.get((front[0][i], front[1][i])).seam = True
+def _bevelled(bm, width, segments, profile):
+    """The sharp edges bevelled by Blender. Beside the mesh the roles of its bevels, by the strength that Blender gave
+    their faces."""
     bm.normal_update()
     strength = bm.faces.layers.int.new("__mod_weightednormals_faceweight")
-    bmesh.ops.bevel(bm, geom=[e for e in bm.edges if e.calc_face_angle() > 1.], offset=.1, segments=2, profile=.5, affect="EDGES",
-                    face_strength_mode="ALL")
+    bmesh.ops.bevel(bm, geom=[e for e in bm.edges if e.calc_face_angle() > 1.], offset=width, segments=segments, profile=profile,
+                    affect="EDGES", face_strength_mode="ALL")
     for items in (bm.verts, bm.edges, bm.faces):
         items.index_update()
     groups = {0: [], -16384: []}  # the strips and the junctions
@@ -472,15 +464,37 @@ def _bevelled_window(corners):
         ends = [(j, tuple(e.index for e, f in rim.items() if f in node)) for j, node in enumerate(nodes) if node & {*rim.values()}]
         contacts += [(i, j, edges) for j, edges in ends]
         rails.append(("OPEN", *((e.index,) for e, f in rim.items() if not any(f in node for node in nodes)), *(edges for _, edges in ends)))
-    mesh = bpy.data.meshes.new("window")
+    mesh = bpy.data.meshes.new("bevelled")
     bm.to_mesh(mesh)
     bm.free()
-    obj = bpy.data.objects.new("window", mesh)
+    obj = bpy.data.objects.new("bevelled", mesh)
     bpy.context.collection.objects.link(obj)
     split = bf.BevelSplitV1(frozenset().union(*strips), frozenset().union(*nodes), frozenset(), bf.BEVEL_SELECT_FACE_STRENGTH, (),
                             bf.BevelTopology(tuple(strips), tuple(nodes), tuple(contacts), (), tuple(rails)))
     return mesh, bevel_native.WholeMeshRoles(split, frozenset(e for _, a, b, *_ in rails for e in a + b),
                                              frozenset(e for *_, edges in contacts for e in edges), frozenset(), split.source, {})
+
+
+def _bevelled_window(corners):
+    """A wall with an opening: a strip of two faces at each edge, three faces where three meet. At this many corners of
+    the opening a seam goes to the rim: at one the wall stays whole, at four it is cut."""
+    rings = ((0., 0.), (4., 0.), (4., 3.), (0., 3.)), ((1.2, .9), (2.6, .9), (2.6, 2.1), (1.2, 2.1))
+    bm = bmesh.new()
+    front, back = ([[bm.verts.new((x, y, z)) for x, z in ring] for ring in rings] for y in (0., .6))
+    for i, j in zip(range(4), (1, 2, 3, 0)):
+        for ring in ((front[0][i], front[0][j], front[1][j], front[1][i]), (back[0][j], back[0][i], back[1][i], back[1][j]),
+                     (front[0][j], front[0][i], back[0][i], back[0][j]), (front[1][i], front[1][j], back[1][j], back[1][i])):
+            bm.faces.new(ring)
+    for i in range(corners):
+        bm.edges.get((front[0][i], front[1][i])).seam = True
+    return _bevelled(bm, .1, 2, .5)
+
+
+def _press_apart(mesh, faces):
+    word = mesh.attributes.new("scaffold_apart", "INT", "FACE").data
+    for face in faces:
+        word[int(face[1:])].value = 1
+    return _press(mesh)
 
 
 def every_patch_off_its_bevels():
@@ -500,12 +514,37 @@ def every_patch_off_its_bevels():
             assert len(patches) == count and len(bevels) == strips + strips * 2 // 3
             for faces in patches:
                 obj.data = mesh.copy()
-                word = obj.data.attributes.new("scaffold_apart", "INT", "FACE").data
-                for face in faces:
-                    word[int(face[1:])].value = 1
-                seen = _press(obj.data)
+                seen = _press_apart(obj.data, faces)
                 _roomy(seen, strips)
                 assert seen["owners"].count(seen["owners"][int(faces[0][1:])]) == len(faces)
+
+
+def known_limit_of_a_rounded_junction():
+    """Stated limit (G0 DD-55), not the wanted answer: the corners of a junction are read in space, and a rounded one
+    takes less on the sheet. With the roof of a hexagonal prism off, five of its junctions lie apart, by name, and all of
+    them have room: sewn without a look at the corners they cover nothing. At a round profile none falls."""
+    islands = sys.modules[op.bridge._scaffold(bevels=True).rigidity.__module__]
+    for profile, fallen in ((.7, 5), (.5, 0)):
+        bm = bmesh.new()
+        low, high = ([bm.verts.new((2. * cos(pi * (i + .5) / 3), 2. * sin(pi * (i + .5) / 3), z)) for i in range(6)] for z in (0., 1.6))
+        for ring in (low[::-1], high, *((low[i - 1], low[i], high[i], high[i - 1]) for i in range(6))):
+            bm.faces.new(ring)
+        mesh, roles = _bevelled(bm, .12, 3, profile)
+        roof = [f"f{p.index}" for p in mesh.polygons if p.normal.z > .999]
+        assert len(roof) == 1
+        for looked in (True, False):
+            obj = bpy.data.objects.new("prism", mesh.copy())
+            bpy.context.collection.objects.link(obj)
+            bpy.context.view_layer.objects.active = obj
+            with patch.object(bevel_native, "whole_mesh_roles", return_value=roles):
+                with contextlib.nullcontext() if looked else patch.object(islands, "_room", return_value=True):
+                    seen = _press_apart(obj.data, roof)
+            plan, (text, _) = seen["plan"], seen["report"]
+            sewn = Counter(c.junction_index for c in plan.binding.contacts if c.sides[0].use.chain_id in plan.topology.stitched_chain_ids)
+            apart = {j.id for i, j in enumerate(plan.binding.junctions) if not sewn[i]}
+            assert (len(plan.binding.junctions), len(apart)) == (12, fallen * looked) and max(sewn.values()) == 1, (profile, looked, apart)
+            assert {n.split()[1] for n in plan.notes if n.startswith("BEVEL_JOIN_APART_BY_USER ")} == apart
+            assert ("Bevels beside a cut lie apart: " in text) == bool(apart) and "BROKEN" not in text and not seen["over"], text
 
 
 def run():
@@ -517,6 +556,7 @@ def run():
     lone_box()
     two_cuts_at_an_inner_corner()
     every_patch_off_its_bevels()
+    known_limit_of_a_rounded_junction()
     print("PARTIAL_OK")
 
 

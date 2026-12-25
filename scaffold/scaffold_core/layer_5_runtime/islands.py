@@ -17,8 +17,9 @@ Rules:
 - An island is a quilt: the patches that lie together in UV, known as data
   before any unwrap. The over filter of user options (scaffold_core
   user_filters, plan Slice AH) reaches it only through SeamDirectives: a
-  SPLIT stays open. JOIN is ordered last, longest first. A flexible side
-  can attach without an angle proof. A JOIN cannot discard a placement.
+  SPLIT stays open, but for a leaf. JOIN is ordered last, longest first. A
+  flexible side can attach without an angle proof. A JOIN cannot discard a
+  placement.
 - A leaf hangs by one seam of several. It is sewn after the closures, when
   all that surrounds it is known, by the first of its seams that fits.
 - The UV cut set (uv_cut_chain_ids) is every Chain whose source edges are
