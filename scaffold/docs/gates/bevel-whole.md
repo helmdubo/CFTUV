@@ -54,12 +54,19 @@ U после этого Seam Bevel даёт 306 квилтов и один `BROK
       Потом удалить поиск из `cftuv/bevel_faces.py` (≈ 660 строк из 1204) и `cftuv/bevel_seed.py` (≈ 200 из 276): константы, классы данных и тексты остаются. Отдельным коммитом; срез можно сдать отдельным PR.
       **Итог:** в `tests.rs` 40 тестов вместо 14; куда лёг каждый случай — `D:/CFTUV-work/bevels/whole/s4.md`. `bevel_faces.py` 1204 → 280 строк, `bevel_seed.py` удалён.
       Шумная стена держится точнее: выделены ровно грани фаски во всех 12 случаях; Python-поиск терял до 1,3 %.
+- [x] **S5 После аудита кода.** `bevel/topology.rs`, `pipeline/selection.py`, `cftuv/scaffold_corners.py`, `cftuv/bevel_native.py`.
+      Шов между двумя кусками полосы — граница обоих (`boundary` режима `PATCHES`): непрочитанный кусок отпадает один, соседние полосы получают там свободный торец. Прочитанные торец в торец — одна группа.
+      Приёмка: два дома в одном меше, шов по фаскам второго; короткий кусок 28 полос из 32 и 16 узлов, `BRANCHED` 31 из 32, торец в бок без узла 20 из 21; у целого дома всегда 12 полос, U без `BROKEN`.
+      Проём, в который упёрлась граница фаски, находится и по швам одного художника, если стена где-то на краю дыры смотрит прямо из неё. Иначе за проём сошёл бы весь край карниза `lod00`.
+      Приёмка: 138 рёбер двух проёмов на `ext_decor_bottom_lod_00` в обеих сценах, `lod00`, `Main_wall.001` и `2.002` без изменений; наклонный карниз с фасками на углах — не проём.
+      Предел: Reveals такое окно с откосами не видит (построено: 0 вместо 1), как и main при прочитанной фаске; на мешах сцен потерянных откосов 0.
 
 ## Добавка к DD-54 и DD-59 (вносит координатор, G0 v1.71)
 
 DD-54: A strip does not run on over a seam of the artist that parts it: there are two strips, one on each side. They may meet end to end: the seam between them stays a cut, no junction stands there, and both are taken or refused together.
 A ring with one seam and a strip whose seam does not reach across stay one strip and are refused. Decals read the strip on over the seam.
 DD-59: The free end of a strip is a seam as any other; the seam of two strips end to end is a part of the bevels and no corner.
+После аудита кода, предложение к DD-59: Borders finds an opening that a border laid around a bevel runs into by the seams of the user alone, where the wall looks straight out of it. Reveals does not.
 
 ## Проверка гейта
 
@@ -71,6 +78,6 @@ DD-59: The free end of a strip is a seam as any other; the seam of two strips en
 Меняет разбиение и для декалей: один аудит спеки после S0, один аудит кода. Спека: «начинать после правок», пять Blocker внесены; отчёт — `D:/CFTUV-work/bevels/whole-audit/spec_audit.md`.
 Ожидания тестов: по трём Blender-тестам «ослабление обосновано», рядом с `_artist_cut` нужен шов поперёк, который привязывается.
 `test_one_connected_role_cannot_be_split_across_an_internal_seam`: обосновано, если вторая половина станет положительной (2 полосы, 0 контактов, шов — разрез) и рядом торец в бок отказывает.
-Код: —
+Код: «сливать после правок», один Blocker (S5); отчёт — `D:/CFTUV-work/bevels/whole-code-audit/audit.md`.
 
 ## Стоп

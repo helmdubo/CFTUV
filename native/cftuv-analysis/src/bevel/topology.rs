@@ -59,6 +59,11 @@ pub(super) fn build(
     let mut interrupted = Vec::new();
     for (&e, faces) in &mesh.table {
         let &[a, b] = faces.as_slice() else { continue };
+        // Only a seam of the artist parts two pieces of a strip. It is a border of both: where
+        // one is not read, the other is still taken, with a free end there.
+        if s.get(&a).zip(s.get(&b)).is_some_and(|(p, q)| p != q) {
+            out.boundary.push(mesh.ids[&e]);
+        }
         for (f, g) in [(a, b), (b, a)] {
             let Some(&strip) = s.get(&f) else { continue };
             if let Some(&node) = j.get(&g) {

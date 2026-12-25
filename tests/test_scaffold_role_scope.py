@@ -251,6 +251,45 @@ def test_incomplete_native_network_can_only_be_extended_on_its_same_original_rol
     api.passes.run_pass_0.assert_called_once()
 
 
+def test_a_rust_module_older_than_the_addon_is_named_in_one_way(monkeypatch):
+    """Blender keeps the module it loaded at its start, so a new add-on can meet an old one until the restart."""
+    import numpy as np
+
+    old = ((0,), (), (), (), (), (), False, ((), (), (), (), ()), "")
+    refusal = "BEVEL_INVALID_REQUEST"
+
+    def native(data, mode, *_):
+        if mode == "PATCHES":
+            raise ValueError(refusal)
+        return old
+
+    monkeypatch.setattr(bevel_native, "_columns", lambda *_: (native, (b"",) * 7, np.zeros(1, np.uint8), b"", None, None))
+    words = "NATIVE_REQUIRED Restart Blender with the updated Rust module$"
+    with pytest.raises(RuntimeError, match="BEVEL_PATCHES_" + words):
+        bevel_native.whole_mesh_roles(NS(mode="OBJECT"))
+    with pytest.raises(RuntimeError, match="BEVEL_TURNS_" + words):
+        bevel_native._decode_roles(old, strip_borders=True)
+    refusal = "BEVEL_NON_MANIFOLD"
+    with pytest.raises(ValueError, match="^BEVEL_NON_MANIFOLD$"):
+        bevel_native.whole_mesh_roles(NS(mode="OBJECT"))
+
+
+@pytest.mark.parametrize("rails", [("BRANCHED", (), (), (), ()), ("OPEN", (1,), (7,), (12,), (13,))], ids=("no quads", "short"))
+def test_a_piece_that_is_not_read_between_two_seams_takes_no_strip_with_it(host, rails):
+    """A short piece can have its sides and its ends the other way round. Its seams are borders, so either strip stands alone."""
+    uv, ctx, roles, read = host
+    mesh = ctx.active_object.data
+    mesh.polygons.append(NS(loop_indices=range(len(mesh.loops), len(mesh.loops) + 4)))
+    mesh.loops.extend(NS(edge_index=e) for e in (1, 12, 7, 13))
+    t = roles.split.topology
+    t = replace(t, chains=(*t.chains, frozenset({5})), rails=(*t.rails, rails))
+    split = replace(roles.split, strip=roles.split.strip | {5}, topology=t)
+    read.return_value = replace(roles, split=split, boundary=roles.boundary | {12, 13})
+    part, inferred, _ = uv.with_bevel_roles(ctx, lambda *args: args)
+    assert (part.split.strip, part.split.node, inferred) == ({0, 2}, {1, 3}, True)
+    assert part.split.topology.rails == t.rails[:2] and part.boundary == roles.boundary
+
+
 def test_disconnected_ambiguity_and_branch_keep_the_independent_rail(host):
     uv, ctx, roles, read = host
     t = roles.split.topology

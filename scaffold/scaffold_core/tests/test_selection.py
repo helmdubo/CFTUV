@@ -1237,6 +1237,46 @@ def test_the_narrow_rim_of_a_belt_is_a_hole_once_the_belt_leans_far(top, tall, r
     assert (len(opening), len(stays)) == (rims, 8 - rims) and all(z == tall for edge in opening for *_, z in edge)
 
 
+def _strips(faces, rails):
+    """The mesh without the strips, with the borders around them, and these bound. rails: the places of (rail, rail, start, end)."""
+    source, names_ = _named(faces)
+    at = {frozenset(source.vertices[v].position for v in edge.vertex_ids): key for key, edge in source.edges.items()}
+    row = lambda places: tuple(at[frozenset(pair)] for pair in zip(places, places[1:]))
+    context, plain = _read(source), _read(_named([(face, "wall" if label in rails else label) for face, label in faces])[0])
+    assert plain.source_snapshot.edges.keys() == source.edges.keys()
+    return plain, context, bind_bevels(
+        context, strips=tuple(frozenset(f for f, label in names_.items() if label == name) for name in rails), junctions=(),
+        contacts=(), rails=tuple(("OPEN", *map(row, sides)) for sides in rails.values()))
+
+
+@pytest.mark.parametrize("lining", ([], _lining(), _lining("ring")), ids=("none", "four sides", "one ring"))
+def test_a_border_laid_around_a_bevel_does_not_hide_the_opening_it_runs_into(lining):
+    """The strip goes from the window to the end of the wall: with its borders no patch goes around the window."""
+    x, y, z = XS[:2], 0., ZS[1:3]
+    cell = {(a, y, b) for a in x for b in z}
+    faces = [(face, "strip" if {*map(tuple, face)} == cell else label) for face, label in FRONT + lining]
+    low, high, end, rim = [(a, y, z[0]) for a in x], [(a, y, z[1]) for a in x], [(x[0], y, b) for b in z], [(x[1], y, b) for b in z]
+    plain, context, binding = _strips(faces, {"strip": (low, high, end, rim)})
+    assert len(binding.strips) == 1 and opening_edges(context, SCENE, binding) == set()
+    edges = opening_edges(context, SCENE, binding, plain)
+    free = {edge for *_, edge in free_borders(context, SCENE)}
+    assert len(edges & free) == 6 and edges == opening_edges(plain, SCENE)
+
+
+def test_an_outline_over_the_bevels_is_no_opening_without_them():
+    """A cornice that leans out, its corners cut by bevels: with the bevels each wall has an outline of its own. Without them
+    the narrow rim is a hole, the limit above, but not one in a flat wall."""
+    ring = lambda side, z: [(x * side, y * side, z) for x, y in (
+        (-.9, -1), (.9, -1), (1, -.9), (1, .9), (.9, 1), (-.9, 1), (-1, .9), (-1, -.9))]
+    low, high = ring(2., 0.), ring(1., 1.)
+    faces = [([low[i], low[(i + 1) % 8], high[(i + 1) % 8], high[i]], f"strip{i}" if i % 2 else f"wall{i}") for i in range(8)]
+    rails = {f"strip{i}": ([low[i], high[i]], [low[(i + 1) % 8], high[(i + 1) % 8]], [low[i], low[(i + 1) % 8]], [high[i], high[(i + 1) % 8]])
+             for i in range(1, 8, 2)}
+    plain, context, binding = _strips([(face, label if label in rails else "wall") for face, label in faces], rails)
+    assert len(binding.strips) == 4 and len(opening_edges(plain, SCENE)) == 8
+    assert opening_edges(context, SCENE, binding) == opening_edges(context, SCENE, binding, plain) == set()
+
+
 def test_the_rims_of_the_walls_around_a_house_are_no_openings():
     for walls, more in ((lambda k: "wall", ()), (lambda k: "wall", CORNER), (lambda k: f"wall{k}", ())):
         rims, stays = _openings(_named([face for face in _house(walls, "gone") if face[1].startswith("wall")], more)[0])
