@@ -152,24 +152,36 @@ def inspect_uncertain(context, graph, lattice: LatticeView | None = None) -> Unc
     return UncertainView(corners, pieces, pairs, links)
 
 
-def inspect_joints(context, assembly, accepted=()) -> tuple[tuple[str, str, str], ...]:
-    """Every seam decision of the accepted plan as the Joints layer draws it: (chain id, style, caption).
+def inspect_joints(context, assembly, accepted=(), across=()) -> tuple[tuple[str, str, tuple, tuple, str], ...]:
+    """Every seam decision of the accepted plan as the Joints layer draws it: (chain id, style, turns, sides, why).
 
     A seam inside one patch (SEAM_SELF), a mesh border and a Chain of three or more sides have no decision and are
-    not drawn. The caption is the shapes of the two sides (G0 DD-48), which decide nothing, and why it is cut.
+    not drawn. turns: the angle at each edge in radians, convex > 0, None where it is not measured. sides: the shape of
+    each side (G0 DD-48), which decides nothing, and how far its curves turn to the hollow side of the outline of the
+    patch, > 0, and to the bulging one, < 0. why: the reason of a cut.
     A CYCLE is the layout even where the angles refuse it: they count the seams sewn before it (a box corner).
     accepted: the accepted proposals of the quilt plan. An opening of a ring of panels (G0 DD-55, the PANEL_RING
     record) that stays cut reads the one reason of the record, not the outcome the assembly met on it.
+    across: (edge id, turn) at the sides of the accepted bevels, the turn from wall to wall, instead of the one there.
     Limit: under a SPLIT the plan does not ask the paired line proof, so a borderline line reads Must cut there.
     """
+    spans = context.relation_snapshot.patch_chain_spans
+
     def shape(use):
-        kinds = [span.kind for span in context.relation_snapshot.patch_chain_spans.get(use, ())]
+        kinds = [span.kind for span in spans.get(use, ())]
         if PatchChainShapeKind.SURFACE_CURVE in kinds:
             return "curve"
         if not kinds or PatchChainShapeKind.UNRESOLVED in kinds:
             return "unknown"
         return "line" if len(kinds) == 1 else "corners"
 
+    def bends(use):
+        turns = [turn for span in spans.get(use, ()) if span.kind is PatchChainShapeKind.SURFACE_CURVE
+                 for turn, _ in span.measured_turns]
+        return fsum(t for t in turns if t > 0.), fsum(t for t in turns if t < 0.)
+
+    seams = {seam.chain_id: seam for seam in context.relation_snapshot.patch_adjacencies.values()}
+    across = dict(across)
     rings = {chain for p in accepted if p.scope.kind == "PANEL_RING" for chain in p.evidence.openings}
     joints = []
     for d in assembly.decisions:
@@ -177,14 +189,15 @@ def inspect_joints(context, assembly, accepted=()) -> tuple[tuple[str, str, str]
             style, why = "Sewn", ""
         elif (not d.gate_accepted and d.outcome is not StitchOutcome.CYCLE
               and all(isfinite(d.vertex_defects.get(v, nan)) for v in d.gate_vertex_ids)):
-            style, why = "Must cut", " · angles"
+            style, why = "Must cut", "angles"
         elif d.chain_id in rings:
-            style, why = "Cut by layout", " · panel cut off: second frame of the ring"
+            style, why = "Cut by layout", "panel cut off: second frame of the ring"
         elif d.gate_accepted and d.outcome is StitchOutcome.SPLIT:
-            style, why = "Cut by rule", f" · {d.directive.rule}"
+            style, why = "Cut by rule", d.directive.rule
         else:
             named = d.gate_accepted or d.outcome is StitchOutcome.CYCLE
-            reason = d.outcome.value.lower().replace("_", " ") if named else d.gate_reason
-            style, why = "Cut by layout", f" · {reason}"
-        joints.append((d.chain_id, style, f"{shape(d.first_patch_chain_id)} | {shape(d.second_patch_chain_id)}{why}"))
+            style, why = "Cut by layout", d.outcome.value.lower().replace("_", " ") if named else d.gate_reason
+        turns = tuple(across.get(f.source_edge_id, f.signed_angle_radians) for f in seams[d.chain_id].segment_dihedrals)
+        sides = tuple((shape(use), bends(use)) for use in (d.first_patch_chain_id, d.second_patch_chain_id))
+        joints.append((d.chain_id, style, turns, sides, why))
     return tuple(joints)

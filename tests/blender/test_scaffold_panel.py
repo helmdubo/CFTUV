@@ -3,6 +3,7 @@
 import sys
 from dataclasses import replace
 from hashlib import blake2s
+from math import radians
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -302,8 +303,15 @@ def _overlay_joints(overlay, view, obj, toggle):
     assert {frozenset(map(place, pair)) for pair in zip(drawn[::2], drawn[1::2])} == {
         frozenset(place(obj.data.vertices[v].co) for v in e.vertices) for e in obj.data.edges}
     captions = [text for text, _, layers in view.labels if layers == {"Joints"}]
-    assert sorted(captions) == ["line | line"] * 3 + ["line | line · cycle"] + [
-        "line | line · vertical apart from horizontal"] * 8
+    assert sorted(captions) == ["outer 90°"] * 3 + ["outer 90° · cycle"] + ["outer 90° · vertical apart from horizontal"] * 8
+    for turns, said in (((89.7, 90.2), "outer 90°"), ((38., 90., 60.), "outer 38–90°"), ((-90., -20.), "inner 20–90°"),
+                        ((-.4, .4), "flat"), ((0., 12.), "outer 0–12°"), ((-12., 0.), "inner 0–12°"),
+                        ((-20., 10.), "inner 20° to outer 10°"), ((180., -180.), "180°"), ((90., None), "not measured"),
+                        ((), "not measured")):
+        assert overlay._corner([t if t is None else radians(t) for t in turns]) == said
+    for hollow, bulge, said in ((79., 0., "concave"), (79., -.4, "concave"), (0., -79., "convex"), (60., -50., "curve"),
+                                (.4, 0., "curve")):
+        assert overlay._side("curve", (radians(hollow), radians(bulge))) == said
     ui = MagicMock()
     ui.box.return_value = ui.row.return_value = ui.grid_flow.return_value = ui
     overlay.draw_panel(ui, bpy.context)
