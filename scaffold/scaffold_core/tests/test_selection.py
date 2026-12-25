@@ -26,6 +26,7 @@ from scaffold_core.layer_3_relations.model import DihedralKind, RunCornerKind
 from scaffold_core.pipeline.bevel_binding import bevel_transitions, bind_bevels
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features
 from scaffold_core.pipeline.selection import NO_BEVELS, bevel_corners, bevel_turns, face_sides, free_borders, seam_corners
+from scaffold_core.pipeline.selection import reveals
 from scaffold_core.tests.fixtures.bevel_patches import _mesh
 from scaffold_core.tests.fixtures.non_manifold import make_three_quad_non_manifold_source
 from scaffold_core.tests.fixtures.quad_ladders import make_quad_grid_source
@@ -759,6 +760,283 @@ def test_a_free_edge_is_the_side_of_its_face_as_it_stands_in_the_scene(source, s
     assert known == {name: truth[name] for name in known} and len(known) >= 12
 
 
+# --------------------------------------------------------------------------- the reveals of the openings
+
+XS, ZS = (0., 1., 2., 3., 4.), (0., 1., 2., 3.)
+RIM = ((1., 1., "sill"), (2., 1., "sill"), (3., 1., "right"), (3., 2., "head"), (2., 2., "head"), (1., 2., "left"))
+HOLE = ((1, 1), (2, 1))  # the two cells of a wall where its window is
+
+
+def _plane(y, grow=0., hole=HOLE):
+    """The plane of a wall that is seen from -y, and the place of its point (x, z): the hole in it is larger by so much."""
+    grown = {(x, z) for x, z, _ in RIM} if hole else ()
+    return lambda x, z: ((x, y, z) if (x, z) not in grown else (x + (x - 2.) * grow, y, z + (z - 1.5) * grow))
+
+
+def _sheet(label, put=_plane(0.), hole=HOLE, turn=1):
+    return [([put(XS[i], ZS[j]), put(XS[i + 1], ZS[j]), put(XS[i + 1], ZS[j + 1]), put(XS[i], ZS[j + 1])][::turn],
+             label(i) if callable(label) else label) for i in range(4) for j in range(3) if (i, j) not in hole]
+
+
+def _lining(label="{}", rows=(_plane(0.), _plane(.5)), rim=RIM):
+    """The faces around the hole from row to row, away from the viewer; `label` names the four sides or all of them alike."""
+    return [([p(x, z), p(u, w), q(u, w), q(x, z)], label.format(side)) for p, q in zip(rows, rows[1:])
+            for (x, z, side), (u, w, _) in zip(rim, rim[1:] + rim[:1])]
+
+
+def _pane(label, y=0.):
+    return _sheet(label, _plane(y), {(i, j) for i in range(4) for j in range(3)} - set(HOLE))
+
+
+def _named(faces, more=()):
+    """A mesh of faces with labels, a seam wherever two labels meet and at the pairs of places in `more`; the labels by face."""
+    points = {place: f"p{i}" for i, place in enumerate(dict.fromkeys(tuple(p) for face, _ in faces for p in face))}
+    beside = defaultdict(set)
+    cycles = [tuple(points[tuple(p)] for p in face) for face, _ in faces]
+    for cycle, (_, label) in zip(cycles, faces):
+        for pair in zip(cycle, cycle[1:] + cycle[:1]):
+            beside[tuple(sorted(pair))].add(label)
+    seams = {pair for pair, labels in beside.items() if len(labels) > 1} | {tuple(sorted((points[a], points[b]))) for a, b in more}
+    return _mesh("named", {v: k for k, v in points.items()}, cycles, tuple(sorted(seams))), {
+        f"f{i}": label for i, (_, label) in enumerate(faces)}
+
+
+def _revealed(source, labels, to_scene=SCENE, binding=NO_BEVELS):
+    patches, *counts = reveals(_read(source), to_scene, binding)
+    assert len({patch.id for patch in patches}) == len(patches)
+    return sorted({labels[face] for patch in patches for face in patch.source_face_ids}), *counts
+
+
+FOUR, RING = ["head", "left", "right", "sill"], ["ring"]
+FRONT, BACK = _sheet("wall"), _sheet("back", _plane(.5), turn=-1)
+NARROW, WIDE = (_plane(0.), _plane(.5, -.4)), (_plane(0.), _plane(.5, .4))
+STEP = _plane(0.), _plane(.2), _plane(.2, .2), _plane(.5, .2)
+WINDOWS = {  # the faces, the labels of the reveals, the openings with them, without them and where they are not cut off
+    "four sides": (FRONT + _lining(), FOUR, 1, 0, 0), "four sides of a thick wall": (FRONT + _lining() + BACK, FOUR, 1, 0, 0),
+    "one ring": (FRONT + _lining("ring"), RING, 1, 0, 0), "one ring in a thick wall": (FRONT + _lining("ring") + BACK, RING, 1, 0, 0),
+    "splayed, four sides": (FRONT + _lining(rows=NARROW), FOUR, 1, 0, 0), "splayed, one ring": (FRONT + _lining("ring", NARROW), RING, 1, 0, 0),
+    "splayed inwards, one ring": (FRONT + _lining("ring", WIDE), RING, 1, 0, 0),
+    "splayed inwards in a thick wall": (FRONT + _lining("ring", WIDE) + _sheet("back", _plane(.5, .4), turn=-1), RING, 1, 0, 0),
+    "a step in the reveal": (FRONT + _lining("ring", STEP), RING, 1, 0, 0),
+    **{f"a rebate of three rings counts as two, {n}": (_sheet("wall", _plane(0., .2)) + _lining("outer", (_plane(0., .2), _plane(.2, .2)))
+                                         + _lining("step", (_plane(.2, .2), _plane(.2))) + _lining("inner", (_plane(.2), _plane(.5))) + back,
+                                         ["inner", "outer"], 2, 0, 0) for n, back in (("one wall", []), ("both walls", BACK))},
+    "a pane of its own": (FRONT + _lining() + _pane("pane", .5), FOUR, 1, 0, 0),
+    "a bay out of the wall": (FRONT + _lining(rows=(_plane(0.), _plane(-.5))), [], 0, 0, 0),
+    "a flat panel": (FRONT + _pane("panel"), [], 0, 0, 0), "no reveals": (FRONT, [], 0, 1, 0),
+    "a niche in one patch": (FRONT + _lining("niche") + _pane("niche", .5), [], 0, 0, 1),
+    "one patch with the wall behind": (FRONT + _lining("back") + BACK, [], 0, 0, 1),
+    "the sill alone apart from the wall behind": (FRONT + [(f, "sill" if s == "sill" else "back") for f, s in _lining()] + BACK,
+                                                  ["sill"], 1, 0, 0),
+    "the sill alone apart from the wall in front": ([(f, n if n == "sill" else "wall") for f, n in _lining() + FRONT], ["sill"], 1, 0, 0),
+    "a splayed ring in a thin frame": (_lining("frame", (_plane(0., .1), _plane(0.))) + _lining("ring", (_plane(0.), _plane(.5, -.1))),
+                                       RING, 1, 0, 0),
+    "one patch with the wall in front": (_lining("wall") + FRONT + BACK, [], 0, 0, 1),
+    "a raised panel, one patch with its slope": (FRONT + _lining("wall", (_plane(0.), _plane(-.1, -.4)))
+                                                 + [([(x + (2. - x) * .4, -.1, z + (1.5 - z) * .4) for x, _, z in f], n)
+                                                    for f, n in _pane("panel")], [], 0, 0, 1),
+    "a wall cut through its window": (_sheet(lambda i: f"wall{i // 2}") + _lining("ring"), [], 0, 0, 0),
+    "both walls cut through a splayed window": (_sheet(lambda i: f"wall{i // 2}") + _lining("ring", WIDE)
+                                               + _sheet(lambda i: f"back{i // 2}", _plane(.5, .4), turn=-1), [], 0, 0, 1),
+    "a pipe that lies": (_lining("pipe"), [], 0, 0, 0),
+    "one patch with the only wall": (_lining("wall") + FRONT, [], 0, 0, 1),
+    "one patch with the only wall, splayed": (_lining("wall", NARROW) + FRONT, [], 0, 1, 0),  # a hole in what looks as a wall
+    "one patch with the only wall, splayed inwards": (_lining("wall", (_plane(0.), lambda x, z: (x + (x - 2.) * .1, .5, z + (z - 1.5) * .2))) + FRONT,
+                                                     [], 0, 0, 1),
+    "one patch with the only wall, a pane": (_lining("wall") + FRONT + _pane("pane", .5), [], 0, 0, 1),
+    "one patch with a wall that has a bay with a front": (_lining("wall", (_plane(0.), _plane(-.5))) + FRONT + _pane("bay", -.5), [], 0, 0, 0),
+}
+
+
+@pytest.mark.parametrize("faces,labels,openings,bare,joined", WINDOWS.values(), ids=WINDOWS)
+def test_the_reveals_are_what_a_wall_turns_into_at_its_hole(faces, labels, openings, bare, joined):
+    (source, names_), expected = _named(faces), (labels, openings, bare, joined)
+    assert _revealed(source, names_) == expected
+    for angle, offset in ((37., 0.), (11., 7.), (123., -31.), (37., 60.)):  # the walls of a ring cancel out but for the rounding
+        assert _revealed(moved(source, angle, offset), names_, [turned(axis, angle) for axis in SCENE]) == expected
+    for scene in (*MIRRORS[:2], ((2., 0., 0.), (0., .3, 0.), (0., 0., 5.))):
+        assert _revealed(source, names_, scene) == expected
+
+
+@pytest.mark.parametrize("lining,labels", (("{}", FOUR), ("ring", RING)))
+def test_a_thick_wall_may_be_one_patch_around_its_end(lining, labels):
+    end = [([(0., .5, a), (0., 0., a), (0., 0., b), (0., .5, b)], "wall") for a, b in zip(ZS, ZS[1:])]
+    source, names_ = _named(_sheet("wall") + _lining(lining) + _sheet("wall", _plane(.5), turn=-1) + end)
+    assert _revealed(source, names_) == (labels, 1, 0, 0)
+
+
+def _mullion():
+    """A thick wall of blocks; a mullion stands in the front half of its window: from behind the two openings are one hole."""
+    lines = (0., 1., 1.9, 2.1, 3., 4.), (0., .3, .5), (0., 1., 2., 3.)
+    full = [(x, y, z) for x in range(5) for y in range(2) for z in range(3) if z != 1 or x in (0, 4) or (x, y) == (2, 0)]
+    names = {1: ("wall", "post", "back"), 2: ("foot", "sill", "head", "top"), 0: ("end", "left", "post", "post", "right", "end")}
+    faces = []
+    for cell in full:
+        for axis, step in ((a, s) for a in range(3) for s in (0, 1)):
+            beside = tuple(c + (2 * step - 1) * (i == axis) for i, c in enumerate(cell))
+            if beside in full:
+                continue
+            a, b = (axis + 1) % 3, (axis + 2) % 3
+            corner = lambda u, v: tuple(lines[i][cell[i] + {axis: step, a: u, b: v}[i]] for i in range(3))
+            label = f"{names[axis][cell[axis] + step]}{cell[0] + step}" if axis == 0 else names[axis][cell[axis] + step]
+            faces.append(([corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1)][::2 * step - 1], label))
+    return _named(faces)
+
+
+def test_a_mullion_makes_two_openings_with_one_sill():
+    assert _revealed(*_mullion()) == (["head", "left1", "post2", "post3", "right4", "sill"], 2, 0, 0)
+
+
+def test_a_niche_with_a_seam_in_its_corner_is_no_reveal():
+    source, names_ = _named(FRONT + _lining("niche") + _pane("niche", .5), [((1., 0., 1.), (1., .5, 1.))])
+    assert _revealed(source, names_) == ([], 0, 0, 1)
+
+
+def test_a_window_inside_out_is_a_bay_and_a_bay_inside_out_a_window():
+    for name, depth in (("bay", .5), ("window", -.5)):
+        source, names_ = _named(FRONT + _lining(rows=(_plane(0.), _plane(depth))))
+        assert _revealed(source, names_)[0] == ([] if name == "window" else FOUR)
+        assert _revealed(_inside_out(source), names_)[0] == (FOUR if name == "window" else [])
+
+
+def _house(walls, lining="{}{}", roof="roof", floor="floor", windows=range(4), inside=""):
+    """Four walls with a window in each, 4 x 4 x 3; the labels are given by the number of the wall. `inside` is the label of
+    a room in it, all its walls are one patch."""
+    place = (lambda x, y, z: (x, y, z), lambda x, y, z: (4. - y, x, z), lambda x, y, z: (4. - x, 4. - y, z), lambda x, y, z: (y, 4. - x, z))
+    faces = []
+    for k in range(4):
+        hole = HOLE if k in windows else ()
+        part = _sheet(walls(k), hole=hole) + (_lining(lining.format("{}", k)) if hole else [])
+        part += _sheet(inside, lambda x, z: (min(max(x, .5), 3.5), .5, min(max(z, .5), 2.5)), hole, -1) if inside else []
+        faces += [([place[k](*p) for p in face], label) for face, label in part]
+    plan = [place[k](x, 0., 0.) for k in range(4) for x in XS[:-1]]
+    faces += [([(x, y, 3.) for x, y, _ in half], roof.format(i)) for i, half in enumerate((plan[2:11], plan[10:] + plan[:3]))]
+    faces += [([(x, y, 0.) for x, y, _ in plan[::-1]], floor)]
+    plan = [place[k](max(x, .5), .5, 0.) for k in range(4) for x in XS[:-1]] if inside else []
+    return faces + ([([(x, y, .5) for x, y, _ in plan], inside), ([(x, y, 2.5) for x, y, _ in plan[::-1]], inside)] if inside else [])
+
+
+CORNER = [((0., 0., a), (0., 0., b)) for a, b in zip(ZS, ZS[1:])]
+
+
+@pytest.mark.parametrize("walls,more,caps", (
+    (lambda k: f"wall{k}", (), {}), (lambda k: "wall", CORNER, {}), (lambda k: "wall", (), {}), (lambda k: f"wall{k // 3}", (), {}),
+    (lambda k: "wall", CORNER, {"roof": "roof{}"}), (lambda k: f"wall{k // 3}", (), {"roof": "roof{}"}),
+    (lambda k: "wall", CORNER, {"floor": "wall"}), (lambda k: "wall", (), {"floor": "wall", "roof": "wall"}),
+), ids=("four walls", "one strip with a seam", "one strip without", "three walls in one", "a roof of two halves", "three and two halves",
+        "with the floor", "all in one"))
+@pytest.mark.parametrize("windows", ((), (1,), (0, 1, 2, 3)), ids=("no window", "one", "four"))
+def test_a_wall_may_go_on_around_the_house(walls, more, caps, windows):
+    # The normals of its walls cancel out: the patch as a whole looks nowhere, or any way the rounding likes.
+    for lining, sides in (("{}{}", FOUR), ("ring{1}", RING)):
+        source, names_ = _named(_house(walls, lining, windows=windows, **caps), more)
+        expected = sorted(f"{side}{k}" for side in sides for k in windows), len(windows), 0, 0
+        assert _revealed(source, names_) == expected
+        for angle, offset in ((37., 0.), (11., 7.), (37., 60.)):
+            assert _revealed(moved(source, angle, offset), names_, [turned(axis, angle) for axis in SCENE]) == expected
+
+
+def test_a_room_that_goes_on_into_its_windows_is_no_reveal():
+    for windows in ((0,), (1, 2), (0, 1, 2, 3)):
+        for walls in (lambda k: f"wall{k}", lambda k: "wall"):
+            apart, names_ = _named(_house(walls, "ring{1}", windows=windows, inside="room"))
+            joined, known = _named(_house(walls, "room", windows=windows, inside="room"))
+            for angle, offset in ((0., 0.), (37., 0.), (37., 60.)):
+                scene = [turned(axis, angle) for axis in SCENE]
+                assert _revealed(moved(apart, angle, offset), names_, scene) == ([f"ring{k}" for k in windows], len(windows), 0, 0)
+                assert _revealed(moved(joined, angle, offset), known, scene) == ([], 0, 0, len(windows))
+
+
+def _tower(faces, radius):
+    """The wall bent to a round tower that is seen from outside."""
+    return [([((radius - y) * sin((x - 2.) / radius), radius - (radius - y) * cos((x - 2.) / radius), z) for x, y, z in face], label)
+            for face, label in faces]
+
+
+@pytest.mark.parametrize("radius", (12., 3., 1.5, -3.))
+def test_the_wall_may_be_round(radius):
+    for lining, labels in (("{}", FOUR), ("ring", RING)):
+        for back in ([], BACK):
+            source, names_ = _named(_tower(FRONT + _lining(lining) + back, radius))
+            assert _revealed(source, names_) == (labels, 1, 0, 0)
+
+
+@pytest.mark.parametrize("narrow", (0., .02))
+def test_the_cap_of_a_column_is_no_reveal(narrow):
+    # The shaft is one patch without an upright seam: its upper rim goes around the cap as an outline goes around a hole.
+    ring = [(cos(2 * pi * i / 12), sin(2 * pi * i / 12)) for i in range(12)]
+    at = lambda i, z: tuple(v * (1. - narrow * z) for v in ring[i % 12]) + (z,)
+    source, names_ = _named([([at(i, 0.), at(i + 1, 0.), at(i + 1, 3.), at(i, 3.)], "shaft") for i in range(12)]
+                            + [([at(i, 3.) for i in range(12)], "cap")])
+    for angle in (0., 37., 123.):
+        assert _revealed(moved(source, angle), names_, [turned(axis, angle) for axis in SCENE]) == ([], 0, 0, 0)
+
+
+@pytest.mark.parametrize("caps", ({}, {"floor": "wall"}, {"floor": "wall", "roof": "wall"}), ids=("belt", "cup", "closed"))
+def test_a_window_without_reveals_is_counted_in_a_wall_around_the_house(caps):
+    source, names_ = _named([face for face in _house(lambda k: "wall", "gone", **caps) if face[1] != "gone"])
+    for angle, offset in ((0., 0.), (37., 0.), (37., 60.)):
+        assert _revealed(moved(source, angle, offset), names_, [turned(axis, angle) for axis in SCENE]) == ([], 0, 4, 0)
+
+
+@pytest.mark.parametrize("lean,found", ((5.6, FOUR), (5.8, []), (30., []), (90., []), (-5.6, FOUR), (-5.8, [])))
+@pytest.mark.parametrize("stretch", (1., .1, 3.))
+def test_an_opening_stands_in_an_upright_surface(lean, found, stretch):
+    # The wall leans back by this angle in the scene, to a roof, and its window to a skylight.
+    lean = radians(lean) if abs(lean) == 90. else atan(tan(radians(lean)) * stretch)
+    c, s = cos(lean), sin(lean)
+    source, names_ = _named([([(x, y * c + z * s, z * c - y * s) for x, y, z in face], label) for face, label in FRONT + _lining()])
+    assert _revealed(source, names_, (*SCENE[:2], (0., 0., stretch))) == (found, len(found) // 4, 0, 0)
+    source, names_ = _named([([(x, y * c + z * s, z * c - y * s) for x, y, z in face], "wall") for face, _ in FRONT + _lining()])
+    assert _revealed(source, names_, (*SCENE[:2], (0., 0., stretch))) == ([], 0, 0, len(found) // 4)
+
+
+def test_a_door_is_a_part_of_the_outline_and_no_hole():
+    door = {(1, 0), (2, 0), (1, 1), (2, 1)}
+    sides = [(3., 0., "right"), (3., 1., "right"), (3., 2., "head"), (2., 2., "head"), (1., 2., "left"), (1., 1., "left"), (1., 0., "left")]
+    source, names_ = _named(_sheet("wall", hole=door) + _lining(rim=sides)[:6])
+    assert len(set(names_.values())) == 4 and _revealed(source, names_) == ([], 0, 0, 0)
+
+
+@pytest.mark.parametrize("name", ("b_ring_s1", "f_rect_inarc"))
+def test_a_bevel_around_the_window_is_looked_through(name):
+    source = _beveled(name)
+    context, places = _read(source), {k: v.position for k, v in source.vertices.items()}
+    binding = _bound(context)
+    patches, *counts = reveals(context, SCENE, binding)
+    beveled = {face for strip in binding.strips for face in strip.patch.source_face_ids}
+    assert (len(patches), *counts) == (4, 1, 0, 0) and not beveled & {f for p in patches for f in p.source_face_ids}
+    # Read off the places: a reveal reaches from the bevel to the other side of the wall and touches no end of the wall.
+    low, high = ([round(limit(p[i] for p in places.values()), 3) for i in range(3)] for limit in (min, max))
+    corners = {face: [[round(c, 3) for c in places[v]] for v in ref.vertex_ids] for face, ref in source.faces.items()}
+    assert {f for p in patches for f in p.source_face_ids} == {
+        face for face, points in corners.items() if face not in beveled and len({p[1] for p in points}) == 2
+        and any(p[1] in (low[1], high[1]) for p in points) and not any(p[i] in (low[i], high[i]) for p in points for i in (0, 2))}
+
+
+def test_a_reveal_behind_a_ring_of_bevel_and_a_bevel_with_none_behind():
+    for first in range(8):
+        context, binding = _window(first)
+        (reveal,), *counts = reveals(context, SCENE, binding)
+        assert (set(reveal.source_face_ids), *counts) == ({f"f{i}" for i in range(16, 24)}, 1, 0, 0)
+    source = context.source_snapshot
+    open_ = replace(source, faces={k: f for k, f in source.faces.items() if int(k[1:]) < 16})
+    context = _read(replace(open_, selected_face_ids=tuple(open_.faces)))
+    strip, = binding.strips
+    rails = tuple(tuple(side.edge_id for side in rail) for rail in (strip.rail_a, strip.rail_b))
+    binding = bind_bevels(context, strips=(frozenset(strip.patch.source_face_ids),), junctions=(), contacts=(),
+                          rails=(("RING", *rails, (), ()),))
+    assert reveals(context, SCENE, binding) == ((), 0, 1, 0)
+
+
+def test_the_house_of_an_artist_has_four_reveals_at_each_window():
+    source = _artist()
+    context = _read(source)
+    patches, *counts = reveals(context, SCENE)
+    assert (len(patches), *counts) == (24, 6, 0, 0)
+    assert Counter(looks for patch in patches for looks in {_looks(source)[f] for f in patch.source_face_ids}) == {UP: 6, DOWN: 6, WALL: 12}
+
+
 # --------------------------------------------------------------------------- what decides nothing
 
 
@@ -804,6 +1082,21 @@ def test_names_order_and_place_decide_nothing_of_a_face(source, binding):
     assert _looks(moved(source, 37., 40.), [turned(axis, 37.) for axis in SCENE], binding) == known
     answers = Counter(known.values())
     assert all(Counter(_looks(named(source, how), binding=binding).values()) == answers for how in NAMES)
+
+
+@pytest.mark.parametrize("source", (
+    _artist(), _named(_house(lambda k: "wall", "ring{1}"), CORNER)[0], _named(WINDOWS["a step in the reveal"][0])[0], _mullion()[0],
+), ids=("house", "one strip", "window", "mullion"))
+def test_names_order_and_place_decide_nothing_of_a_reveal(source):
+    def answers(mesh, scene=SCENE):
+        patches, *counts = reveals(_read(mesh), scene)
+        return {frozenset(patch.source_face_ids) for patch in patches}, *counts
+
+    known = answers(source)
+    assert known[0] and all(answers(mesh) == known for mesh in _orders(source))
+    assert answers(moved(source, 37., 40.), [turned(axis, 37.) for axis in SCENE]) == known
+    sizes = sorted(map(len, known[0])), *known[1:]
+    assert all((sorted(map(len, (found := answers(named(source, how)))[0])), *found[1:]) == sizes for how in NAMES)
 
 
 @pytest.mark.parametrize("source", (_artist(), _round_window(), _pipe()), ids=("house", "window", "pipe"))
