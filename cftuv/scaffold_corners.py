@@ -1,6 +1,6 @@
 """Select Corners: select the edges where two patches meet at a seam in an outer or an inner corner, or the faces of the
-bevel that stands there instead. Select Faces: the faces that look one way, or the reveals of the openings. Select Borders:
-the edges with one face at the top, the bottom or the sides of a surface (G0 DD-59).
+bevel that stands there instead. Select Faces: the faces that look one way, the reveals of the openings, or the patches like
+the selected ones. Select Borders: the edges with one face at the top, the bottom or the sides of a surface (G0 DD-59).
 
 Only the selection and the select mode change. The core answers for the whole mesh, this file picks what was asked and names the rest.
 """
@@ -80,9 +80,10 @@ def _read(api, obj, up=None):
     return sharp + beveled, sum(not strip <= known for strip in found), notes
 
 
-def _read_faces(api, obj, count, which="FACING"):
+def _read_faces(api, obj, count, which="FACING", samples=None):
     """Where each face looks, how many bevels answer by their faces, and the notes. REVEALS: the faces of the reveals alone,
-    the numbers of the reveals and of the openings go into the count.
+    the numbers of the reveals and of the openings go into the count. SIMILAR: the faces of the patches like the selected
+    ones, `samples` takes these from every mesh, so the answer is given when all of them are read.
     """
     mesh, found, notes = _read_mesh(api, obj)
     sides = {int(face[1:]): "of bevels" for face in mesh[0].source_snapshot.faces}
@@ -92,6 +93,21 @@ def _read_faces(api, obj, count, which="FACING"):
         patches, *openings = api.reveals(*mesh)
         count.update(dict(zip(("reveals", "openings", "bare", "joined"), (len(patches), *openings))))
         sides = {int(face[1:]): which for patch in patches for face in patch.source_face_ids}
+    if which == "SIMILAR":
+        kinds, faces = api.patch_corners(*mesh), bmesh.from_edit_mesh(obj.data).faces
+        picked = {f"f{i}" for i, face in enumerate(faces) if face.select}
+        patches = [(kinds.get(patch.id, set()), patch.source_face_ids, not picked.isdisjoint(patch.source_face_ids))
+                   for patch in mesh[0].topology_snapshot.patches.values()]
+        mine = [own for own, _, chosen in patches if chosen]
+        samples += filter(None, mine)
+        count["samples"] += len(mine)
+        if not all(mine):
+            notes.append(f"{obj.name}: {_many(mine.count(set()), 'selected patch', 'es')} without corners to compare")
+
+        def sides():
+            like = [(row, chosen) for own, row, chosen in patches if chosen or any(sample <= own for sample in samples)]
+            count["like"] += sum(not chosen for _, chosen in like)
+            return {int(face[1:]): which for row, _ in like for face in row}
     return sides, unread, notes
 
 
@@ -136,7 +152,7 @@ def _meshes(context, kind, extend, read, count, notes):
             for element in (*bm.faces, *bm.edges, *bm.verts):
                 element.select = False
             bm.select_history.clear()
-        yield obj, bm, answers
+        yield obj, bm, answers() if callable(answers) else answers
         bm.select_flush_mode()
         bmesh.update_edit_mesh(obj.data, loop_triangles=False, destructive=False)
 
@@ -152,8 +168,8 @@ def _report(said, kind, count, left, notes, sharp=False):
     return " | ".join(said + [*dict.fromkeys(notes)]), "WARNING" if notes or not count["selected"] else "INFO"
 
 
-def _many(number, word):
-    return f"{number} {word}{'s' * (number != 1)}"
+def _many(number, word, more="s"):
+    return f"{number} {word}{more * (number != 1)}"
 
 
 def _select(context, side, direction, facing, edges, extend):
@@ -197,7 +213,7 @@ def _select_sides(context, kind, read, side, left, extend):
     """Select the faces or the borders of one side in every mesh of this Edit Mode: what is said of it, and the level."""
     count, notes = Counter(), []
     for obj, bm, sides in _meshes(context, kind, extend, lambda *mesh: read(*mesh, count), count, notes):
-        if side == "REVEALS" and not any(edge.seam for edge in bm.edges):
+        if side in ("REVEALS", "SIMILAR") and not any(edge.seam for edge in bm.edges):
             notes.append(f"{obj.name} has no seams")
         elements = bm.faces if kind == "face" else bm.edges
         for index, name in sides.items():
@@ -206,6 +222,9 @@ def _select_sides(context, kind, read, side, left, extend):
                 elements[index].select_set(name == "selected")
             count[name] += 1
     said = [f"{side.capitalize().replace('_', ' ')}: {_many(count['selected'], 'border ' * (kind == 'edge') + kind)}"]
+    if count["samples"]:
+        said.append(f"{_many(count['samples'], 'patch', 'es')} selected, {count['like']} more like "
+                    + ("it" if count["samples"] == 1 else "them"))
     if count["reveals"]:
         said.append(f"{_many(count['reveals'], 'reveal')} at {_many(count['openings'], 'opening')}")
     if count["bare"]:
@@ -218,6 +237,9 @@ def _select_sides(context, kind, read, side, left, extend):
 _REVEALS = ("Select the patches that line the openings in the walls: the sides, the sill and the top of a window, behind a bevel "
             "too. A seam has to stand between the wall and them. A door that reaches the foot of its wall is no opening but a "
             "part of the outline. Shift adds to the selection. UVs and seams stay")
+_SIMILAR = ("Select the patches like the selected ones: those that have all their kinds of corners, outer or inner, along or across "
+            "the vertical, where the patch and the one next to it look, and whether an opening is there. The size is not asked, "
+            "the selected patches stay selected. UVs and seams stay")
 _EXTEND = bpy.props.BoolProperty(name="Extend", description="Add to the selection instead of replacing it", options={"SKIP_SAVE"})
 
 
@@ -282,7 +304,7 @@ class HOTSPOTUV_OT_SelectFaces(_Press, bpy.types.Operator):
 
     which: bpy.props.EnumProperty(name="Faces", default="FACING", options={"SKIP_SAVE"}, items=(
         ("FACING", "Facing", "The faces that look one way"),
-        ("REVEALS", "Reveals", _REVEALS)))
+        ("REVEALS", "Reveals", _REVEALS), ("SIMILAR", "Similar", _SIMILAR)))
     facing: bpy.props.EnumProperty(name="Facing", default="UP", items=(
         ("UP", "Up", "Floors, window sills, the tops of walls"),
         ("DOWN", "Down", "Ceilings, the tops of openings as seen from below"),
@@ -292,12 +314,15 @@ class HOTSPOTUV_OT_SelectFaces(_Press, bpy.types.Operator):
     extend: _EXTEND
 
     def select(self, context):
+        if self.which == "SIMILAR" and not any(obj.data.total_face_sel for obj in context.objects_in_mode_unique_data):
+            raise ValueError("Similar needs a sample: select a face of a patch first")
         side = self.facing if self.which == "FACING" else self.which
-        return _select_sides(context, "face", partial(_read_faces, which=self.which), side, ("of bevels",), self.extend)
+        read = partial(_read_faces, which=self.which, samples=[])
+        return _select_sides(context, "face", read, side, ("of bevels",), self.extend)
 
     @classmethod
     def description(cls, _context, properties):
-        return {"REVEALS": _REVEALS}.get(properties.which, cls.bl_description)
+        return {"REVEALS": _REVEALS, "SIMILAR": _SIMILAR}.get(properties.which, cls.bl_description)
 
     def draw(self, _context):
         self.layout.use_property_split, self.layout.use_property_decorate = True, False

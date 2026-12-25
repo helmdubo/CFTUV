@@ -26,7 +26,7 @@ from scaffold_core.layer_3_relations.model import DihedralKind, RunCornerKind
 from scaffold_core.pipeline.bevel_binding import bevel_transitions, bind_bevels
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features
 from scaffold_core.pipeline.selection import NO_BEVELS, bevel_corners, bevel_turns, face_sides, free_borders, seam_corners
-from scaffold_core.pipeline.selection import opening_edges, reveals
+from scaffold_core.pipeline.selection import opening_edges, patch_corners, reveals
 from scaffold_core.tests.fixtures.bevel_patches import _mesh
 from scaffold_core.tests.fixtures.non_manifold import make_three_quad_non_manifold_source
 from scaffold_core.tests.fixtures.quad_ladders import make_quad_grid_source
@@ -1065,12 +1065,82 @@ def test_the_rims_of_the_walls_around_a_house_are_no_openings():
 @pytest.mark.parametrize("name", ("b_ring_s1", "f_rect_inarc"))
 def test_the_bevel_around_an_opening_belongs_to_it(name):
     source = _beveled(name)
+    deep = max(v.position[1] for v in source.vertices.values())
+    front = {k: f for k, f in source.faces.items() if any(source.vertices[v].position[1] != deep for v in f.vertex_ids)}
+    context = _read(replace(source, faces=front, selected_face_ids=tuple(front)))  # no wall behind: the ends of a bevel are free
+    binding, topology = _bound(context), context.topology_snapshot
+    edges = opening_edges(context, SCENE, binding)
+    around = {edge for strip in binding.strips for loop in strip.patch.loop_ids for use in topology.loops[loop].patch_chain_ids
+              for edge in topology.chains[topology.patch_chains[use].chain_id].source_edge_ids}
+    assert around and around <= edges
+
+
+def test_the_bevels_of_a_house_without_windows_are_no_openings():
+    context = _read(_beveled("a_cube_s1"))
+    binding = _bound(context)
+    assert len(binding.strips) == 12 and opening_edges(context, SCENE, binding) == set()
+
+
+# --------------------------------------------------------------------------- the patches like another one
+
+
+def _alike(source, labels, to_scene=SCENE, binding=NO_BEVELS):
+    """{the label of a patch: the labels of the patches that have all its kinds of corners}"""
     context = _read(source)
-    binding, places = _bound(context), [v.position for v in source.vertices.values()]
-    edges, ends = opening_edges(context, SCENE, binding), [[limit(p[i] for p in places) for limit in (min, max)] for i in (0, 2)]
-    assert not any(source.vertices[v].position[i] in ends[k] for edge in edges for v in source.edges[edge].vertex_ids
-                   for k, i in enumerate((0, 2)))
-    assert {side.edge_id for strip in binding.strips for side in (*strip.rail_a, *strip.rail_b)} <= edges
+    corners = patch_corners(context, to_scene, binding)
+    name = {patch: labels[context.topology_snapshot.patches[patch].source_face_ids[0]] for patch in corners}
+    return {name[patch]: {name[other] for other, kinds in corners.items() if own <= kinds} for patch, own in corners.items()}
+
+
+def _grounds(faces):
+    """The house with the ground around it and the eaves under its roof: every wall meets level surfaces, as a jamb does."""
+    rim = [(x, y) for (x, y, z) in next(face for face, label in faces if label == "floor")][::-1]
+    out = lambda p, k, z: (2. + (p[0] - 2.) * k, 2. + (p[1] - 2.) * k, z)
+    level = [face for z, k, label in ((0., 2., "ground"), (3., 1.2, "eaves")) for a, b in zip(rim, rim[1:] + rim[:1])
+             for face in (([out(a, k, z), out(b, k, z), (*b, z), (*a, z)][::1 if z == 0. else -1], label),)]
+    return [face for face in faces if face[1] not in ("floor", "roof")] + level
+
+
+def test_the_patches_like_a_reveal_are_the_reveals_of_the_other_windows():
+    sills, heads, sides = ({f"{side}{k}" for side in kind for k in range(4)} for kind in (("sill",), ("head",), ("left", "right")))
+    walls, expected = {f"wall{k}" for k in range(4)}, {}
+    for kind in (sills, heads, sides, walls):
+        expected.update(dict.fromkeys(kind, kind))
+    house = _house(lambda k: f"wall{k}")
+    source, names_ = _named(house)
+    assert {k: v for k, v in _alike(source, names_).items() if k not in ("roof", "floor")} == expected
+    source, names_ = _named(_grounds(house))
+    assert _alike(source, names_) == {**expected, "ground": {"ground"}, "eaves": {"eaves"}}
+    assert _alike(moved(source, 37., 60.), names_, [turned(axis, 37.) for axis in SCENE]) == {**expected, "ground": {"ground"}, "eaves": {"eaves"}}
+
+
+def test_a_wall_without_windows_is_like_the_others_and_not_like_a_jamb():
+    alike = _alike(*_named(_grounds(_house(lambda k: f"wall{k}", windows=(0, 2)))))
+    assert alike["wall1"] == {f"wall{k}" for k in range(4)} and alike["wall0"] == {"wall0", "wall2"}
+    assert alike["left0"] == {"left0", "right0", "left2", "right2"}
+
+
+def test_the_size_is_not_asked():
+    large = [([(100. + 3. * x, 7. * y, 5. * z) for x, y, z in face], label + "!") for face, label in FRONT + _lining()]
+    alike = _alike(*_named(FRONT + _lining() + large))
+    assert {side: alike[side] for side in ("sill", "head", "left")} == {
+        "sill": {"sill", "sill!"}, "head": {"head", "head!"}, "left": {"left", "left!", "right", "right!"}}
+
+
+def test_a_bevel_does_not_hide_the_corner_behind_it():
+    source = _beveled("b_ring_s1")
+    context = _read(source)
+    binding = _bound(context)
+    corners, found = patch_corners(context, SCENE, binding), {patch.id for patch in reveals(context, SCENE, binding)[0]}
+    assert not {strip.patch.id for strip in binding.strips} & corners.keys()
+    assert sorted(sum(corners[patch] <= corners[other] for other in corners) for patch in found) == [1, 1, 2, 2]
+    plain = patch_corners(_read(_named(FRONT + _lining() + BACK)[0]), SCENE)
+    assert {frozenset(corners[patch]) for patch in found} <= {frozenset(kinds) for kinds in plain.values()}
+
+
+def test_a_patch_without_corners_has_none():
+    assert patch_corners(_read(_named(FRONT)[0]), SCENE) == {}
+    assert patch_corners(_read(_named(FRONT + _pane("pane"))[0]), SCENE) == {}
 
 
 # --------------------------------------------------------------------------- what decides nothing
@@ -1125,14 +1195,17 @@ def test_names_order_and_place_decide_nothing_of_a_face(source, binding):
 ), ids=("house", "one strip", "window", "mullion"))
 def test_names_order_and_place_decide_nothing_of_a_reveal(source):
     def answers(mesh, scene=SCENE):
-        patches, *counts = reveals(_read(mesh), scene)
-        return {frozenset(patch.source_face_ids) for patch in patches}, *counts
+        context = _read(mesh)
+        patches, *counts = reveals(context, scene)
+        corners, faces = patch_corners(context, scene), {patch.id: patch.source_face_ids for patch in context.topology_snapshot.patches.values()}
+        like = {frozenset(faces[patch]): sum(own <= kinds for kinds in corners.values()) for patch, own in corners.items()}
+        return {frozenset(patch.source_face_ids) for patch in patches}, *counts, like
 
     known = answers(source)
     assert known[0] and all(answers(mesh) == known for mesh in _orders(source))
     assert answers(moved(source, 37., 40.), [turned(axis, 37.) for axis in SCENE]) == known
-    sizes = sorted(map(len, known[0])), *known[1:]
-    assert all((sorted(map(len, (found := answers(named(source, how)))[0])), *found[1:]) == sizes for how in NAMES)
+    sizes = lambda found: (sorted(map(len, found[0])), *found[1:-1], sorted((len(faces), n) for faces, n in found[-1].items()))
+    assert all(sizes(answers(named(source, how))) == sizes(known) for how in NAMES)
 
 
 @pytest.mark.parametrize("source", (_artist(), _round_window(), _pipe()), ids=("house", "window", "pipe"))

@@ -239,18 +239,18 @@ def _holes(
 
 def _over(
     context: PipelineContext, to_scene: Sequence[Vector3], binding: BevelBinding,
-) -> dict[tuple[PatchChainId, SourceEdgeId], tuple[DihedralKind | None, RunCornerKind | None, PatchChain]]:
-    """What a patch meets over each edge of a seam: (fold, lean, the use over there), over a bevel too."""
+) -> dict[tuple[PatchChainId, SourceEdgeId], tuple[DihedralKind | None, RunCornerKind | None, PatchChain, SourceEdgeId]]:
+    """What a patch meets over each edge of a seam: (fold, lean, the use and the edge over there), over a bevel too."""
     facts, uses, over = context.geometry_facts, context.topology_snapshot.patch_chains, {}
     for *answer, seam, row in seam_corners(context, to_scene, binding):
         pair = uses[seam.first_patch_chain_id], uses[seam.second_patch_chain_id]
         for edge in (facts.chain_facts[seam.chain_id].segments[i].source_edge_id for i in row):
-            over.update({(use.id, edge): (*answer, other) for use, other in (pair, pair[::-1])})
+            over.update({(use.id, edge): (*answer, other, edge) for use, other in (pair, pair[::-1])})
     transitions = bevel_transitions(context, binding)
     for strip, turns in zip(transitions, bevel_turns(context, transitions)):
         for (turn, axis), *pair in zip(turns, strip.strip.rail_a, strip.strip.rail_b):
             answer = _answer(turn, 0., axis, to_scene)
-            over.update({(a.opposite.id, a.edge_id): (*answer, b.opposite) for a, b in (pair, pair[::-1])})
+            over.update({(a.opposite.id, a.edge_id): (*answer, b.opposite, b.edge_id) for a, b in (pair, pair[::-1])})
     return over
 
 
@@ -281,7 +281,7 @@ def reveals(
         wall, met, opening, goes_on = topology.loops[loop].patch_id, {}, False, False
         aside = _lean(_turned(area, rows))[0] is RunCornerKind.RIGHT
         for use, edge, normal, across in edges if wall not in bevels else ():
-            fold, _, other = over.get((use, edge), (None, None, None))
+            fold, _, other, _ = over.get((use, edge), (None, None, None, None))
             if not across:  # the wall itself goes into the opening
                 goes_on |= aside and (len(faces[edge]) == 1 or fold is DihedralKind.CONCAVE)
             elif _lean(_turned(normal, rows))[0] is RunCornerKind.RIGHT:
@@ -312,3 +312,20 @@ def opening_edges(context: PipelineContext, to_scene: Sequence[Vector3], binding
     rims = {edge for *_, edges in _holes(context) for _, edge, *_ in edges}
     return rims.union(*(topology.chains[topology.patch_chains[use].chain_id].source_edge_ids
                         for patch in found for loop in topology.patches[patch].loop_ids for use in topology.loops[loop].patch_chain_ids))
+
+
+def patch_corners(
+    context: PipelineContext, to_scene: Sequence[Vector3], binding: BevelBinding = NO_BEVELS,
+) -> dict[PatchId, set[tuple]]:
+    """The kinds of corners each patch has, over a bevel too: a patch like another one has all the kinds of it. A kind is
+    (fold, lean, this side, the side over there), a side is where the surface looks there and whether an opening is there.
+    """
+    facts, uses, rows, found = context.geometry_facts, context.topology_snapshot.patch_chains, _normals_to_scene(to_scene), {}
+    rims = {(use, edge) for *_, edges in _holes(context) for use, edge, *_ in edges}
+    sides = {(use.id, segment.source_edge_id): (normal and _lean(_turned(normal, rows)), (use.id, segment.source_edge_id) in rims)
+             for use in uses.values() for segment, normal in zip(
+                 facts.chain_facts[use.chain_id].segments, facts.patch_chain_facts[use.id].segment_side_normals, strict=True)}
+    for (use, edge), (fold, lean, other, there) in _over(context, to_scene, binding).items():
+        if fold in (DihedralKind.CONVEX, DihedralKind.CONCAVE):
+            found.setdefault(uses[use].patch_id, set()).add((fold, lean, sides[use, edge], sides[other.id, there]))
+    return found

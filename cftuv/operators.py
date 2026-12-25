@@ -1747,6 +1747,7 @@ class HOTSPOTUV_PT_Panel(bpy.types.Panel):
                 row.operator("hotspotuv.select_borders", text="Borders")
                 row = col.row(align=True)
                 row.operator("hotspotuv.select_faces", text="Reveals").which = "REVEALS"
+                row.operator("hotspotuv.select_faces", text="Similar").which = "SIMILAR"
             if context.mode == "OBJECT":
                 col.operator("hotspotuv.inspect_uv_graph", icon="NODETREE")
             row = col.row(align=True)  # both are grey outside Edit Mode, as Unwrap is in it
