@@ -19,13 +19,11 @@ _FOLDS = {"OUTER": "CONVEX", "INNER": "CONCAVE"}
 _LEANS = {"VERTICAL": "STRAIGHT", "HORIZONTAL": "RIGHT"}
 
 
-def _read(api, obj):
-    """The corners of the mesh, how many bevels are not among them, and the notes. A corner is (fold, lean, the indices of its
-    edges, the indices of the faces of its bevel): one of the two is empty.
+def _read_mesh(api, obj):
+    """What the core is asked about, the mesh, its scene and its bevels; the faces of every bevel that is found; the notes.
 
-    Hidden faces belong to their patches. A closed part without seams blocks Unwrap, not this: the seams of the other parts
-    still answer. The bevels are read as Unwrap reads them, before it asks what can be sewn. Where a bevel is refused, the
-    seams of the user answer.
+    Hidden faces belong to their patches. The bevels are read as Unwrap reads them, before it asks what can be sewn. Where a
+    bevel is refused, the seams of the user answer.
     """
     to_scene = obj.matrix_world.to_3x3()
     if not to_scene.determinant():
@@ -48,41 +46,49 @@ def _read(api, obj):
         notes.append(f"{obj.name}: no bevel is read, {exc}")
     if trace.found is None and not notes:
         notes.append("Bevel detection unavailable")
+    return (context, to_scene, *bevels), trace.found or (), notes
+
+
+def _read(api, obj):
+    """The corners of the mesh, how many bevels are not among them, and the notes. A corner is (fold, lean, the indices of its
+    edges, the indices of the faces of its bevel): one of the two is empty. A closed part without seams blocks Unwrap, not
+    this: the seams of the other parts still answer.
+    """
+    mesh, found, notes = _read_mesh(api, obj)
+    context = mesh[0]
     borders = [bool(patch.loop_ids) for patch in context.topology_snapshot.patches.values()]
     if any(borders) and not all(borders):
         notes.append(f"{obj.name}: closed parts without seams: {borders.count(False)}")
     facts = context.geometry_facts.chain_facts
     sharp = [(fold, lean, [int(facts[seam.chain_id].segments[i].source_edge_id[1:]) for i in row], ())
-             for fold, lean, seam, row in api.corners(context, to_scene, *bevels)]
+             for fold, lean, seam, row in api.corners(*mesh)]
     beveled = [(fold, lean, (), [int(face[1:]) for face in faces])
-               for fold, lean, _, faces in api.bevel_corners(context, to_scene, *bevels)]
+               for fold, lean, _, faces in api.bevel_corners(*mesh)]
     known = {face for *_, faces in beveled for face in faces}
-    unread = sum(not strip <= known for strip in trace.found or ()) + sum(fold == "UNDEFINED" for fold, *_ in beveled)
+    unread = sum(not strip <= known for strip in found) + sum(fold == "UNDEFINED" for fold, *_ in beveled)
     return sharp + beveled, unread, notes
 
 
-def _select(context, side, direction, edges, extend):
-    """Select the corners of this kind in every mesh of this Edit Mode: what is said of it, and the level.
+def _meshes(context, kind, extend, read, count, notes):
+    """Every mesh of this Edit Mode with its answers, ready to be selected in.
 
     A mesh that cannot be read keeps what is selected and is named, the others go on.
     """
-    api, asked, count = bridge._scaffold(bevels=True), (_FOLDS[side], _LEANS[direction]), Counter()
-    read, notes, inclined, beveled = [], [], f"inclined {side.lower()}", edges == "BEVELED"
+    api, found = bridge._scaffold(bevels=True), []
     for obj in context.objects_in_mode_unique_data:
         try:
-            corners, unread, said = _read(api, obj)
+            answers, unread, said = read(api, obj)
         except Exception as exc:
-            notes.append(f"{obj.name} keeps its selected {'faces' if beveled else 'edges'}: {exc}")
+            notes.append(f"{obj.name} keeps its selected {kind}s: {exc}")
         else:
-            read.append((obj, corners))
+            found.append((obj, answers))
             count["unread"] += unread
             notes += said
-    if not read:
+    if not found:
         raise ValueError(" | ".join(notes))
     # In every object of this Edit Mode, the setting alone reaches the active one. Edges selected before stay beside faces.
-    bpy.ops.mesh.select_mode(type="FACE" if beveled else "EDGE",
-                             **dict(use_extend=True, action="ENABLE") if beveled and extend else {})
-    for obj, corners in read:
+    bpy.ops.mesh.select_mode(type=kind.upper(), **dict(use_extend=True, action="ENABLE") if kind == "face" and extend else {})
+    for obj, answers in found:
         bm = bmesh.from_edit_mesh(obj.data)
         bm.edges.ensure_lookup_table()
         bm.faces.ensure_lookup_table()
@@ -90,6 +96,26 @@ def _select(context, side, direction, edges, extend):
             for element in (*bm.faces, *bm.edges, *bm.verts):
                 element.select = False
             bm.select_history.clear()
+        yield obj, bm, answers
+        bm.select_flush_mode()
+        bmesh.update_edit_mesh(obj.data, loop_triangles=False, destructive=False)
+
+
+def _report(said, kind, count, left, notes):
+    """What is said of a press, in one line, and the level."""
+    if count["unread"]:
+        said.append(f"{count['unread']} bevel{'s' * (count['unread'] != 1)} not read")
+    left = [f"{count[name]} {name}" for name in left if count[name]]
+    if left:
+        said.append(f"{kind.capitalize()}s not selected: " + ", ".join(left))
+    return " | ".join(said + [*dict.fromkeys(notes)]), "WARNING" if notes or not count["selected"] else "INFO"
+
+
+def _select(context, side, direction, edges, extend):
+    """Select the corners of this kind in every mesh of this Edit Mode: what is said of it, and the level."""
+    asked, inclined, beveled = (_FOLDS[side], _LEANS[direction]), f"inclined {side.lower()}", edges == "BEVELED"
+    kind, count, notes = "face" if beveled else "edge", Counter(), []
+    for obj, bm, corners in _meshes(context, kind, extend, _read, count, notes):
         rest = {edge for edge in bm.edges if edge.seam and len(edge.link_faces) > 1}
         for fold, lean, row, faces in corners:
             row = [bm.edges[i] for i in row if bm.edges[i].is_manifold]  # of three or more faces no two are the sides
@@ -110,37 +136,19 @@ def _select(context, side, direction, edges, extend):
             count["inside one patch" if edge.is_manifold else "not measured"] += 1
         if not (beveled or any(edge.seam for edge in bm.edges)):
             notes.append(f"{obj.name} has no seams")
-        bm.select_flush_mode()
-        bmesh.update_edit_mesh(obj.data, loop_triangles=False, destructive=False)
     said = [f"{count['corners']} {side.lower()} {direction.lower()} corner{'s' * (count['corners'] != 1)}, "
-            f"{count['selected']} {'face' if beveled else 'edge'}{'s' * (count['selected'] != 1)}"]
+            f"{count['selected']} {kind}{'s' * (count['selected'] != 1)}"]
     if count["other"]:
         said.append(f"{count['other']} more with Edges: {'Sharp' if beveled else 'Beveled'}")
-    if count["unread"]:
-        said.append(f"{count['unread']} bevel{'s' * (count['unread'] != 1)} not read")
-    left = [f"{count[name]} {name}" for name in (inclined, "not measured", "inside one patch", "hidden") if count[name]]
-    if left:
-        said.append(f"{'Faces' if beveled else 'Edges'} not selected: " + ", ".join(left))
-    return " | ".join(said + [*dict.fromkeys(notes)]), "WARNING" if notes or not count["selected"] else "INFO"
+    return _report(said, kind, count, (inclined, "not measured", "inside one patch", "hidden"), notes)
 
 
-class HOTSPOTUV_OT_SelectCorners(bpy.types.Operator):
-    bl_idname = "hotspotuv.select_corners"
-    bl_label = "Select Corners"
-    bl_description = ("Select the edges of all corners of one kind, at the seams where two patches meet, or the faces of the "
-                      "bevels between two walls. Shift adds to the selection. UVs and seams stay. Not measured: a face beside "
-                      "the edge is turned over or has no area, or more than two faces meet there")
+_EXTEND = bpy.props.BoolProperty(name="Extend", description="Add to the selection instead of replacing it", options={"SKIP_SAVE"})
+
+
+class _Press:
+    """What the buttons of the row Select have in common."""
     bl_options = {"REGISTER", "UNDO"}
-
-    side: bpy.props.EnumProperty(name="Side", default="OUTER", items=(
-        ("OUTER", "Outer", "Like the edge of a cube"), ("INNER", "Inner", "Like the edge of a cube turned inside out")))
-    direction: bpy.props.EnumProperty(name="Direction", default="VERTICAL", items=(
-        ("VERTICAL", "Vertical", "Along the vertical of the scene"), ("HORIZONTAL", "Horizontal", "Across the vertical of the scene")))
-    edges: bpy.props.EnumProperty(name="Edges", default="SHARP", items=(
-        ("SHARP", "Sharp", "The two walls meet at one seam. A bevel that was not read answers here, by each of its seams"),
-        ("BEVELED", "Beveled", "A bevel stands between the two walls: its faces are selected")))
-    extend: bpy.props.BoolProperty(name="Extend", description="Add to the selection instead of replacing it",
-                                   options={"SKIP_SAVE"})
 
     @classmethod
     def poll(cls, context):
@@ -153,9 +161,29 @@ class HOTSPOTUV_OT_SelectCorners(bpy.types.Operator):
 
     def execute(self, context):
         try:
-            status, level = _select(context, self.side, self.direction, self.edges, self.extend)
+            status, level = self.select(context)
         except Exception as exc:
-            self.report({"ERROR"}, f"Select Corners failed. {exc}")
+            self.report({"ERROR"}, f"{self.bl_label} failed. {exc}")
             return {"CANCELLED"}
         self.report({level}, status)
         return {"FINISHED"}
+
+
+class HOTSPOTUV_OT_SelectCorners(_Press, bpy.types.Operator):
+    bl_idname = "hotspotuv.select_corners"
+    bl_label = "Select Corners"
+    bl_description = ("Select the edges of all corners of one kind, at the seams where two patches meet, or the faces of the "
+                      "bevels between two walls. Shift adds to the selection. UVs and seams stay. Not measured: a face beside "
+                      "the edge is turned over or has no area, or more than two faces meet there")
+
+    side: bpy.props.EnumProperty(name="Side", default="OUTER", items=(
+        ("OUTER", "Outer", "Like the edge of a cube"), ("INNER", "Inner", "Like the edge of a cube turned inside out")))
+    direction: bpy.props.EnumProperty(name="Direction", default="VERTICAL", items=(
+        ("VERTICAL", "Vertical", "Along the vertical of the scene"), ("HORIZONTAL", "Horizontal", "Across the vertical of the scene")))
+    edges: bpy.props.EnumProperty(name="Edges", default="SHARP", items=(
+        ("SHARP", "Sharp", "The two walls meet at one seam. A bevel that was not read answers here, by each of its seams"),
+        ("BEVELED", "Beveled", "A bevel stands between the two walls: its faces are selected")))
+    extend: _EXTEND
+
+    def select(self, context):
+        return _select(context, self.side, self.direction, self.edges, self.extend)
