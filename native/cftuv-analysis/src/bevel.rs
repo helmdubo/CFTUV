@@ -173,7 +173,13 @@ pub struct Report {
 
 pub fn analyze(input: Input<'_>, mode: &str, max_width: f64) -> Result<Report, &'static str> {
     let strip_borders = mode == "STRIP_BOUNDARIES";
-    let mode = if strip_borders { "ROLES" } else { mode };
+    // A patch ends at the artist's seam, a decal runs on over it.
+    let by_seams = mode == "PATCHES";
+    let mode = if strip_borders || by_seams {
+        "ROLES"
+    } else {
+        mode
+    };
     if !matches!(mode, "SELECT" | "SELECT_PROFILES" | "GROW" | "ROLES")
         || !max_width.is_finite()
         || max_width <= 0.0
@@ -201,7 +207,15 @@ pub fn analyze(input: Input<'_>, mode: &str, max_width: f64) -> Result<Report, &
     if let Some(flags) = hidden {
         mesh.hidden = flags;
     }
-    roles::resolve(&mesh, &input, &selected, detected, mode, strip_borders)
+    roles::resolve(
+        &mesh,
+        &input,
+        &selected,
+        detected,
+        mode,
+        strip_borders,
+        by_seams,
+    )
 }
 
 #[cfg(test)]

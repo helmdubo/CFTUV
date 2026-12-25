@@ -350,7 +350,7 @@ def what_is_not_read():
     for obj, marked, sharp, beveled, unread, why in (
         (shape(post, points=along), (), 8, 0, 4, ""),
         (shape(post, points=along), bevel, 0, 4, 0, ""),
-        (house(2, seams=middle), (), 0, 0, 18, ""),
+        (house(2, seams=middle), (), 0, 0, 19, ""),
         (shape(), [3], 4, 0, 1, "BEVEL_BIND_RAILS"),
     ):
         edit(obj, marked, mode="FACE")
@@ -359,7 +359,7 @@ def what_is_not_read():
         said = button().split(f" | {obj.name}: no bevel is read, ")
         edges = picked(obj)
         assert said[0] == (answer(sharp, "OUTER", "VERTICAL", sharp, beveled) + refused(unread)
-                           + " | Edges not selected: 1 inside one patch" * (unread == 18))
+                           + " | Edges not selected: 1 inside one patch" * (unread == 19))
         assert [text.startswith(why) for text in said[1:]] == [True] * bool(why)
         assert button(edges="BEVELED").startswith(answer(beveled, "OUTER", "VERTICAL", beveled, sharp, "BEVELED"))
         assert shown(obj) == set(bevel if beveled else ())
@@ -409,7 +409,7 @@ def one_refused_beside_another():
     bm.to_mesh(first.data)
     bm.free()
     edit(first, [])
-    more = refused(18)
+    more = refused(19)
     for kind, n in HOUSE.items():
         assert button(*kind) == answer(0, *kind, 0, n) + more + " | Edges not selected: 1 inside one patch"
         assert button(*kind, edges="BEVELED") == answer(n, *kind, 2 * n, edges="BEVELED") + more

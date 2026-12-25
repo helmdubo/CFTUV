@@ -11,7 +11,11 @@ pub struct Topology {
     pub interrupted: Vec<usize>,
 }
 
-fn components(mesh: &Mesh, faces: &[usize]) -> (Vec<Vec<usize>>, BTreeMap<usize, usize>) {
+fn components(
+    mesh: &Mesh,
+    faces: &[usize],
+    cut: bool,
+) -> (Vec<Vec<usize>>, BTreeMap<usize, usize>) {
     let mut left = faces.iter().copied().collect::<Faces>();
     let mut ids = BTreeMap::new();
     let mut groups = Vec::new();
@@ -23,7 +27,8 @@ fn components(mesh: &Mesh, faces: &[usize]) -> (Vec<Vec<usize>>, BTreeMap<usize,
             ids.insert(f, groups.len());
             for e in edges(&mesh.faces[f]) {
                 if let Some(g) = mesh.other(e, f) {
-                    if left.remove(&g) {
+                    let seam = cut && mesh.seams.get(mesh.ids[&e]) == Some(&1);
+                    if !seam && left.remove(&g) {
                         group.push(g);
                     }
                 }
@@ -36,9 +41,15 @@ fn components(mesh: &Mesh, faces: &[usize]) -> (Vec<Vec<usize>>, BTreeMap<usize,
     (groups, ids)
 }
 
-pub(super) fn build(mesh: &Mesh, out: &mut Report, selected: &Faces, d: &mut Detection) {
-    let (chains, s) = components(mesh, &out.strips);
-    let (junctions, j) = components(mesh, &out.junctions);
+pub(super) fn build(
+    mesh: &Mesh,
+    out: &mut Report,
+    selected: &Faces,
+    d: &mut Detection,
+    by_seams: bool,
+) {
+    let (chains, s) = components(mesh, &out.strips, by_seams);
+    let (junctions, j) = components(mesh, &out.junctions, false);
     let mut contacts = BTreeMap::<(usize, usize), Vec<usize>>::new();
     let nodes = out.junctions.iter().copied().collect::<Faces>();
     let rails = chains

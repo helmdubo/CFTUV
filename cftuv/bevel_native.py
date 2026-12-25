@@ -191,6 +191,7 @@ class WholeMeshRoles:
 def whole_mesh_roles(obj) -> WholeMeshRoles:
     """Select without seeds, then evaluate Seam Bevel on that selection without writing to Blender.
 
+    A strip ends at a seam of the artist, as a patch does (G0 DD-54); for Seam Bevel and the decals it runs on over the seam.
     In Edit Mode it answers the selection (G0 DD-59): what the user hid for a while is still a part of the mesh.
     """
     native, data, flags, seams, _, _ = _columns(obj, ())
@@ -202,7 +203,7 @@ def whole_mesh_roles(obj) -> WholeMeshRoles:
     strip, node, unknown, _, _, _, trusted, *_ = proposal
     if strip or node:
         data = _with_selection(data, flags, (*strip, *node))
-        answer = native(data, "ROLES", width, None, seams)
+        answer = native(data, "PATCHES", width, None, seams)
     else:
         # SELECT already has empty topology and cuts. Keep its diagnostics,
         # but unselected candidates belong to review only.

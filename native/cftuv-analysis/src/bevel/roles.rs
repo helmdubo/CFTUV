@@ -229,6 +229,7 @@ pub(super) fn resolve(
     mut d: Detection,
     mode: &str,
     strip_borders: bool,
+    by_seams: bool,
 ) -> Result<Report, &'static str> {
     let mut conflicts = Faces::new();
     if mode == "ROLES" {
@@ -364,7 +365,7 @@ pub(super) fn resolve(
         }
     }
     if mode == "ROLES" {
-        topology::build(mesh, &mut out, selected, &mut d);
+        topology::build(mesh, &mut out, selected, &mut d, by_seams);
         for (&e, faces) in &mesh.table {
             if let &[a, b] = faces.as_slice() {
                 if mesh.seams.get(mesh.ids[&e]) == Some(&1)

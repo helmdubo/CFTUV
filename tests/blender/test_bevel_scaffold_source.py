@@ -9,7 +9,7 @@ import bpy
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_bevel_faces_build import _clean, _cube, _enter_face_selection, _object  # noqa: E402
-from test_bevel_select_faces import _modifier_bevel, _truth  # noqa: E402
+from test_bevel_select_faces import _modifier_bevel, _modifier_bevel_bm, _truth  # noqa: E402
 
 import cftuv  # noqa: E402
 from cftuv import analysis_source_buffers, bevel_faces as bf, bevel_native as native, envelope_tick_domain  # noqa: E402
@@ -60,6 +60,29 @@ def _compare(strength, expected):
     assert bpy.ops.hotspotuv.seam_bevel() == {"FINISHED"}
     assert bpy.ops.object.mode_set(mode="OBJECT") == {"FINISHED"}
     assert {e.index for e in obj.data.edges if e.use_seam} == result.boundary | result.cuts
+
+
+def _seam_across():
+    """A seam of the artist across the bevels parts them for SCAFFOLD; for a decal and for Seam Bevel they run on over it."""
+    _clean()
+    box = _cube()
+    cut = bmesh.ops.bisect_plane(box, geom=[*box.verts, *box.edges, *box.faces], plane_co=(0., 0., 0.), plane_no=(0., 0., 1.))
+    assert sum(isinstance(row, bmesh.types.BMEdge) for row in cut["geom_cut"]) == 4
+    obj = _modifier_bevel_bm("Level", box, 2, "FSTR_NONE")
+    mesh = obj.data
+    level = {e.index for e in mesh.edges if all(abs(mesh.vertices[v].co.z) < 1e-6 for v in e.vertices)}
+    whole = native.whole_mesh_roles(obj)
+    for index in level:
+        mesh.edges[index].use_seam = True
+    parted = native.whole_mesh_roles(obj)
+    assert (parted.split.strip, parted.split.node) == (whole.split.strip, whole.split.node) and not parted.split.unresolved
+    assert (parted.boundary, parted.cuts) == (whole.boundary, whole.cuts)
+    rows, runs = parted.split.topology, whole.split.topology
+    assert (len(runs.chains), len(rows.chains), len(rows.junctions)) == (12, 16, 8)
+    assert {kind for kind, *_ in rows.rails} == {"OPEN"}
+    assert sum(set(end) <= level for _, _, _, *ends in rows.rails for end in ends) == 8
+    _enter_face_selection(obj, whole.split.strip | whole.split.node)
+    assert native.roles(obj)[0].topology == runs
 
 
 def _empty_query(obj):
@@ -114,6 +137,7 @@ if __name__ == "__main__":
         _compare("FSTR_NONE", bf.BEVEL_SELECT_GEOMETRIC)
         _compare("FSTR_NEW", bf.BEVEL_SELECT_FACE_STRENGTH_AMBIGUOUS)
         _compare("FSTR_ALL", bf.BEVEL_SELECT_FACE_STRENGTH)
+        _seam_across()
         _overrides()
         _ambiguous()
     finally:

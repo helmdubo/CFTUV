@@ -73,9 +73,9 @@ def _artist_cut():
     try:
         bpy.ops.hotspotuv.unwrap_scaffold(straighten_strips=False)
     except RuntimeError as exc:
-        assert "BEVEL_BIND_PATCH_SPLIT" in str(exc), exc
+        assert "BEVEL_BIND_RAIL_NEIGHBOR" in str(exc), exc
     else:
-        raise AssertionError("A strip spanning different artist patches must not bind")
+        raise AssertionError("A strip cut along by the artist must not bind")
     assert (_source(obj), _maps(mesh), mesh.uv_layers.active_index) == before
 
 

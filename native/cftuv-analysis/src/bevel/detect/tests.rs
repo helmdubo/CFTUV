@@ -742,17 +742,30 @@ fn a_profile_wider_than_the_limit_is_not_found_in_parts() {
 
 /// The whole answer about `selected` faces: roles, chains, borders and cuts.
 fn ask(m: &Mesh, mode: &str, selected: &BTreeSet<usize>, strength: &[i32]) -> Report {
+    ask_with(m, mode, selected, strength, &BTreeSet::new())
+}
+
+/// The same with seams, the edges by their numbers.
+fn ask_with(
+    m: &Mesh,
+    mode: &str,
+    selected: &BTreeSet<usize>,
+    strength: &[i32],
+    seams: &BTreeSet<usize>,
+) -> Report {
     let ints = |v: Vec<usize>| v.into_iter().map(|i| i as i32).collect::<Vec<_>>();
     let mut by_id = m.ids.iter().map(|(&e, &i)| (i, e)).collect::<Vec<_>>();
     by_id.sort_unstable();
     let chosen = (0..m.faces.len()).map(|f| u8::from(selected.contains(&f)));
+    let sewn = (0..by_id.len()).map(|i| u8::from(seams.contains(&i)));
+    let sewn = sewn.collect::<Vec<_>>();
     let input = Input {
         xyz: m.coords.as_flattened(),
         edge_vertices: &ints(by_id.iter().flat_map(|&(_, (a, b))| [a, b]).collect()),
         loops: &ints(m.faces.concat()),
         sizes: &ints(m.faces.iter().map(Vec::len).collect()),
         flags: &chosen.collect::<Vec<_>>(),
-        seams: &[],
+        seams: &sewn,
         strength,
         overrides: &[],
     };
@@ -959,4 +972,100 @@ fn weak_faces_without_strong_ones_prove_nothing() {
     let r = ask(&m, "SELECT", &BTreeSet::new(), &marks);
     assert_eq!((set(&r.strips), set(&r.junctions)), (c.strip, c.node));
     assert!(!r.strength && !r.junctions.contains(&by));
+}
+
+/// A closed bar on the steps in two lengths, 0.9 and 1.1. The first `steps` faces are the
+/// first length of each step, the next ones the second; vertex `3 * i + k` is station `k`.
+fn bar(steps: &[(f64, f64)]) -> Mesh {
+    let whole = prism(steps);
+    let n = steps.len() + 1;
+    let coords = (0..n).flat_map(|i| {
+        let [x, y, _] = whole.coords[2 * i];
+        [0.0, 0.9, 2.0].map(|z| [x, y, z])
+    });
+    let mut faces = Vec::new();
+    for k in 0..2 {
+        for i in 0..n {
+            let (a, b) = (3 * i + k, 3 * ((i + 1) % n) + k);
+            faces.push(vec![a, b, b + 1, a + 1]);
+        }
+    }
+    faces.push((0..n).rev().map(|i| 3 * i).collect());
+    faces.push((0..n).map(|i| 3 * i + 2).collect());
+    mesh(coords.collect(), faces)
+}
+
+#[test]
+fn a_seam_across_a_strip_parts_the_patches_and_not_the_decal() {
+    let m = bar(&[
+        &[(0.0, 0.8)][..],
+        &chords(0.1, 0.1, 90.0, 2),
+        &[(90.0, 0.8)],
+    ]
+    .concat());
+    let n = 5;
+    let bevel = BTreeSet::from([1, 2, n + 1, n + 2]);
+    let id = |a: usize, b: usize| m.ids[&edge(a, b)];
+    let across = [id(4, 7), id(7, 10)];
+    let along = [id(6, 7), id(7, 8)];
+    let ask = |mode: &str, seams: &[usize]| ask_with(&m, mode, &bevel, &[], &set(seams));
+    let whole = vec![vec![1, 2, n + 1, n + 2]];
+    for seams in [
+        &[][..],
+        &across[..1],
+        &across,
+        &along,
+        &[across, along].concat(),
+    ] {
+        let decal = ask("ROLES", seams);
+        assert_eq!(decal.topology.chains, whole, "{seams:?}");
+        let patches = ask("PATCHES", seams);
+        assert_eq!(patches.strips, decal.strips);
+        assert_eq!(patches.boundary, decal.boundary);
+        assert_eq!(patches.cuts, decal.cuts);
+        assert_eq!(
+            patches
+                .events
+                .get("BEVEL_INTERNAL_SEAM_PRESERVED")
+                .copied()
+                .unwrap_or(0),
+            seams.len()
+        );
+        let parts = match seams.len() {
+            // A seam that does not reach across leaves one strip.
+            0 | 1 => whole.clone(),
+            2 if seams == across => vec![vec![1, 2], vec![n + 1, n + 2]],
+            2 => vec![vec![1, n + 1], vec![2, n + 2]],
+            _ => vec![vec![1], vec![2], vec![n + 1], vec![n + 2]],
+        };
+        assert_eq!(patches.topology.chains, parts, "{seams:?}");
+        assert!(patches.topology.contacts.is_empty() && patches.topology.junctions.is_empty());
+    }
+    let t = ask("PATCHES", &across).topology;
+    for (status, _, _, start, end) in &t.rails {
+        assert_eq!(status, "OPEN");
+        let ends = [start, end].map(|e| set(e));
+        assert!(ends.contains(&set(&across)), "{ends:?}");
+    }
+    let borders = |seams: &[usize]| ask("STRIP_BOUNDARIES", seams).boundary;
+    assert_eq!(borders(&across), borders(&[]));
+}
+
+#[test]
+fn a_seam_inside_a_junction_leaves_it_one_junction() {
+    let c = cube(|_, _| 0.1);
+    let (m, node) = fanned(&c, 0.01);
+    let bevel = &c.strip | &node;
+    let inside = m
+        .table
+        .iter()
+        .filter(|(_, f)| f.iter().all(|f| node.contains(f)));
+    let seams = inside.map(|(e, _)| m.ids[e]).collect::<BTreeSet<_>>();
+    assert_eq!(seams.len(), 24);
+    let r = ask_with(&m, "PATCHES", &bevel, &[], &seams);
+    assert_eq!(
+        (r.topology.chains.len(), r.topology.junctions.len()),
+        (12, 8)
+    );
+    assert_eq!(r.topology.contacts.len(), 24);
 }
