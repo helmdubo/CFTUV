@@ -45,5 +45,6 @@
 - `tools/blender_scaffold_facade.py` и `blender_scaffold_variants.py`: KeyError на квилте из плоских граней (на самом фасаде первый зелёный).
 
 ## Гейты
+- NEXT · bevel-one-refusal · ветка claude/gate-bevel-one-refusal · gates/bevel-one-refusal.md · Непринятая фаска не отнимает карту у объекта
 - NEXT · bevel-exclude · ветка claude/gate-bevel-exclude · gates/bevel-exclude.md · Исключённая полоса не портит соседние фаски, узел не ложится на соседа
 - NEXT · bevel-bridge · ветка claude/gate-bevel-bridge · gates/bevel-bridge.md · Стены через фаску лежат одним куском
