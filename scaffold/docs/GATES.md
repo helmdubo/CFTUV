@@ -43,5 +43,4 @@
 
 ## Гейты
 
-- NEXT · blender-45 · ветка claude/gate-blender-45 · gates/blender-45.md · ничего, отладочные слои прежние
 - ACTIVE · straighten-keep-u · ветка claude/gate-straighten-keep-u · gates/straighten-keep-u.md · Straighten Edges не двигает вершины вдоль прямой

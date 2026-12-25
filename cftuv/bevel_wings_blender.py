@@ -108,7 +108,7 @@ def _mark_seams(mesh, pairs) -> int:
 
 
 def _remember(mesh, counters) -> None:
-    key = getattr(mesh, "session_uid", id(mesh))
+    key = mesh.session_uid
     LAST_COUNTERS.pop(key, None)
     if len(LAST_COUNTERS) >= LAST_COUNTERS_SIZE:
         LAST_COUNTERS.pop(next(iter(LAST_COUNTERS)))

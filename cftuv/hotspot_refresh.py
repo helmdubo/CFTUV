@@ -78,7 +78,7 @@ def _log(line: str) -> None:
 
 
 def _linked(mesh) -> bool:
-    return mesh.library is not None or getattr(mesh, "override_library", None) is not None or not getattr(mesh, "is_editable", True)
+    return mesh.library is not None or mesh.override_library is not None or not mesh.is_editable
 
 
 def _record_markup(mesh) -> str:
