@@ -47,3 +47,4 @@
 
 ## Гейты
 - ACTIVE · bevel-whole · ветка claude/gate-bevel-whole · gates/bevel-whole.md · Программа читает фаски целиком: подоконник не фаска, шов режет полосу
+- NEXT · bevel-exclude · ветка claude/gate-bevel-exclude · gates/bevel-exclude.md · Исключённая полоса не портит соседние фаски, узел не ложится на соседа
