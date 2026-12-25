@@ -634,6 +634,28 @@ def test_a_patch_that_the_core_cannot_fill_keeps_the_unwrap_and_every_repair_of_
     assert line.quality["island:0"].valid
 
 
+@pytest.mark.parametrize("order", (1, -1))
+def test_every_line_beside_a_patch_that_the_core_cannot_fill_is_named_and_no_other(poured, order):
+    walls = [_one_inside((.44, 1.01), 1.84), _one_inside((.29, 1.18), 1.08)]
+    points = {f"{n}{vertex}": (ref.position[0] + 10. * n, *ref.position[1:]) for n, (wall, _) in enumerate(walls) for vertex, ref in wall.vertices.items()}
+    faces = [[f"{n}{vertex}" for vertex in face.vertex_ids] for n, (wall, _) in enumerate(walls) for face in wall.faces.values()]
+    rows = [[f"{n}{vertex}" for vertex in row] for n, (_, top) in enumerate(walls) for row in (top, ["v0_0", "v1_0", "v2_0"])]
+    source = _marked(_panels(points, *faces[::order]), *rows)
+    line = _press(named(source, "of Blender"))
+    refused = {number for number, outcome in enumerate(line.result.line_outcomes)
+               if {v for edge in outcome.source_edge_ids for v in line.source.edges[edge].vertex_ids} <= {
+                   there for there, here in zip(line.source.vertices, source.vertices) if here[0] == "1"}}
+    assert len(refused) == 2 and [name for name, _ in _names(line)] == ["LINE_FILL_KEPT" if number in refused else "" for number in range(4)]
+
+
+def test_a_wall_with_no_vertex_inside_has_no_rows_that_may_bend(poured):
+    """One face, whose triangles with area hang together at a point: the conformal has no answer for them, and there is no question."""
+    top = _row("t", [(0., 2.5), (2., 2.5), (2.1, 2.8), (4., 2.8), (4.1, 2.5), (6., 2.5)])
+    line = _press(named(_marked(_panels(top | {"a": (0., 0.), "b": (6., 0.)}, ["a", "b", *[*top][::-1]]), [*top]), "of Blender"))
+    (before, after, _, refused), = poured
+    assert before == after and not refused and {name for name, _ in _names(line)} == {""}
+
+
 # ------------------------------------------------------------------------------------------ what the fill cannot do
 
 

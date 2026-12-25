@@ -7,7 +7,7 @@ Rules:
   edges determine the sharing of variables, never coincident points.
 - Compare with the original fill after layout and float32 conversion.
   A rejected trial never reaches the UV writer.
-- The inside of a patch beside a line of the user stands in columns (fill_lines).
+- The inside of a patch beside a line of the user laid by the shape of the wall stands in columns (fill_lines).
   A later repair may move it along the axis on which the line slid, not across.
 """
 
@@ -714,15 +714,16 @@ def fill_lines(result, faces, xyz, triangles, uv, standing):
         hold.update(j for pair, count in uses.items() if count == 1 for j in pair)
         cells = [[rings[f][i] for i in cell] for f in fs for cell in triangles[f]]
         cells = [cell for cell in cells if source_area([at[j][0] for j in cell])]
-        inside = {j: k for k, j in enumerate(dict.fromkeys(j for cell in cells for j in cell))}  # and those that hold
-        fit = solve_conformal([at[j][0] for j in inside], [[inside[j] for j in cell] for cell in cells], [at[j][1] for j in inside],
-                              density=1., shape_weight=0., proximity=0., anchors={inside[j]: at[j][1] for j in hold & inside.keys()})
-        if fit.reason:
-            continue
-        for f in fs:
-            placed[f] = tuple(here if j in hold or j not in inside else _stored(fit.uv[inside[j]]) for j, here in zip(rings[f], uv[f]))
-        columns[patch] = {result.line_outcomes[number].slide for number, beside in lines.items() if patch in beside}
-    return placed, columns, {number for number, beside in lines.items() if not beside <= columns.keys()}
+        number = {j: k for k, j in enumerate(dict.fromkeys(j for cell in cells for j in cell))}
+        if inside := number.keys() - hold:
+            fit = solve_conformal([at[j][0] for j in number], [[number[j] for j in cell] for cell in cells], [at[j][1] for j in number],
+                                  shape_weight=0., proximity=0., anchors={number[j]: at[j][1] for j in hold & number.keys()})
+            if fit.reason:
+                continue
+            for f in fs:
+                placed[f] = tuple(_stored(fit.uv[number[j]]) if j in inside else here for j, here in zip(rings[f], uv[f]))
+        columns[patch] = {result.line_outcomes[line].slide for line, beside in lines.items() if patch in beside}
+    return placed, columns, {line for line, beside in lines.items() if not beside <= columns.keys()}
 
 
 def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False,
