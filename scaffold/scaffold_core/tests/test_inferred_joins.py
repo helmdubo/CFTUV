@@ -20,7 +20,7 @@ from scaffold_core.tests.fixtures.planning import plan_bevel_joins
 from scaffold_core.tests.fixtures.quad_ladders import make_quad_grid_source
 from scaffold_core.tests.test_bevel_belt_loops import _cube
 from scaffold_core.tests.test_bevel_joins import _apart, _cross, _inner, _planned, _sewn
-from scaffold_core.user_filters.model import FilterOptions
+from scaffold_core.user_filters.model import RULE_BEVEL_WITH_ITS_SURFACES, FilterOptions, SeamDirective, SeamDirectiveKind
 
 
 def _request(binding):
@@ -109,20 +109,22 @@ def _far(x, y, z):
     return x * cos(turn) - y * sin(turn) + 60, x * sin(turn) + y * cos(turn) + 60, z
 
 
-def _without(name, excluded, seams=False, transform=_far, authored=(), **switches):
-    """The bevelled cube without this strip: its faces are excluded, or it is only not found. With `seams` the artist
-    outlined it, without them it is one patch with its two walls."""
+def _without(names, excluded, seams=False, transform=_far, authored=(), **switches):
+    """The bevelled cube without these strips: their faces are excluded, or they are only not found. With `seams` the artist
+    outlined them, without them each is one patch with its two walls."""
     base, whole = _cube(transform=transform)
     request, source = _request(whole), base.source_snapshot
-    lost, = (i for i, faces in enumerate(request["strips"]) if name in faces)
+    lost = frozenset(names.split())
+    kept = [i for i, faces in enumerate(request["strips"]) if not faces & lost]
+    assert len(kept) == len(request["strips"]) - len(lost)
     if not seams:
-        rails = {e for side in request["rails"][lost][1:3] for e in side}
+        rails = {e for i, sides in enumerate(request["rails"]) if i not in kept for side in sides[1:3] for e in side}
         source = replace(source, marks=tuple(m for m in source.marks if m.target_id not in rails))
     for key in ("strips", "rails"):
-        request[key] = request[key][:lost] + request[key][lost + 1:]
-    request["contacts"] = tuple((i - (i > lost), j, edges) for i, j, edges in request["contacts"] if i != lost)
+        request[key] = tuple(request[key][i] for i in kept)
+    request["contacts"] = tuple((kept.index(i), j, edges) for i, j, edges in request["contacts"] if i in kept)
     if excluded:
-        request["excluded_faces"] = frozenset({name})
+        request["excluded_faces"] = lost
     if authored:
         request["authored_faces"] = frozenset(authored)
     first, failures = passes.prepare_inferred_joins(source, [request])
@@ -188,11 +190,19 @@ def test_a_junction_without_room_at_its_strips_hangs_on_the_excluded_one_or_lies
 
 
 def test_a_cut_of_the_user_at_the_border_to_an_excluded_strip_stays_and_is_not_tried():
-    ctx, binding, _ = _without("strip000", excluded=True, seams=True)
-    cut, other = sorted(binding.excluded_borders)
+    """Two of the junctions have two such borders each. The rigid one goes first (strip101 is twisted), then the longer."""
+    def tall(x, y, z):
+        return x, y, 2 * z + .4 * (x > 0 and y == -1 and z > 0)
+
+    ctx, binding, _ = _without("strip100 strip000 strip101", excluded=True, seams=True, transform=tall)
+    cut, other = "chain:e_v11_v12", "chain:e_v51_v52"
     plan, _ = _planned(ctx, binding, (cut,))
-    tried = {k for row in _tries(plan) for k in row}
-    assert other in tried and cut not in tried and not _apart(plan)
+    rows = _tries(plan)
+    tried = {k for row in rows for k in row}
+    assert len(binding.excluded_borders) == 6 and tried & binding.excluded_borders == binding.excluded_borders - {cut}
+    assert other in tried and not _apart(plan)
+    assert {row[1:] for row in rows if len(set(row) & binding.excluded_borders) == 2} == {
+        ("chain:e_v01_v02", "chain:e_v00_v01"), ("chain:e_v40_v41", "chain:e_v41_v42")}
 
 
 def test_a_cut_of_another_rule_at_that_border_stays_and_is_not_tried():
@@ -202,6 +212,27 @@ def test_a_cut_of_another_rule_at_that_border_stays_and_is_not_tried():
     plan, decisions = _planned(ctx, binding)
     assert not before.keys() & {k for row in _tries(plan) for k in row} and not _apart(plan)
     assert {k: decisions[k].directive for k in before} == before
+
+
+def test_a_join_of_another_rule_at_that_border_gives_way_to_the_word():
+    ctx, binding, _ = _without("strip000", excluded=True, seams=True)
+    filters, joined = ctx.filter_snapshot, min(binding.excluded_borders)
+    a, = (a for a in ctx.relation_snapshot.patch_adjacencies.values() if a.chain_id == joined)
+    join = SeamDirective(joined, a.first_patch_id, a.second_patch_id, SeamDirectiveKind.JOIN, RULE_BEVEL_WITH_ITS_SURFACES)
+    assert joined not in {d.chain_id for d in filters.directives}
+    plan, decisions = _planned(replace(ctx, filter_snapshot=replace(filters, directives=(*filters.directives, join))), binding)
+    assert decisions[joined].directive.kind is SeamDirectiveKind.SPLIT and not decisions[joined].accepted and not _apart(plan)
+
+
+def test_a_named_junction_with_no_strip_left_is_an_ordinary_patch():
+    """The artist named it, then excluded all three of its strips, each outlined by seams. It asks for no seam."""
+    ctx, binding, failures = _without("strip000 strip100 strip200", excluded=True, seams=True, authored=("node0",))
+    alone, = {p.id for p in binding.junctions} - {p.id for p in binding.joined_junctions}
+    assert not failures and (len(binding.strips), len(binding.junctions), alone) == (9, 8, "patch:seed:node0")
+    plan, _ = _planned(ctx, binding)
+    borders = {a.chain_id for a in ctx.relation_snapshot.patch_adjacencies.values() if alone in (a.first_patch_id, a.second_patch_id)}
+    assert len(borders) == 3 and borders <= binding.excluded_borders and not _apart(plan)
+    assert len(_tries(plan)) == 7 and not borders & {k for row in _tries(plan) for k in row}
 
 
 @pytest.mark.parametrize("excluded, refused", [(("f1", "f2"), False), (("f1",), True), ((), True)])

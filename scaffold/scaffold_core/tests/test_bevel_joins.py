@@ -692,7 +692,7 @@ def test_a_junction_the_assembly_leaves_apart_is_noted_beside_a_cut_of_the_user_
         check_bevel_joins(topology, binding, notes=notes)
         assert notes == [f"BEVEL_JOIN_APART {junction}"]
         for lost in contacts:
-            for outcome in (StitchOutcome.SPLIT, StitchOutcome.CYCLE):
+            for outcome in set(StitchOutcome) - {StitchOutcome.OVERLAP, StitchOutcome.FRAME_BARRIER}:
                 other_way = tuple(replace(d, outcome=outcome) if d.chain_id == lost else d for d in topology.assembly.decisions)
                 with pytest.raises(ValueError, match="^BEVEL_JOIN_JUNCTION"):
                     check_bevel_joins(replace(topology, assembly=replace(topology.assembly, decisions=other_way)), binding, notes=[])
