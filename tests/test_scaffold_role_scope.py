@@ -265,11 +265,13 @@ def test_the_networks_without_a_word_are_refuted_before_pass_1_and_a_marked_one_
     assert (kept and kept.split.strip) == strips
 
 
+@pytest.mark.parametrize("stage", ["BIND", "PLAN"])
 @pytest.mark.parametrize("overrides, owner, strips", [
     ({0: 1}, "p0", [{0, 2}, {2}]), ({0: 1}, "p2", [{0, 2}, {0}]), ({0: 1}, None, [{0, 2}]), ({}, "p0", [{0, 2}, None])])
 def test_a_refusal_of_the_plan_that_says_whose_seam_it_is_takes_that_network_and_one_that_does_not_takes_the_object(
-        host, overrides, owner, strips):
-    """Each network is sound alone. Without a word of the user the whole guess goes, as before."""
+        host, overrides, owner, strips, stage):
+    """Each network is sound alone, before the plan too: a strip that the artist cut along is two of them side by side. Without
+    a word of the user the whole guess goes, as before."""
     uv, ctx, roles, read = host
     read.return_value = replace(roles, overrides=overrides)
     base = NS(topology_snapshot=NS(patches={f"p{i}": NS(source_face_ids=(f"f{i}",)) for i in range(5)}))
@@ -277,11 +279,16 @@ def test_a_refusal_of_the_plan_that_says_whose_seam_it_is_takes_that_network_and
     if owner:
         refusal.patch_ids = frozenset({owner, "p4"})
 
+    def bind(_, *, strips, **__):
+        if stage == "BIND" and len(strips) == 2:
+            raise refusal
+        return NS(strips=strips)
+
     def inspect(part, inferred, warnings):
         seen.append(part and part.split.strip)
         if part:
             review = scaffold_bevel.RoleReview(ctx.active_object.data, part)
-            api = NS(bevel_index=lambda _: None, bind_bevels=lambda _, *, strips, **__: NS(strips=strips), rigidity=Mock(),
+            api = NS(bevel_index=lambda _: None, bind_bevels=bind, rigidity=Mock(),
                      check_bevel_scope=Mock(), prepare_quilts=Mock(side_effect=[PLAN if len(seen) > 1 else refusal]))
             review.prepare_quilts(api, base, review.bind(api, base))
         return warnings
@@ -292,6 +299,42 @@ def test_a_refusal_of_the_plan_that_says_whose_seam_it_is_takes_that_network_and
         with pytest.raises(ValueError, match="^BEVEL_JOIN_CONFLICT chain:e48$"):
             uv.with_bevel_roles(ctx, inspect)
     assert seen == strips
+
+
+@pytest.mark.parametrize("alone", [False, True], ids=("every strip is asked about", "one is not"))
+@pytest.mark.parametrize("overrides, strips, told", [
+    ({0: 1}, {2}, GONE + "f0, f1 ("), ({2: 1}, {2}, "BEVEL_BIND_INTERRUPTED edge=e0"), ({1: 2, 2: 1}, {2}, GONE + "f1, f0 (")])
+def test_beside_a_word_a_strip_that_is_cut_through_leaves_with_its_own_network(host, overrides, strips, told, alone):
+    """The strip f0 runs on behind its edge e0, where no bevel is read. The word stands on it or on the other network. A third
+    strip without a word and without a junction is not asked about at all, and that takes neither of the two."""
+    uv, ctx, roles, read = host
+    t = replace(roles.split.topology, interrupted=(0,))
+    split = replace(roles.split, topology=t)
+    if alone:
+        split = replace(split, strip=split.strip | {4}, topology=replace(
+            t, chains=(*t.chains, frozenset({4})), rails=(*t.rails, ("OPEN", (12,), (13,), (14,), ()))))
+    read.return_value = replace(roles, split=split, overrides=overrides, boundary=roles.boundary | ({12, 13, 14} if alone else set()))
+    source = NS(marks=[NS(target_id=f"e{i}", value=1, kind="USER") for i in range(15)], edges={})
+    assert scaffold_bevel.prepare(NS(mark_kind=NS(SEAM="SEAM", USER="USER")), source, scaffold_bevel.query(ctx.active_object, [])[0]) == (source, 0)
+    assert len(scaffold_bevel.asked(ctx.active_object)) == 4  # Pick and Detach
+    (part, _, warnings), seen, _ = _reviewed(uv, ctx, lambda *_: "")
+    assert part.split.strip == strips and not part.split.topology.interrupted and len(seen) == 2
+    assert warnings[:-1] == ["Skipped unconfirmed bevel strips"] * alone and warnings[-1].startswith(told)
+    assert part.boundary >= set(range(6)) if told.startswith(GONE) else part.boundary == {6, 7, 8, 10, 11}
+    # Without a word the seams answer for the whole mesh, also where the strip cut through is the one that is not asked about.
+    cut = replace(split, topology=replace(split.topology, interrupted=(12 if alone else 0,)))
+    read.return_value = replace(read.return_value, overrides={}, split=cut)
+    assert scaffold_bevel.query(ctx.active_object, []) == (None, False)
+
+
+def test_a_face_that_is_read_as_nothing_beside_an_excluded_strip_takes_no_marked_bevel_with_it(host):
+    """The strip at a junction is excluded, so the junction is read as neither. The marked bevels are asked about without it."""
+    uv, ctx, roles, read = host
+    marked = replace(roles, source=bf.BEVEL_SELECT_FACE_STRENGTH, boundary=roles.boundary | {12, 13, 14}, overrides={4: -1})
+    read.return_value = replace(marked, split=replace(roles.split, unresolved=frozenset({4})))
+    part, inferred, _ = uv.with_bevel_roles(ctx, lambda *args: args)
+    assert part == replace(marked, ambiguous=frozenset({4})) and not inferred
+    assert bevel_native.selection_problem(part.split) is None
 
 
 def test_a_marked_face_that_is_read_as_no_bevel_is_named_and_counts_as_excluded(host, monkeypatch):
@@ -407,20 +450,23 @@ def _record(**fields):
     return make_dataclass("Record", fields)(**fields)
 
 
-@pytest.mark.parametrize("confirmed, refused, laid, told", [
-    ({}, (), [range(12)], None), ({}, ("f0",), [range(12), range(6, 12)], None), ({}, ("f0", "f2"), [range(12), ()], None),
-    ({0: 1}, ("f0",), [range(12), range(12)], GONE + "f0, f1 ("),
-    ({0: 1}, ("f0", "f2"), [range(12), range(6)], GONE + "f0, f1 ("),
-    ({0: 2}, (), [range(12)], "Not a bevel, its role is not used: f0"),
-], ids=("bound", "one is refused", "all are refused", "a marked one is refused", "one of two refused ones is marked",
-        "a mark on no such bevel"))
-def test_select_corners_binds_the_bevels_and_asks_nothing_about_joins(host, confirmed, refused, laid, told):
+@pytest.mark.parametrize("confirmed, cut, refused, laid, told", [
+    ({}, (), (), [range(12)], None), ({}, (), ("f0",), [range(12), range(6, 12)], None),
+    ({}, (), ("f0", "f2"), [range(12), ()], None),
+    ({0: 1}, (), ("f0",), [range(12), range(12)], GONE + "f0, f1 ("),
+    ({0: 1}, (0,), ("f0",), [range(12), range(12)], GONE + "f0, f1 ("),
+    ({0: 1}, (), ("f0", "f2"), [range(12), range(6)], GONE + "f0, f1 ("),
+    ({0: 2}, (), (), [range(12)], "Not a bevel, its role is not used: f0"),
+], ids=("bound", "one is refused", "all are refused", "a marked one is refused", "a marked one is cut through",
+        "one of two refused ones is marked", "a mark on no such bevel"))
+def test_select_corners_binds_the_bevels_and_asks_nothing_about_joins(host, confirmed, cut, refused, laid, told):
     """The whole mesh is read, also a part of it that Unwrap refuses. A refused bevel leaves no border in the last reading,
     but for one that the user marked: it is named, its borders stay and the others are read."""
     from cftuv import scaffold_corners as corners
 
     uv, ctx, roles, read = host
-    read.return_value = replace(roles, overrides=confirmed)
+    split = replace(roles.split, topology=replace(roles.split.topology, interrupted=cut))
+    read.return_value = replace(roles, split=split, overrides=confirmed)
     faces = dict.fromkeys(f"f{i}" for i in range(5))
     mesh = _record(edges=dict.fromkeys(f"e{i}" for i in range(15)), faces=faces, selected_face_ids=("f4",), marks=())
     blocked = NS(has_blocking=True, diagnostics=(NS(severity="BLOCKING", code="CLOSED", message="a part without seams"),))
@@ -463,17 +509,20 @@ def test_select_corners_binds_the_bevels_and_asks_nothing_about_joins(host, conf
 
 
 def test_pick_and_detach_take_the_bevels_that_unwrap_asks_about(host, capsys):
-    """Every strip and junction of the query; none where nothing was found, and none, by name, where a marked one is refused."""
+    """Every strip and junction of the query, one that Unwrap refuses too; none where nothing was found or the roles are stale."""
     _, ctx, roles, read = host
     topology = roles.split.topology
     assert scaffold_bevel.asked(ctx.active_object) == (*topology.chains, *topology.junctions)
     branched = replace(topology, rails=(topology.rails[0], ("BRANCHED", *topology.rails[1][1:])))  # Unwrap does not ask about these
     read.return_value = replace(roles, split=replace(roles.split, topology=branched))
     assert scaffold_bevel.asked(ctx.active_object) == (topology.chains[0], topology.junctions[0])
-    read.return_value = replace(roles, overrides={1: 1})
+    marked = replace(roles, split=replace(roles.split, topology=branched), overrides={2: 1})  # but about this one it does
+    for read.return_value in (replace(roles, overrides={1: 1}), marked):
+        assert scaffold_bevel.asked(ctx.active_object) == (*topology.chains, *topology.junctions)
+    read.side_effect = ValueError("BEVEL_ROLE_STALE")
     capsys.readouterr()
     assert scaffold_bevel.asked(ctx.active_object) == ()
-    assert "BEVEL_BIND_AUTHORED_ROLE face=1 using mesh seams" in capsys.readouterr().out
+    assert "BEVEL_ROLE_STALE using mesh seams" in capsys.readouterr().out
     read.side_effect = RuntimeError("BEVEL_NATIVE_UNAVAILABLE")
     assert scaffold_bevel.asked(ctx.active_object) == ()
     read.side_effect = RuntimeError("BEVEL_NATIVE_BROKEN")
@@ -640,7 +689,7 @@ def test_two_inferred_claims_of_one_rail_only_remove_each_other(host):
     t = replace(t, chains=(*t.chains, frozenset({4})),
                 rails=(t.rails[0], ("OPEN", (0,), (8,), (7,), (9,)), ("OPEN", (12,), (13,), (14,), ())))
     split = replace(roles.split, strip=roles.split.strip | {4}, topology=t)
-    read.return_value = replace(roles, split=split, overrides={4: 1}, boundary=roles.boundary | {12, 13})
+    read.return_value = replace(roles, split=split, overrides={4: 1}, boundary=roles.boundary - {6} | {12, 13})
     part, inferred, warnings = uv.with_bevel_roles(ctx, lambda *args: args)
     assert not inferred and "BEVEL_BIND_RAIL_NEIGHBOR (x2)" in warnings
     assert part.split.strip == {4} and not part.split.node

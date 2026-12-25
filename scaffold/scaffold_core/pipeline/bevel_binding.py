@@ -512,7 +512,9 @@ def bind_bevels(context: PipelineContext, *, strips, junctions, rails, contacts,
         sides = tuple(_side(patch, edges, ids, uses, adjacent, topology) for edges, ids in zip(request[1:], expected))
         for side in sides[0] + sides[1]:
             if side.neighbor and side.neighbor.id in bevel_ids:
-                raise ValueError(f"BEVEL_BIND_RAIL_NEIGHBOR patch={patch.id} edge={side.edge_id}")
+                error = ValueError(f"BEVEL_BIND_RAIL_NEIGHBOR patch={patch.id} edge={side.edge_id}")
+                error.patch_ids = patch.id, side.neighbor.id
+                raise error
         result.append(StripBinding(patch, reading, *sides))
     nodes = patches[len(strips):]
     roles = []

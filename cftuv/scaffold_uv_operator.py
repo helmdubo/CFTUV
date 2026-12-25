@@ -238,7 +238,8 @@ def _verify(api, mesh, plan, result, info, notes, trace):
     def across(q):
         return sum(len({result.patch_by_source_face[f] for f in pair}) > 1 for pair in q.overlap_pairs)
 
-    # A mark or a role gives no map of the bevels alone: with every wall broken the object is refused, as without it.
+    # A mark or a role gives no map of the bevels alone: with every quilt of a wall broken the object is refused, also where
+    # the borders of a network that left broke the last one. Where the user named every face there is no wall to ask for.
     said, patches = info.pop("marked_faces", ()), plan.context.topology_snapshot.patches
     walls = wanted if not said else {
         q.id for q in result.assembly.islands if any(not said.issuperset(patches[p].source_face_ids) for p in q.patch_ids)}
@@ -247,7 +248,7 @@ def _verify(api, mesh, plan, result, info, notes, trace):
         q.flipped or q.collapsed > q.unresolved or q.triangle_count <= q.source_degenerate
         or (key in plan.walls and across(q)) or (key in checked and not q.valid)
         or (key in plan.belt_islands and q.source_degenerate))}
-    refused = unmeasured or bad >= walls
+    refused = unmeasured or bad >= (walls or wanted)
     coupled = checked | plan.walls | set(plan.belt_islands) | {
         c.island_id for c in result.constraints if getattr(c, "station_axis", None)}
     retained = {}

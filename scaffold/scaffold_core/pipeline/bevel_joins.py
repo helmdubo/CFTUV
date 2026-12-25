@@ -362,7 +362,7 @@ def check_bevel_joins(result: QuiltTopology, binding: BevelBinding, *, notes=Non
                     if d.chain_id in seams[patch] and d.directive and d.directive.kind is SeamDirectiveKind.JOIN)
         note(" ".join(("BEVEL_JOIN_APART_BY_USER", patch, *outcomes)))
 
-    # No room for a strip. An angle defect is the shape of its wall; an angle that was not measured is no answer.
+    # No room for a bevel. An angle defect is the shape of its wall; an angle that was not measured is no answer.
     no_room = {d.chain_id: f"{d.outcome.value} {d.reason}" for d in result.assembly.decisions
                if d.outcome in (StitchOutcome.OVERLAP, StitchOutcome.FRAME_BARRIER, StitchOutcome.CUT_BEFORE_DETACH)
                or d.outcome is StitchOutcome.GATE and d.angles_measured}
@@ -390,11 +390,9 @@ def check_bevel_joins(result: QuiltTopology, binding: BevelBinding, *, notes=Non
             if d.chain_id not in binding.excluded_places:
                 raise ValueError(error)
             degree.update(pair & nodes)
-    no_place = {d.chain_id for d in result.assembly.decisions
-                if d.outcome in (StitchOutcome.OVERLAP, StitchOutcome.FRAME_BARRIER)}
     for junction in binding.joined_junctions:
         if not degree[junction.id]:
-            if junction.id not in beside and seams[junction.id] <= no_place:
+            if junction.id not in beside and seams[junction.id] <= no_room.keys():
                 note(f"BEVEL_JOIN_APART {junction.id}")
             else:
                 apart(junction.id, error)

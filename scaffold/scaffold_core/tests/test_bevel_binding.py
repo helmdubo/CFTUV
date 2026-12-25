@@ -284,8 +284,9 @@ def test_one_connected_role_cannot_be_split_across_an_internal_seam():
     for rails in (sides, (ends[0], sides[1]), (sides[0], ends[1])):
         for strip, row in zip(groups, rails):  # either strip is read on its own
             assert bind_bevels(ctx, strips=(strip,), junctions=(), rails=(row,), contacts=()).strips
-        with pytest.raises(ValueError, match="^BEVEL_BIND_RAIL_NEIGHBOR .* edge=e1"):
+        with pytest.raises(ValueError, match="^BEVEL_BIND_RAIL_NEIGHBOR .* edge=e1") as refused:
             bind_bevels(ctx, strips=groups, junctions=(), rails=rails, contacts=())
+        assert set(refused.value.patch_ids) == {p.id for p in ctx.topology_snapshot.patches.values()}  # whose seam it is, for the caller
 
 
 @pytest.mark.parametrize("turned", list(product((False, True), repeat=2)))

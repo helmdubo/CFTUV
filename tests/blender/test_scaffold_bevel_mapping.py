@@ -106,22 +106,28 @@ def _artist_cut():
         assert _source(obj) == source and _maps(mesh)[:len(maps)] == maps
 
 
+def _upright_box(marks, offset=.1):
+    """A cube without seams, its four upright edges beveled in two segments and marked by Blender."""
+    _clean()
+    assert bpy.ops.mesh.primitive_cube_add() == {"FINISHED"}
+    obj = bpy.context.active_object
+    bpy.context.tool_settings.mesh_select_mode = (False, True, False)
+    assert bpy.ops.object.mode_set(mode="EDIT") == {"FINISHED"}
+    bm = bmesh.from_edit_mesh(obj.data)
+    for edge in bm.edges:
+        edge.select = abs(edge.verts[0].co.z - edge.verts[1].co.z) > 1.
+    bm.select_flush_mode()
+    assert bpy.ops.mesh.bevel(offset=offset, segments=2, affect="EDGES", face_strength_mode=marks) == {"FINISHED"}
+    assert bpy.ops.object.mode_set(mode="OBJECT") == {"FINISHED"}
+    return obj
+
+
 def _upright_bevels_alone():
     """Only the upright edges of a box are beveled, Blender marks them, and there is no seam: the bevels alone are sound, every wall
     is broken. That is no map: the box is refused as the same one without marks, whose faces are one patch. Its maps stay."""
     for marks, reason in (("ALL", "QUILT_INVALID_UV"), ("NONE", "TOPOLOGY_PATCH_OUTER_LOOP_COUNT")):
-        _clean()
-        assert bpy.ops.mesh.primitive_cube_add() == {"FINISHED"}
-        obj = bpy.context.active_object
+        obj = _upright_box(marks)
         mesh = obj.data
-        bpy.context.tool_settings.mesh_select_mode = (False, True, False)
-        assert bpy.ops.object.mode_set(mode="EDIT") == {"FINISHED"}
-        bm = bmesh.from_edit_mesh(mesh)
-        for edge in bm.edges:
-            edge.select = abs(edge.verts[0].co.z - edge.verts[1].co.z) > 1.
-        bm.select_flush_mode()
-        assert bpy.ops.mesh.bevel(offset=.1, segments=2, affect="EDGES", face_strength_mode=marks) == {"FINISHED"}
-        assert bpy.ops.object.mode_set(mode="OBJECT") == {"FINISHED"}
         assert len(bevel_native.whole_mesh_roles(obj).split.topology.chains) == 4
         before = _source(obj), _maps(mesh)
         try:
@@ -131,6 +137,34 @@ def _upright_bevels_alone():
         else:
             raise AssertionError("Sound bevels alone are no map")
         assert (_source(obj), _maps(mesh)) == before
+
+
+def _one_bevel_leaves():
+    """The top and the bottom are cut off by seams. One upright bevel is cut along, so its halves are two bevels side by side, or
+    no bevel is found and the user names one row of two a strip. What does not fit leaves by name, the map stays."""
+    for marks, offset, strips in (("ALL", .1, 3), ("NEW", .3, 0)):
+        obj = _upright_box(marks, offset)
+        mesh = obj.data
+        level = {f.index for f in mesh.polygons if abs(f.normal.z) > .9}
+        faces = {}
+        for f in mesh.polygons:
+            for key in f.edge_keys:
+                faces.setdefault(key, set()).add(f.index)
+        if strips:
+            left = min(bevel_native.whole_mesh_roles(obj).split.topology.chains, key=min)
+        else:
+            assert not bevel_native.whole_mesh_roles(obj).split.topology.chains
+            left = {next(f.index for f in mesh.polygons if max(map(abs, f.normal)) < .99)}
+            _enter_face_selection(obj, left)
+            assert bpy.ops.hotspotuv.bevel_role(role="STRIP") == {"FINISHED"}
+            assert bpy.ops.object.mode_set(mode="OBJECT") == {"FINISHED"}
+            assert bevel_native.whole_mesh_roles(obj).split.topology.interrupted
+        for edge in mesh.edges:
+            edge.use_seam = bool(faces[edge.key] & level) or faces[edge.key] == left
+        capture = {}
+        text, _ = uv._build(bpy.context, False, capture=capture)
+        assert "Bevels not read, laid as plain faces: " + ", ".join(f"f{f}" for f in sorted(left)) + " (" in text, text
+        assert "BROKEN" not in text and len(capture["binding"].strips) == strips and text.startswith("Scaffold | 3 islands"), text
 
 
 def level_box(noise=0.):
@@ -353,6 +387,7 @@ if __name__ == "__main__":
                 assert _unwrap(_cube(segments, mode)) == expected, (segments, mode)
         _artist_cut()
         _upright_bevels_alone()
+        _one_bevel_leaves()
         _cut_across()
         _unread_pieces()
         for segments in (1, 3):

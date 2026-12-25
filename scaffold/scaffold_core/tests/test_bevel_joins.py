@@ -663,6 +663,12 @@ def test_a_cut_of_the_user_sews_the_strip_to_its_other_surface(up):
         check_bevel_joins(plan.topology, binding)
 
 
+# A seam is refused for want of room; an angle defect of the walls is that too, an angle that was not measured is no answer.
+_NO_ROOM = {StitchOutcome.OVERLAP, StitchOutcome.FRAME_BARRIER, StitchOutcome.CUT_BEFORE_DETACH, StitchOutcome.GATE}
+_MEASURED = dict(gate_vertex_ids=("v",), measured_defects=(("v", .1),))
+_UNMEASURED = [dict(outcome=StitchOutcome.GATE, gate_vertex_ids=("v",), measured_defects=angles) for angles in ((), (("v", nan),))]
+
+
 def _without_the_word(topology, chains):
     """The same decisions, with the directives on these seams no longer the user's."""
     decisions = tuple(replace(d, directive=replace(d.directive, rule="user")) if d.chain_id in chains else d
@@ -672,8 +678,8 @@ def _without_the_word(topology, chains):
 
 def test_a_junction_the_assembly_leaves_apart_is_noted_beside_a_cut_of_the_user_and_without_one():
     """The frame of the flat junction crosses no bent strip. The strips are sewn to their walls first and stay there:
-    the junction lies apart, not a strip. Every contact must have been tried and refused: with another outcome at one
-    of them the plan has lost a seam."""
+    the junction lies apart, not a strip. Every contact must have been tried and had no room, as for a strip: with another
+    outcome at one of them the plan has lost a seam."""
     ctx, binding = _cross(profile=((2, 1, .3), (1, 2, -.4)))
     strip, junction = binding.strips[-1], binding.junctions[0].id
     cut, other = _rails(strip)
@@ -688,14 +694,18 @@ def test_a_junction_the_assembly_leaves_apart_is_noted_beside_a_cut_of_the_user_
         assert len(contacts) == 4 and {said[k].outcome for k in contacts} == {StitchOutcome.FRAME_BARRIER}
         assert (junction,) in [q.patch_ids for q in planned.topology.assembly.islands]
     for topology in (own.topology, _without_the_word(plan.topology, cut)):
-        notes = []
-        check_bevel_joins(topology, binding, notes=notes)
-        assert notes == [f"BEVEL_JOIN_APART {junction}"]
+        def said(chain=None, **change):
+            notes, decisions = [], tuple(replace(d, **change) if d.chain_id == chain else d for d in topology.assembly.decisions)
+            check_bevel_joins(replace(topology, assembly=replace(topology.assembly, decisions=decisions)), binding, notes=notes)
+            return notes
+
+        assert said() == [f"BEVEL_JOIN_APART {junction}"]
         for lost in contacts:
-            for outcome in set(StitchOutcome) - {StitchOutcome.OVERLAP, StitchOutcome.FRAME_BARRIER}:
-                other_way = tuple(replace(d, outcome=outcome) if d.chain_id == lost else d for d in topology.assembly.decisions)
+            for outcome in _NO_ROOM:
+                assert said(lost, outcome=outcome, **_MEASURED) == said()
+            for change in (*(dict(outcome=outcome) for outcome in set(StitchOutcome) - _NO_ROOM), *_UNMEASURED):
                 with pytest.raises(ValueError, match="^BEVEL_JOIN_JUNCTION"):
-                    check_bevel_joins(replace(topology, assembly=replace(topology.assembly, decisions=other_way)), binding, notes=[])
+                    said(lost, **change)
 
 
 def test_a_junction_takes_a_place_that_nothing_else_wants():
@@ -750,13 +760,10 @@ def test_a_strip_beside_the_cut_one_that_comes_off_is_noted_too():
 
     assert said() == [f"BEVEL_JOIN_APART {strip.patch.id} {min(UP_X, UP_Y)} {barrier} {max(UP_X, UP_Y)} {barrier}"]
     assert said(refusals=((strip.patch.id, "RAIL_OFF_ITS_WALL"),)) == said()
-    room = {StitchOutcome.OVERLAP, StitchOutcome.FRAME_BARRIER, StitchOutcome.CUT_BEFORE_DETACH, StitchOutcome.GATE}
-    measured = dict(gate_vertex_ids=("v",), measured_defects=(("v", .1),))
     for chain in (UP_X, UP_Y):
-        assert all(len(said(chain, outcome=outcome, **measured)) == 1 for outcome in room)
+        assert all(len(said(chain, outcome=outcome, **_MEASURED)) == 1 for outcome in _NO_ROOM)
         # Anything else is a seam that the program lost: a rail not tried, a cycle, an angle that was not measured.
-        for change in (*(dict(outcome=outcome, **measured) for outcome in set(StitchOutcome) - room),
-                       *(dict(outcome=StitchOutcome.GATE, gate_vertex_ids=("v",), measured_defects=angles) for angles in ((), (("v", nan),))),
+        for change in (*(dict(outcome=outcome, **_MEASURED) for outcome in set(StitchOutcome) - _NO_ROOM), *_UNMEASURED,
                        dict(chain_id="chain:none")):
             with pytest.raises(ValueError, match=f"^BEVEL_JOIN_DETACHED {strip.patch.id}$"):
                 said(chain, **change)

@@ -124,7 +124,7 @@ def _scope_index(mesh, roles):
     """Index the original contact order and incident faces once per review."""
     split = roles.split
     t = split.topology
-    if (t.interrupted or t.opened or t.bisected or len(t.rails) != len(t.chains)
+    if (t.opened or t.bisected or len(t.rails) != len(t.chains)
             or roles.cuts != {e for _, _, shared in t.contacts for e in shared}):
         return None
     by_strip, by_node = defaultdict(list), defaultdict(list)
@@ -164,7 +164,8 @@ def _subset(mesh, roles, keep, nodes, index=None, left=frozenset()):
     selected = (t.contacts[k] for k in sorted(contacts))
     kept = replace(t, chains=tuple(t.chains[i] for i in ids), rails=tuple(t.rails[i] for i in ids),
                    junctions=tuple(t.junctions[j] for j in js),
-                   contacts=tuple((ids[i], js[j], side) for i, j, side in selected))
+                   contacts=tuple((ids[i], js[j], side) for i, j, side in selected),
+                   interrupted=tuple(e for e in t.interrupted if e in boundary))
     cuts = frozenset(e for _, _, shared in kept.contacts for e in shared)
     if cuts != roles.cuts & boundary:
         return None
@@ -289,6 +290,7 @@ class RoleReview:
                 self.accepted.append((strips, junctions, binding))
         if self.marked and not self.failures and not self.left:  # each is sound alone: the plan says whose the seam is
             self._leave(self.base, getattr(error, "patch_ids", ()), self.groups, error)
+            self.finish()  # the rest is asked again, it has no bindings of its own yet
         if not self.failures and not self.left:
             raise error
 
@@ -462,6 +464,8 @@ def query(obj, warnings, *, trace=None):
             trace.skip("JOIN_BEVELS", "No bevel strips or junctions detected")
         return None, False
     if roles.source == BEVEL_SELECT_FACE_STRENGTH:
+        if split.unresolved:  # read as neither beside a strip that the user excluded: the others are asked about without it
+            roles = replace(roles, split=replace(split, unresolved=frozenset()), ambiguous=roles.ambiguous | split.unresolved)
         if left := _unread(obj, roles):
             _tell(f"Bevels not read, laid as plain faces: {_some([f'f{f}' for f in left])}", warnings, trace)
             roles = replace(roles, overrides=roles.overrides | dict.fromkeys(left, -1))  # as those of a network that left
@@ -475,7 +479,7 @@ def query(obj, warnings, *, trace=None):
             return roles, False
         if not bevel_native.selection_problem(split):
             return roles, True
-    elif keep or nodes:
+    elif (keep or nodes) and (authored or not topology.interrupted):  # without a word the seams answer for a strip cut through
         subset = _subset(obj.data, roles, keep, nodes)
         if subset is not None and (authored or not bevel_native.selection_problem(subset.split)):
             if authored:
@@ -510,8 +514,9 @@ def asked(obj):
 
 def prepare(api, source, roles):
     """Project missing boundaries onto the immutable input. Keep every artist seam."""
-    # A strip that branches is of a network of the user: it is refused by name when it is bound.
-    if (problem := bevel_native.selection_problem(roles.split)) and problem[0] != "BEVEL_CHAIN_RAILS_UNRESOLVED":
+    # A strip that branches, or beside a word of the user one that is cut through, is refused with its network when it is bound.
+    owned = {"BEVEL_CHAIN_RAILS_UNRESOLVED"} | ({"BEVEL_INTERRUPTED_STRIP"} if _authored(roles) else set())
+    if (problem := bevel_native.selection_problem(roles.split)) and problem[0] not in owned:
         raise ValueError(f"{problem[0]} - {problem[1]}")
     boundary = roles.boundary | roles.cuts
     kinds = api.mark_kind
@@ -546,6 +551,8 @@ def _binding_arguments(roles):
 
 def bind(api, base, roles, index=None):
     """Translate source IDs only. A mismatch must fail before any UV write."""
+    if cut := roles.split.topology.interrupted:
+        raise ValueError(f"BEVEL_BIND_INTERRUPTED edge=e{cut[0]}")
     arguments = _binding_arguments(roles)
     if roles.source == _SEAM_NETWORK:
         arguments["infer_from_seams"] = True

@@ -329,9 +329,10 @@ def test_what_became_of_the_cuts_of_the_user_is_one_warning_for_each_code(host, 
 
 
 @pytest.mark.parametrize("marked, whole, refused", [((), True, False), (("f1", "f99"), True, True), (("f1", "f99"), False, False),
-                                                    (("f1",), True, False)])
+                                                    (("f1",), True, False), (("f0", "f1", "f99"), True, False)])
 def test_sound_bevels_alone_are_no_map_of_a_mesh_with_marks(host, monkeypatch, marked, whole, refused):
-    """The one quilt with a wall is broken, the other is a marked bevel. Without the word the object keeps such a map."""
+    """The one quilt with a wall is broken, the other is a marked bevel. Without the word the object keeps such a map, and so
+    does one whose every face the user named: it has no wall that could be broken."""
     h = host("profile")
     from cftuv import scaffold_uv_operator as uv
     real = uv._prepare
