@@ -161,20 +161,28 @@ def test_stroke_count_adds_the_pending_strokes_to_the_written_ones():
     assert writer.stroke_count() == 3
 
 
+FIXED = "a frame of a fixed duration"
+
+
 class _Frames(list):
-    """Кадры слоя: снять завершающий Blender 4.5 не может, поэтому такая попытка роняет тест, а не крутит цикл."""
+    """Кадры слоя, как в Blender 4.5: кадр сразу за кадром с длительностью не снимается, а становится завершающим.
+    Снять завершающий нельзя, поэтому такая попытка роняет тест, а не крутит цикл."""
 
     def remove(self, frame_number):
-        frame = next(item for item in self if item.frame_number == frame_number)
-        if frame.drawing is None:
+        at = next(i for i, item in enumerate(self) if item.frame_number == frame_number)
+        if self[at].drawing is None:
             pytest.fail("remove() of an end frame")
-        super().remove(frame)
+        if at and self[at - 1].fixed:
+            self[at].drawing = None
+        else:
+            del self[at]
 
 
 def _layers(*rows):
     data = SimpleNamespace(layers=[])
     for row in rows:
-        frames = _Frames(SimpleNamespace(frame_number=n, drawing=_V3Drawing() if drawn else None) for n, drawn in enumerate(row))
+        frames = _Frames(SimpleNamespace(frame_number=n, drawing=_V3Drawing() if drawn else None, fixed=drawn == FIXED)
+                         for n, drawn in enumerate(row))
         data.layers.append(SimpleNamespace(id_data=data, frames=frames))
     return data.layers
 
@@ -187,14 +195,15 @@ def _layers(*rows):
 def test_clearing_beside_an_end_frame_is_a_named_failure_that_removes_nothing(rows):
     layers = _layers(*rows)
 
-    with pytest.raises(RuntimeError, match="object has an end frame"):
+    with pytest.raises(RuntimeError, match="object has an end frame: press Clear and build again"):
         _clear_gp_layer(layers[0])
 
     assert [len(layer.frames) for layer in layers] == [len(row) for row in rows]
 
 
-def test_clearing_a_layer_without_an_end_frame_leaves_no_frames_in_it_alone():
-    layers = _layers((True, True, True), (True,))
+@pytest.mark.parametrize("row", [(True, True, True), (True, FIXED, True), (FIXED, FIXED, FIXED)])
+def test_clearing_a_layer_without_an_end_frame_leaves_no_frames_in_it_alone(row):
+    layers = _layers(row, (True,))
 
     _clear_gp_layer(layers[0])
 

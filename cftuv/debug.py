@@ -63,10 +63,10 @@ def get_gp_layer(gp_data, layer_name):
 def _clear_gp_layer(layer):
     # Завершающий кадр (drawing is None) Blender 4.5 не снимает, а снятие других кадров, даже соседнего слоя, портит его и роняет Blender.
     if any(frame.drawing is None for item in layer.id_data.layers for frame in item.frames):
-        raise RuntimeError("Grease Pencil object has an end frame")
+        raise RuntimeError("Grease Pencil object has an end frame: press Clear and build again")
     frames = layer.frames
     while len(frames) > 0:
-        frames.remove(frames[-1].frame_number)
+        frames.remove(frames[0].frame_number)  # С первого: кадр сразу за кадром с длительностью Blender не снимает, а делает завершающим.
 
 
 def _lift_point(point, normal, offset=0.01):
