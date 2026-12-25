@@ -46,3 +46,4 @@
 - `tools/blender_scaffold_facade.py` и `blender_scaffold_variants.py`: KeyError на квилте из плоских граней (на самом фасаде первый зелёный).
 
 ## Гейты
+- NEXT · bevel-pick · ветка claude/gate-bevel-pick · gates/bevel-pick.md · Pick и Detach берут одну полосу фаски без Seam Bevel
