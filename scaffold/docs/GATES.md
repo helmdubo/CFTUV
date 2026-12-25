@@ -44,5 +44,4 @@
 ## Гейты
 
 - NEXT · blender-45 · ветка claude/gate-blender-45 · gates/blender-45.md · ничего, отладочные слои прежние
-- NEXT · straighten-keep-u · ветка claude/gate-straighten-keep-u · gates/straighten-keep-u.md · Straighten Edges не двигает вершины вдоль прямой
-- ACTIVE · select-corners · ветка claude/gate-select-corners · gates/select-corners.md · кнопка Select Corners выделяет углы дома по швам, UV прежние
+- ACTIVE · straighten-keep-u · ветка claude/gate-straighten-keep-u · gates/straighten-keep-u.md · Straighten Edges не двигает вершины вдоль прямой

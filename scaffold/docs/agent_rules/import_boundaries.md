@@ -65,6 +65,12 @@ no decision (cut, quilt, pin, UV) depends on it: the U and S buttons do not load
 A fact both need is measured in the core, where the decision reads it. A fact
 only the display needs is computed in `pipeline/display/`.
 
+## Selection rule
+
+`pipeline/selection.py` answers a command that selects edges: it reads Layers
+1-3 and stores nothing. No module of the core imports it (the same test): no
+cut, quilt, pin or UV depends on the answer.
+
 ## Phase directory boundaries
 
 During G5a, Layer 5 runtime exists and may consume Layers 0-4 read-only
