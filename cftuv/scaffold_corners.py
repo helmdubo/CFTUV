@@ -118,11 +118,13 @@ def _read_borders(api, obj, _count, closed=None):
     read for it alone, to find the reveals behind them.
     """
     source, to_scene = _read_source(api, obj)
-    context, notes, rims = api.passes.run_pass_0(source), [], ()
     if closed:
         mesh, _, notes = _read_mesh(api, obj)
-        rims = api.opening_edges(*mesh, unbound=_relations(None, api, None, [], source=source, joins=False)[0])
-    names = ((edge, _BORDERS[lean, top]) for lean, top, edge in api.free_borders(context, to_scene))
+        unbound = _relations(None, api, None, [], source=source, joins=False)[0] if mesh[2:] else None
+        rims = api.opening_edges(*mesh, unbound=unbound)
+    else:
+        mesh, notes, rims = (api.passes.run_pass_0(source), to_scene), [], ()
+    names = ((edge, _BORDERS[lean, top]) for lean, top, edge in api.free_borders(*mesh[:2]))
     return {int(edge[1:]): "of openings" if name == closed and edge in rims else name for edge, name in names}, 0, notes
 
 
