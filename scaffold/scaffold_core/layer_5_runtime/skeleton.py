@@ -160,7 +160,7 @@ def build_island_skeletons(
     geometry = context.geometry_facts
     lookups = _selection_lookups(context, relations, rigidity)
     skeletons = []
-    bridges = {rail for t in context.feature_snapshot.transitions if t.origin == "BEVEL" and t.layout != "LADDER"
+    bridges = {rail for t in context.feature_snapshot.transitions if t.layout != "LADDER"
                for rail in t.patch_chain_ids} if context.feature_snapshot else ()
     for island in assembly.islands:
         forms = tuple(form for form in context.feature_snapshot.forms

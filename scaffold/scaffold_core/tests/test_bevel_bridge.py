@@ -14,9 +14,11 @@ from math import cos, dist, pi, radians, sin, sqrt
 import pytest
 
 from dev.tools.scaffold_graph_debug.snapshot_io import load_source_snapshot
+from scaffold_core.layer_2_geometry.measures import unfold_faces
+from scaffold_core.layer_4_features.form import form_relations
 from scaffold_core.layer_4_features.model import FeatureOptions
 from scaffold_core.layer_5_runtime import frame_free
-from scaffold_core.layer_5_runtime.islands import StitchOutcome
+from scaffold_core.layer_5_runtime.islands import StitchOutcome, build_islands
 from scaffold_core.pipeline.bevel_binding import bind_bevels
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.quilt_plan import solve_quilts
@@ -111,6 +113,17 @@ def test_a_strip_that_follows_an_arc_is_no_bridge_and_says_so(segments):
     assert not context.feature_snapshot.transitions
     assert {d.message for d in context.feature_snapshot.diagnostics if d.code == "FRAME_TRANSFER_UNPROVEN"} <= {
         "VARIABLE_PROFILE", "OBLIQUE_PROFILE"}
+
+
+def test_a_rail_with_a_bend_is_no_rail_of_a_bridge():
+    """0.3 mm in the middle of 2 m: the strip still unfolds within the assembly budget, its rail is no line any more."""
+    source, roles = make_mitred_walls(_corner(90.), closed=False, levels=2, top=(2., .2, 0.))
+    for microns, layouts in ((50., ["PARALLEL_RAILS"]), (300., [])):
+        x, y, z = source.vertices["c1p0z1"].position
+        bent = replace(source, vertices={**source.vertices, "c1p0z1": replace(source.vertices["c1p0z1"], position=(x, y + microns * 1e-6, z))})
+        assert unfold_faces(bent, tuple(f for f in bent.faces if f.startswith("strip")))
+        context, _ = _bound(bent, roles)
+        assert [t.layout for t in context.feature_snapshot.transitions] == layouts
 
 
 def test_without_a_role_the_same_strip_is_read_as_before():
@@ -232,6 +245,24 @@ def test_only_the_rails_of_a_strip_by_role_are_read_as_one_direction(monkeypatch
     assert set().union(*(rails.values() for rails in asked)) == framed
 
 
+def test_rails_that_run_together_are_not_read_as_one_direction(monkeypatch):
+    """Over the length of the shorter one the drift of the island does not hold them parallel."""
+    pairs, beside = [], frame_free._beside
+
+    def record(*args):
+        *_, rails = args
+        found = list(beside(*args))
+        pairs.extend(pair for pair in found if None is not rails.get(pair[0]) == rails.get(pair[1]))
+        return found
+
+    monkeypatch.setattr(frame_free, "_beside", record)
+    source, roles = make_mitred_walls()
+    for taper, tied in ((0., 6), (.05, 0)):
+        pairs.clear()
+        solve_quilts(_plan(_tapered(source, taper), roles), structural_rows=True)
+        assert len(set(pairs)) == tied
+
+
 # --------------------------------------------------------------------------- both banks
 
 
@@ -281,6 +312,27 @@ def test_under_noise_a_strip_hangs_on_the_other_wall_when_the_first_is_detached(
     for wall in range(6):
         plan = _plan(_word(noisy, {f"wall{wall}_{level}": 1 for level in range(levels)}), roles)
         assert min(_rails(plan)) == 1
+
+
+def test_only_a_strip_by_role_is_asked_for_its_banks():
+    """Any other keeps its frame and is refused by the rail alone, as on a mesh without bevels."""
+    source, roles = make_mitred_walls(levels=3)
+    plan = _plan(moved(source, 0., 0., 100., 2), roles)
+    for origin, named in (("BEVEL", 4), ("GEOMETRY", 0)):
+        transitions = tuple(replace(t, origin=origin) for t in plan.structure.transitions)
+        assembly = build_islands(plan.context, form_relations(plan.context), plan.structure.rigidity, transitions=transitions)
+        assert [reason for _, reason in assembly.transfer_refusals] == ["RAIL_OFF_ITS_WALL"] * named
+
+
+def test_a_strip_cut_on_both_sides_keeps_its_frame():
+    """Only for lack of room does a strip give it up: a cut takes none from it."""
+    source, roles = make_mitred_walls()
+    plan = _plan(source, roles)
+    for strip in plan.binding.strips:
+        rails = {r.use.chain_id for rail in (strip.rail_a, strip.rail_b) for r in rail}
+        assembly = build_islands(plan.context, form_relations(plan.context), plan.structure.rigidity,
+                                 transitions=plan.structure.transitions, kept=rails)
+        assert not assembly.transfer_refusals and not any(d.accepted for d in assembly.decisions if d.chain_id in rails)
 
 
 def test_the_ring_opens_at_the_detached_strip():

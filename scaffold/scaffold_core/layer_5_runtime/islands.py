@@ -377,6 +377,7 @@ def build_islands(context: Any, relations, rigidity, *, transitions=(), openings
         root = find_root(parents, transition.patch_id)
         again = [d for d in decisions if d.chain_id in rails]
         if (transition.origin == "BEVEL" and placements[root] and rails.isdisjoint(taken)
+                and any(d.outcome is StitchOutcome.OVERLAP for d in again)
                 and not any(d.directive and d.directive.by_user for d in again)):
             placements[root], refusals[transition.patch_id] = None, "NO_ROOM"
             decisions = [d for d in decisions if d.chain_id not in rails]
