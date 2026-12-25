@@ -8,7 +8,6 @@ from hashlib import blake2s
 import numpy as np
 
 from . import bevel_faces as bf
-from .bevel_seed import BEVEL_SEED_NOT_BEVEL, BEVEL_SELECT_FROM_SEED
 
 ROLE_ATTRIBUTE = "cftuv_bevel_role"
 
@@ -144,9 +143,9 @@ def select_proposal(obj, grow, max_width, *, selected_profiles=False):
         obj, mode, max_width
     )
     source = _selection_source(has_strength, trusted)
-    outcome = BEVEL_SELECT_FROM_SEED if grow else source
+    outcome = bf.BEVEL_SELECT_FROM_SEED if grow else source
     if not strip and not node:
-        outcome = BEVEL_SEED_NOT_BEVEL if grow else bf.BEVEL_SELECT_NONE_FOUND
+        outcome = bf.BEVEL_SEED_NOT_BEVEL if grow else bf.BEVEL_SELECT_NONE_FOUND
     if unknown:
         events.append(("BEVEL_REVIEW_NEEDED", len(unknown)))
     return bf.BevelSelectionV1(outcome, source, frozenset(strip), frozenset(node), tuple(events), selected if grow else frozenset())

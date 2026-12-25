@@ -20,7 +20,7 @@ import pytest
 from cftuv import bevel_copy as bc
 from cftuv import bevel_faces as bf
 
-from test_bevel_faces import _cube_view, _fold, _view
+from test_bevel_faces import _cube_view, _fold, _roles, _view
 
 
 def _area(points) -> float:
@@ -65,7 +65,7 @@ def _annulus(columns, closed, r_in=1.0, width=0.2):
 
 def test_the_copy_of_the_cube_selection_is_its_topology_with_unit_area_weighted_normals():
     view, kinds = _cube_view()
-    split = bf.split_bevel_faces(view)
+    split = _roles(kinds)
     spec = bc.copy_spec(view, split)
     selected = sorted(face for face, kind in kinds.items() if kind != "flat")
     assert spec.face_ids == tuple(selected)
@@ -233,8 +233,8 @@ def test_nodes_without_a_strip_are_projected_by_name():
 def test_the_copy_domain_names_the_kernel_source_vertices_and_travels_as_view_bytes():
     from cftuv.envelope_view_bytes import decode_view
 
-    view, _kinds = _cube_view()
-    spec = bc.copy_spec(view, bf.split_bevel_faces(view))
+    view, kinds = _cube_view()
+    spec = bc.copy_spec(view, _roles(kinds))
     revision = SimpleNamespace(source_name="cube", digest="d" * 64)
     result = bc.copy_result(spec, 6, revision)
     assert result.patch_id == 6 and result.is_materialized and result.domain_id.startswith("bevel-copy:" + "d" * 16)
@@ -245,8 +245,8 @@ def test_the_copy_domain_names_the_kernel_source_vertices_and_travels_as_view_by
 
 
 def test_the_registry_finds_the_copy_of_the_press_and_counts_unpaired_rail_vertices():
-    view, _kinds = _cube_view()
-    spec = bc.copy_spec(view, bf.split_bevel_faces(view))
+    view, kinds = _cube_view()
+    spec = bc.copy_spec(view, _roles(kinds))
     result = bc.copy_result(spec, 6, SimpleNamespace(source_name="cube", digest="e" * 64))
     bc.note_copy(result, ("a", "b"))
     assert bc.copy_for([SimpleNamespace(domain_id="b")]) is result

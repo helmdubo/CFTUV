@@ -12,7 +12,7 @@
 6. несколько объектов в Edit Mode - каждый получает свои грани, строка отчёта называет каждый;
 7. кнопка рисуется в Edit Mode в любом режиме выделения, строка «Faces» - только в режиме граней; оператор с шагом отмены;
 8. углы обода у торцов стены с шумным треугольным верхом и своей фаской торца (BEVEL_SELECT_CORNERS_V1, поле
-   `rounded_wall_noise_top`): бевел по углу в 1/2/3 сегмента, каждая грань бевела у торцов выделена, по стене - точность и полнота;
+   `rounded_wall_noise_top`): бевел по углу в 1/2/3 сегмента, выделена каждая грань бевела, и больше ничего;
 9. группа от семян (BEVEL_SELECT_SEED_V1): выделенная грань бевела - семя, кнопка выделяет её группу и ничего на втором кубе того же
    меша (Face Strength All - точно, без атрибута - геометрия), на стене поля - группа без своей фаски торца; семя - плоская грань:
    `BEVEL_SEED_NOT_BEVEL`, оператор отменён, выделение не тронуто. Без выделенных граней (выделено только ребро) - весь меш.
@@ -109,8 +109,6 @@ def _grid_cube_bevel():
 CONTROLS = {"planar_cuts": _planar_cuts, "thin_ledge": _thin_ledge, "cylinder32": _cylinder, "plain_cube": _plain_cube}
 
 WALL_LENGTH, WALL_DEPTH, WALL_HEIGHT = 2.0, 0.3, 1.0
-#: Замер (BEVEL_SELECT_CORNERS_V1): до правки R 0.88-0.91 и 8-28 пропусков у торцов, после - P 1.0, R >= 0.987, у торцов <= 2.
-WALL_MIN_PRECISION, WALL_MIN_RECALL, WALL_MAX_END_MISSES = 0.99, 0.98, 2
 
 
 def _noisy_wall(noise):
@@ -160,10 +158,10 @@ def _wall_bevel(name, noise, segments, width, mode="FSTR_NONE"):
 
 def _run_the_rim_corners_at_the_wall_ends_are_found():
     """BEVEL_SELECT_CORNERS_V1: на углах обода у торцов (щель, сжатая clamp overlap у фаски торца, трапеции и короткие куски полосы,
-    угол трёх бевелей, ряд с крайним рельсом против профиля) выделена каждая грань бевела; по всей стене - точность и полнота."""
+    угол трёх бевелей, ряд с крайним рельсом против профиля) и по всей стене выделена каждая грань бевела, и больше ничего."""
 
     from cftuv import bevel_faces as bf
-    from cftuv.bevel_faces_blender import read_mesh_view
+    from cftuv.bevel_native import select_proposal
 
     for noise in (0.0, 0.03):
         for segments in (1, 2, 3):
@@ -172,20 +170,10 @@ def _run_the_rim_corners_at_the_wall_ends_are_found():
                 name = f"wall_n{noise}_s{segments}_w{width}"
                 obj = _wall_bevel(name, noise, segments, width)
                 truth = _truth(obj)
-                bm = bmesh.new()
-                bm.from_mesh(obj.data)
-                selection = bf.select_bevel_faces(read_mesh_view(bm, obj.matrix_world))
-                bm.free()
-                corner = frozenset(polygon.index for polygon in obj.data.polygons if polygon.index in truth
-                                   and min(polygon.center.x, WALL_LENGTH - polygon.center.x) < 0.15)
-                precision, recall = _score(selection.faces, truth)
-                SUMMARY.append(f"{name}: {selection.outcome} truth {len(truth)}, ends {len(corner)}, missed at ends "
-                               f"{len(corner - selection.faces)}, P {precision} R {recall} events {dict(selection.events)}")
-                # у торцов допустимы лишь крошечные грани угла, что гнут к соседу меньше 2 градусов, - и они названы числом
-                missed = corner - selection.faces
-                named = dict(selection.events).get(bf.BEVEL_NODE_FLAT_EDGE, 0)
-                assert selection.outcome == bf.BEVEL_SELECT_GEOMETRIC and len(missed) <= min(WALL_MAX_END_MISSES, named), (name, sorted(missed))
-                assert precision >= WALL_MIN_PRECISION and recall >= WALL_MIN_RECALL, (name, precision, recall)
+                selection = select_proposal(obj, False, 0.25)
+                SUMMARY.append(f"{name}: {selection.outcome} truth {len(truth)} events {dict(selection.events)}")
+                assert selection.outcome == bf.BEVEL_SELECT_GEOMETRIC and len(truth) > 50, name
+                assert selection.faces == truth, (name, sorted(selection.faces ^ truth))
 
 
 def _truth(obj):
@@ -226,11 +214,9 @@ def _selected_edges(obj):
 
 
 def _press(**kwargs):
-    from cftuv.bevel_faces import select_bevel_faces
-    from cftuv.bevel_faces_blender import read_mesh_view
+    from cftuv.bevel_native import select_proposal
 
-    obj = bpy.context.active_object
-    selection = select_bevel_faces(read_mesh_view(bmesh.from_edit_mesh(obj.data), obj.matrix_world))
+    selection = select_proposal(bpy.context.active_object, False, 0.25)
     result = bpy.ops.hotspotuv.select_bevel_faces(**kwargs)
     return result, selection
 
@@ -362,6 +348,7 @@ def _run_the_max_width_bounds_the_geometric_guess_only():
 
 def _run_every_mesh_in_edit_mode():
     from cftuv import bevel_faces as bf
+    from cftuv.bevel_native import select_proposal
 
     _clean()
     exact = _modifier_bevel("multi_all", "cube", 2, "FSTR_ALL")
@@ -374,12 +361,7 @@ def _run_every_mesh_in_edit_mode():
     bpy.ops.object.mode_set(mode="OBJECT")
     lines = []
     for obj in (exact, guessed, control):
-        bm = bmesh.new()
-        bm.from_mesh(obj.data)
-        from cftuv.bevel_faces_blender import read_mesh_view
-
-        lines.append(bf.selection_line(obj.name, bf.select_bevel_faces(read_mesh_view(bm, obj.matrix_world))))
-        bm.free()
+        lines.append(bf.selection_line(obj.name, select_proposal(obj, False, 0.25)))
     assert [line.split(": ")[1].split(" ")[0] for line in lines] == [
         bf.BEVEL_SELECT_FACE_STRENGTH, bf.BEVEL_SELECT_GEOMETRIC, bf.BEVEL_SELECT_NONE_FOUND
     ], lines
@@ -446,10 +428,9 @@ def _modifier_bevel_bm(name, bm, segments, mode, width=WIDTH):
 def _whole_mesh_faces(obj):
     """Ответ поиска по всему мешу без семян (выделение не читается)."""
 
-    from cftuv.bevel_faces import select_bevel_faces
-    from cftuv.bevel_faces_blender import read_mesh_view
+    from cftuv.bevel_native import select_proposal
 
-    return set(select_bevel_faces(read_mesh_view(bmesh.from_edit_mesh(obj.data), obj.matrix_world)).faces)
+    return set(select_proposal(obj, False, 0.25).faces)
 
 
 def _press_seeds(obj, seeds, **kwargs):
@@ -467,7 +448,7 @@ def _run_a_seed_grows_its_own_bevel_group():
     """Два куба в одном меше: семя - полоса первого куба; выделена группа первого куба, второй не тронут (All - точно, без атрибута -
     геометрия с тем же ответом); добавление (Shift) даёт то же - семена уже в группе."""
 
-    from cftuv import bevel_seed as bs
+    from cftuv import bevel_faces as bf
 
     for segments in (1, 2, 4):
         for mode, source in (("FSTR_ALL", "BEVEL_SELECT_FACE_STRENGTH"), ("FSTR_NONE", "BEVEL_SELECT_GEOMETRIC")):
@@ -478,7 +459,7 @@ def _run_a_seed_grows_its_own_bevel_group():
             seed = min(index for index in first if len(obj.data.polygons[index].vertices) == 4)
             for extend in (False, True):
                 result, selection, after = _press_seeds(obj, (seed,), extend=extend)
-                assert "FINISHED" in result and selection.outcome == bs.BEVEL_SELECT_FROM_SEED and selection.source == source, (name, selection)
+                assert "FINISHED" in result and selection.outcome == bf.BEVEL_SELECT_FROM_SEED and selection.source == source, (name, selection)
                 assert after == first, (name, extend, sorted(after - first), sorted(first - after))
                 bpy.ops.object.mode_set(mode="OBJECT")
             _enter([obj], faces=(seed,))  # BEVEL_SELECT_GROW_EXPLICIT_V1: без «Grow» выделение - не семена, весь меш
@@ -491,15 +472,15 @@ def _run_a_seed_grows_its_own_bevel_group():
 
 
 def _run_a_seed_that_is_not_a_bevel_face_keeps_the_selection():
-    from cftuv import bevel_seed as bs
+    from cftuv import bevel_faces as bf
 
     for mode in ("FSTR_ALL", "FSTR_NONE"):
         _clean()
         obj = _modifier_bevel_bm(f"seed_flat_{mode}", _two_cubes(), 2, mode)
         flat = min(polygon.index for polygon in obj.data.polygons if polygon.material_index != 1)
         result, selection, after = _press_seeds(obj, (flat,))
-        assert "CANCELLED" in result and selection.outcome == bs.BEVEL_SEED_NOT_BEVEL and after == {flat}, (mode, result, selection)
-        assert dict(selection.events)[bs.BEVEL_SEED_NOT_BEVEL] == 1
+        assert "CANCELLED" in result and selection.outcome == bf.BEVEL_SEED_NOT_BEVEL and after == {flat}, (mode, result, selection)
+        assert dict(selection.events)[bf.BEVEL_SEED_NOT_BEVEL] == 1
         SUMMARY.append(f"seed_flat_{mode[5:].lower()}: {selection.outcome}, selection kept")
         bpy.ops.object.mode_set(mode="OBJECT")
 
