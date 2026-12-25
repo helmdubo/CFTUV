@@ -267,7 +267,7 @@ def test_the_inside_of_a_wall_whose_border_is_flat_has_no_say():
     relief = lambda c, r, along, up: (along, .1 * sin(7. * c + 3. * r) if 0 < c < 24 and 0 < r < 4 else 0., up)
     lines = [_solved(_marked(*_columns(_rippled(lambda s: STOREY), relief, cut))) for cut in (0, 1, None)]
     seen = [[_at(result, f"v{c}_4") for c in range(25)] for result in lines]
-    assert seen[0] == pytest.approx(seen[1], abs=1.e-6) and seen[0] == pytest.approx(seen[2], abs=1.e-6)
+    assert all(dist(*spots) < 1.e-6 for other in seen[1:] for spots in zip(seen[0], other, strict=True))
     assert all(_off_columns(result, [f"v{c}_4" for c in range(25)]) < 1.e-4 for result in lines)
 
 
