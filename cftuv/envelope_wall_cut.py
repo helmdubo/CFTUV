@@ -70,7 +70,10 @@ def _scaffold(*, bevels=False, inspection=False, graph=False, bands=False):
         from scaffold_core.pipeline.bevel_binding import bevel_index, bind_bevels
         from scaffold_core.pipeline.bevel_joins import bevel_proposals
         from scaffold_core.layer_5_runtime.islands import seam_rigidity
+        from scaffold_core.layer_3_relations.build import build_relation_snapshot
+        from scaffold_core.pipeline.selection import seam_corners
         api.apart_attribute = APART_ATTRIBUTE
+        api.corners, api.relations = seam_corners, build_relation_snapshot
         api.bevel_index, api.check_bevel_scope, api.rigidity = bevel_index, bevel_proposals, seam_rigidity
         api.mark, api.mark_kind, api.bind_bevels = SourceMark, SourceMarkKind, bind_bevels
         if not graph:

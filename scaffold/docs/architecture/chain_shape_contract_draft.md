@@ -154,19 +154,7 @@ Rule 1 needs a user decision between two measured options:
 
 ## Interactions to guard
 
-- DD-43 straight hinge: SHARED_CHAIN transport needs exactly one directional
-  run on both sides. Stages A to C do not merge runs, so the rule is untouched.
-  Stage D must restate it as "straight in 3D", or rims leak again
-  (artist_cyl_multiseam).
 - A chain with real corners is cut at them before the tilt is measured; the
   tilt of a whole cornered chain mixes its pieces (`Main_wall.011`: 199 sides).
 - A warped single-face patch has one averaged normal; its tilt means nothing
   and stays UNRESOLVED.
-
-## Probes
-
-`dev/tools/blender_smoke/probes/chain_shape.py` replays captures and prints
-the pieces by kind from the core records. The session probes behind the
-measurement table (whole-chain planarity and tilt, the chord shortcut per
-side, the law error) were not committed; tilt and law error are stored on
-every record and appear in the full inspection output.
