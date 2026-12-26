@@ -82,12 +82,12 @@
       "position_reads": 11
     },
     "plan": {
-      "tolerance_calls": 19,
+      "tolerance_calls": 18,
       "float_thresholds": 25,
       "named_threshold_compares": 55,
       "raw_value_keys": 7,
       "round_calls": 7,
-      "position_reads": 28
+      "position_reads": 26
     },
     "solver": {
       "tolerance_calls": 30,
@@ -165,7 +165,7 @@
     },
     "plan": {
       "tolerance_calls": {
-        "pipeline/bevel_joins.py": 2,
+        "pipeline/bevel_joins.py": 1,
         "pipeline/display/chain_relations.py": 3,
         "pipeline/display/patch_traits.py": 2,
         "pipeline/height_layout.py": 4,
@@ -212,7 +212,6 @@
       },
       "position_reads": {
         "pipeline/bevel_binding.py": 2,
-        "pipeline/bevel_joins.py": 2,
         "pipeline/display/patch_traits.py": 2,
         "pipeline/loop_outline.py": 4,
         "pipeline/profile_rails.py": 1,
