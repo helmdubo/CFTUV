@@ -139,7 +139,7 @@ def _selection_source(has_strength, trusted):
 
 def select_proposal(obj, grow, max_width, *, selected_profiles=False):
     mode = "GROW" if grow else "SELECT_PROFILES" if selected_profiles else "SELECT"
-    (strip, node, unknown, _, _, events, trusted, _, _), selected, has_strength, _, _ = _read(
+    (strip, node, unknown, _, _, events, trusted, *_), selected, has_strength, _, _ = _read(
         obj, mode, max_width
     )
     source = _selection_source(has_strength, trusted)
@@ -157,7 +157,7 @@ def _outdated(name):
 
 
 def _decode_roles(answer, strip_borders=False):
-    strip, node, unknown, boundary, cuts, events, trusted, topology, digest = answer
+    strip, node, unknown, boundary, cuts, events, trusted, topology, digest, *_ = answer
     chains, junctions, contacts, interrupted, rails, *turns = topology
     if strip_borders and not turns:
         raise _outdated("BEVEL_TURNS_NATIVE_REQUIRED")
@@ -190,6 +190,7 @@ class WholeMeshRoles:
     ambiguous: frozenset[int]
     source: str
     overrides: dict[int, int]
+    marked: frozenset[int] = frozenset()  # the faces that Face Strength proves, by the word of Rust
 
 
 def whole_mesh_roles(obj) -> WholeMeshRoles:
@@ -204,7 +205,9 @@ def whole_mesh_roles(obj) -> WholeMeshRoles:
         data = _with_selection(data, flags, ())
     width = bf.BEVEL_SELECT_MAX_WIDTH
     proposal = native(data, "SELECT", width, None, seams)
-    strip, node, unknown, _, _, _, trusted, *_ = proposal
+    strip, node, unknown, _, _, _, trusted, _, _, *marked = proposal
+    if not marked:
+        raise _outdated("BEVEL_MARKS_NATIVE_REQUIRED")
     if strip or node:
         data = _with_selection(data, flags, (*strip, *node))
         try:
@@ -220,7 +223,7 @@ def whole_mesh_roles(obj) -> WholeMeshRoles:
     values = np.frombuffer(data[6], np.int32)
     overrides = {i: int(values[i]) for i in np.flatnonzero(values).tolist()}
     return WholeMeshRoles(split, boundary, cuts, frozenset(unknown) - split.strip - split.node,
-                          _selection_source(bool(data[5]), trusted), overrides)
+                          _selection_source(bool(data[5]), trusted), overrides, frozenset(*marked))
 
 
 def passive_cuts(obj, plan, failed_faces):

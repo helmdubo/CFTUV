@@ -12,6 +12,7 @@ from cftuv import bevel_faces as bf, bevel_native, scaffold_bevel
 
 
 GONE = "Bevels not read, laid as plain faces: "
+MARKED = frozenset(range(4))  # Blender marked every bevel of the mesh
 PLAN = NS(proposals=(), context=NS(filter_snapshot=NS(diagnostics=())), unsaid=None)  # nothing was given up
 
 
@@ -146,7 +147,7 @@ def test_authored_and_face_strength_failures_are_never_silently_dropped(host):
     read.return_value = replace(roles, overrides={0: 1})
     with pytest.raises(ValueError, match="BEVEL_JOIN_OWNER"):
         uv.with_bevel_roles(ctx, Mock(side_effect=ValueError("BEVEL_JOIN_OWNER")))
-    strength = replace(roles, source=bf.BEVEL_SELECT_FACE_STRENGTH)
+    strength = replace(roles, source=bf.BEVEL_SELECT_FACE_STRENGTH, marked=MARKED)
     read.return_value = strength
     inspect = Mock(side_effect=ValueError("BEVEL_BIND_PATCH_PARTIAL"))
     with pytest.raises(ValueError, match="BEVEL_BIND_PATCH_PARTIAL"):
@@ -182,10 +183,12 @@ def _reviewed(uv, ctx, refuse, plan=lambda binding: PLAN):
 
 
 @pytest.mark.parametrize("reason", ["BIND BEVEL_BIND_RAILS patch=p", "PLAN BEVEL_JOIN_CLOSED p", "PLAN BEVEL_JOIN_INCOMPLETE"])
-@pytest.mark.parametrize("marks", ["role", "strength"])
+@pytest.mark.parametrize("marks", ["role", "strength", "strength on its junction"])
 def test_a_refused_network_the_user_marked_leaves_by_name_with_its_borders_and_the_others_stay(host, capsys, marks, reason):
     uv, ctx, roles, read = host
-    read.return_value = roles = replace(roles, **dict(overrides={1: 2}) if marks == "role" else dict(source=bf.BEVEL_SELECT_FACE_STRENGTH))
+    read.return_value = roles = replace(roles, **dict(overrides={1: 2}) if marks == "role" else dict(
+        source=bf.BEVEL_SELECT_FACE_STRENGTH, marked=MARKED) if marks == "strength" else dict(
+        source=bf.BEVEL_SELECT_FACE_STRENGTH_AMBIGUOUS, marked=frozenset({1})))
     stage, reason = reason.split(" ", 1)
     (kept, inferred, warnings), seen, trace = _reviewed(uv, ctx, lambda at, strips, _: reason if at == stage and 0 in strips else "")
     assert not inferred and len(seen) == 2 and seen[0] is roles
@@ -193,7 +196,7 @@ def test_a_refused_network_the_user_marked_leaves_by_name_with_its_borders_and_t
     assert kept.split.topology.contacts == ((0, 0, (9,)),)
     assert kept.boundary == set(range(12)) - {9}  # also the contact of the strip and the junction that left
     assert {f: role for f, role in kept.overrides.items() if role < 0} == {0: -1, 1: -1}
-    named = "f1, f0" if marks == "role" else "f0, f1"  # the face with the role first
+    named = "f0, f1" if marks == "strength" else "f1, f0"  # the face with the role first
     line, = warnings
     assert line.startswith(f"{GONE}{named} (") and "BEVEL" not in line and trace.told == warnings
     assert f"Skipped marked bevels {named.replace(',', '')}: {reason}\n" in capsys.readouterr().out
@@ -216,6 +219,29 @@ def test_a_second_refusal_takes_the_next_network_and_not_the_object(host, overri
         assert kept.boundary == set(range(0 if 0 in overrides else 6, 12 if 2 in overrides else 6))
     else:
         assert kept is None
+
+
+@pytest.mark.parametrize("refused, kept, told", [(0, {2}, GONE + "f0, f1 ("), (2, {0}, "BEVEL_JOIN_CLOSED")])
+def test_the_marks_of_blender_speak_for_their_own_network_and_the_other_one_is_a_guess(host, refused, kept, told):
+    """A second bevel with Face Strength takes the marks of the first: f0 and f1 have them, f2 and f3 lost them."""
+    uv, ctx, roles, read = host
+    read.return_value = roles = replace(roles, source=bf.BEVEL_SELECT_FACE_STRENGTH_AMBIGUOUS, marked=frozenset({0, 1}))
+    assert scaffold_bevel.query(ctx.active_object, []) == (roles, False)
+    review = scaffold_bevel.RoleReview(ctx.active_object.data, roles)
+    assert review.marked == [({0}, {0})] and scaffold_bevel._binding_arguments(roles)["authored_faces"] == {"f0", "f1"}
+    (part, _, warnings), _, _ = _reviewed(uv, ctx, lambda _, strips, __: "BEVEL_JOIN_CLOSED" if refused in strips else "")
+    assert part.split.strip == kept and len(warnings) == 1 and warnings[0].startswith(told)
+    assert part.boundary == (set(range(12)) - {9} if refused == 0 else {0, 1, 2, 4, 5})  # a guess leaves no border
+    # Strips that meet no junction: the marked one is asked about, the other has only the seams to speak for it.
+    t = replace(roles.split.topology, junctions=(), contacts=())
+    apart = replace(roles, split=replace(roles.split, node=frozenset(), topology=t), cuts=frozenset(), marked=frozenset({0}),
+                    boundary=frozenset({*range(4), *range(6, 10)}))
+    for source, marked, strips in ((roles.source, {0}, {0}), (roles.source, (), None), (bf.BEVEL_SELECT_GEOMETRIC, (), None)):
+        read.return_value = replace(apart, source=source, marked=frozenset(marked))
+        warnings = []
+        part, inferred = scaffold_bevel.query(ctx.active_object, warnings)
+        assert part.split.strip == strips if strips else part is None or not part.split.strip
+        assert warnings == ["Skipped unconfirmed bevel strips"] * bool(strips) and (not inferred or not strips)
 
 
 def test_a_network_of_the_user_that_takes_a_pair_of_walls_leaves_and_an_inferred_one_does_not(host):
@@ -330,7 +356,7 @@ def test_beside_a_word_a_strip_that_is_cut_through_leaves_with_its_own_network(h
 def test_a_face_that_is_read_as_nothing_beside_an_excluded_strip_takes_no_marked_bevel_with_it(host):
     """The strip at a junction is excluded, so the junction is read as neither. The marked bevels are asked about without it."""
     uv, ctx, roles, read = host
-    marked = replace(roles, source=bf.BEVEL_SELECT_FACE_STRENGTH, boundary=roles.boundary | {12, 13, 14}, overrides={4: -1})
+    marked = replace(roles, source=bf.BEVEL_SELECT_FACE_STRENGTH, marked=MARKED, boundary=roles.boundary | {12, 13, 14}, overrides={4: -1})
     read.return_value = replace(marked, split=replace(roles.split, unresolved=frozenset({4})))
     part, inferred, _ = uv.with_bevel_roles(ctx, lambda *args: args)
     assert part == replace(marked, ambiguous=frozenset({4})) and not inferred
@@ -347,13 +373,15 @@ def test_a_marked_face_that_is_read_as_no_bevel_is_named_and_counts_as_excluded(
         mesh.loops.extend(NS(edge_index=e) for e in edges)
     del mesh.polygons[4]
     marks = [0, -16384, 0, -16384, 0, 0]
-    for source, end, excluded, named, side in (
-            (bf.BEVEL_SELECT_FACE_STRENGTH, 0, {}, True, 1), (bf.BEVEL_SELECT_FACE_STRENGTH, 0, {}, True, 4),
-            (bf.BEVEL_SELECT_FACE_STRENGTH, 0, {}, False, 14), (bf.BEVEL_SELECT_FACE_STRENGTH, 16384, {}, False, 1),
-            (bf.BEVEL_SELECT_FACE_STRENGTH, 0, {4: -1}, False, 1), (bf.BEVEL_SELECT_FACE_STRENGTH_AMBIGUOUS, 0, {}, False, 1)):
+    one, other = frozenset({0, 1}), frozenset({2, 3})  # f4 lies beside the first network, the second can be marked alone
+    for marked, end, excluded, named, side in (
+            (MARKED, 0, {}, True, 1), (MARKED, 0, {}, True, 4), (MARKED, 0, {}, False, 14), (MARKED, 16384, {}, False, 1),
+            (MARKED, 0, {4: -1}, False, 1), (frozenset(), 0, {}, False, 1), (one, 0, {}, True, 1), (one, 0, {}, True, 4),
+            (other, 0, {}, False, 1), (other, 0, {}, False, 4), (other, 0, {0: 1}, False, 1)):  # the last by a role of the user
+        source = bf.BEVEL_SELECT_FACE_STRENGTH if marked == MARKED else bf.BEVEL_SELECT_FACE_STRENGTH_AMBIGUOUS
         marks[4], mesh.loops[mesh.polygons[4].loop_indices[0]].edge_index = end, side
         monkeypatch.setattr(bevel_native, "_attributes", lambda _: (array("i", marks).tobytes(), b""))
-        read.return_value = replace(roles, source=source, overrides=excluded)
+        read.return_value = replace(roles, source=source, marked=marked, overrides=excluded)
         part, _, warnings = uv.with_bevel_roles(ctx, lambda *args: args)
         assert warnings == [GONE + "f4"] * named
         assert part.overrides == ({4: -1} if named else excluded) and part.split == roles.split
@@ -395,9 +423,8 @@ def test_a_role_on_one_bevel_says_how_many_more_it_speaks_for(host):
     uv, ctx, roles, read = host
     t = roles.split.topology
     t = replace(t, contacts=((0, 0, (3,)), (1, 0, (9,)), (1, 1, (9,))))  # one network
-    for overrides, source, more in (({0: 1}, roles.source, 1), ({1: 2}, roles.source, 2), ({0: 1, 2: 1}, roles.source, 0), ({}, roles.source, 0),
-                                    ({}, bf.BEVEL_SELECT_FACE_STRENGTH, 0)):
-        part = replace(roles, split=replace(roles.split, topology=t), overrides=overrides, source=source)
+    for overrides, marked, more in (({0: 1}, (), 1), ({1: 2}, (), 2), ({0: 1, 2: 1}, (), 0), ({}, (), 0), ({}, MARKED, 0), ({}, {0, 1}, 1)):
+        part = replace(roles, split=replace(roles.split, topology=t), overrides=overrides, marked=frozenset(marked))
         assert scaffold_bevel.RoleReview(ctx.active_object.data, part).unsaid() == more
 
 
@@ -426,7 +453,7 @@ def test_the_patches_are_related_once_while_the_borders_stay(host):
     for boundary, times, who in ((borders, 1, None), (borders, 1, review), (borders - {0}, 2, review), (borders, 2, None)):
         uv._relations(ctx, api, replace(roles, boundary=boundary), warnings, who, source, known)
         assert api.passes.run_pass_1_relations.call_count == times
-    assert warnings == ["A bevel role speaks for its whole network, 3 more bevels"] * 2
+    assert warnings == ["A bevel role or mark speaks for its whole network, 3 more bevels"] * 2
 
 
 def test_without_roles_the_mesh_is_read_once_and_without_face_strength(host):
@@ -600,12 +627,12 @@ def test_a_rust_module_older_than_the_addon_is_named_in_one_way(monkeypatch):
     import numpy as np
 
     old = ((0,), (), (), (), (), (), False, ((), (), (), (), ()), "")
-    refusal = "BEVEL_INVALID_REQUEST"
+    refusal, trusted = "BEVEL_INVALID_REQUEST", ((),)
 
     def native(data, mode, *_):
         if mode == "PATCHES":
             raise ValueError(refusal)
-        return old
+        return (*old, *trusted)
 
     monkeypatch.setattr(bevel_native, "_columns", lambda *_: (native, (b"",) * 7, np.zeros(1, np.uint8), b"", None, None))
     words = "NATIVE_REQUIRED Restart Blender with the updated Rust module$"
@@ -615,6 +642,9 @@ def test_a_rust_module_older_than_the_addon_is_named_in_one_way(monkeypatch):
         bevel_native._decode_roles(old, strip_borders=True)
     refusal = "BEVEL_NON_MANIFOLD"
     with pytest.raises(ValueError, match="^BEVEL_NON_MANIFOLD$"):
+        bevel_native.whole_mesh_roles(NS(mode="OBJECT"))
+    trusted = ()  # it tells of the marks for the whole mesh only
+    with pytest.raises(RuntimeError, match="BEVEL_MARKS_" + words):
         bevel_native.whole_mesh_roles(NS(mode="OBJECT"))
 
 
@@ -700,6 +730,7 @@ def test_two_inferred_claims_of_one_rail_only_remove_each_other(host):
 def test_a_role_on_a_face_that_is_no_such_bevel_is_named_and_not_used(host, origin):
     uv, ctx, roles, read = host
     strength = origin == bf.BEVEL_SELECT_FACE_STRENGTH
+    roles = replace(roles, marked=MARKED if strength else frozenset())
     for overrides, face in (({4: 2}, 4), ({0: 2}, 0)):
         read.return_value = replace(roles, source=origin, overrides={**overrides, 3: 2})
         part, inferred, warnings = uv.with_bevel_roles(ctx, lambda *args: args)

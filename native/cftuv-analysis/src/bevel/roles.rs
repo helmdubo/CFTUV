@@ -353,7 +353,8 @@ pub(super) fn resolve(
             selected.difference(&included).count(),
         );
     }
-    out.strength = !included.is_empty() && included.is_subset(&trusted);
+    out.trusted = included.intersection(&trusted).copied().collect();
+    out.strength = !included.is_empty() && out.trusted.len() == included.len();
     if !input.strength.is_empty() && !out.strength {
         event(&mut d.events, "BEVEL_STRENGTH_UNVERIFIED", 1);
     }

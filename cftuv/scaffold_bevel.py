@@ -76,10 +76,7 @@ class UVTrace:
 
 
 def _authored(roles):
-    assigned = {f for f, role in roles.overrides.items() if role > 0}
-    if roles.source == BEVEL_SELECT_FACE_STRENGTH:
-        return assigned | roles.split.strip | roles.split.node
-    return assigned
+    return {f for f, role in roles.overrides.items() if role > 0} | roles.marked & (roles.split.strip | roles.split.node)
 
 
 def _components(topology):
@@ -430,10 +427,16 @@ def _candidate_scope(mesh, topology, confirmed, warnings):
 
 def _unread(obj, roles):
     """The marked faces at a junction or at the end of a strip that are read as neither. Blender marks a wall beside a new
-    bevel STRONG, so these are bevels too; a wall far from every bevel can have no mark at all."""
-    split, marks = roles.split, array("i", bevel_native._attributes(obj)[0])
+    bevel STRONG, so these are bevels too; a wall far from every bevel can have no mark at all, and so can one beside a
+    network without marks."""
+    split, t = roles.split, roles.split.topology
+    if not (told := _marked(replace(roles, overrides={}))):
+        return []
+    strips, nodes = (set().union(*pieces) for pieces in zip(*told))
+    marks = array("i", bevel_native._attributes(obj)[0])
     edges = [{obj.data.loops[k].edge_index for k in p.loop_indices} for p in obj.data.polygons]
-    ends = {e for *_, start, end in split.topology.rails for e in (*start, *end)}.union(*(edges[f] for f in split.node))
+    ends = {e for i, (*_, start, end) in enumerate(t.rails) if i in strips for e in (*start, *end)}.union(
+        *(edges[f] for j in nodes for f in t.junctions[j]))
     known = split.strip | split.node | roles.overrides.keys()
     return [f for f, mark in enumerate(marks) if mark < _STRONG and f not in known and not ends.isdisjoint(edges[f])]
 
@@ -463,12 +466,12 @@ def query(obj, warnings, *, trace=None):
         if trace is not None:
             trace.skip("JOIN_BEVELS", "No bevel strips or junctions detected")
         return None, False
+    if left := _unread(obj, roles):
+        _tell(f"Bevels not read, laid as plain faces: {_some([f'f{f}' for f in left])}", warnings, trace)
+        roles = replace(roles, overrides=roles.overrides | dict.fromkeys(left, -1))  # as those of a network that left
     if roles.source == BEVEL_SELECT_FACE_STRENGTH:
         if split.unresolved:  # read as neither beside a strip that the user excluded: the others are asked about without it
             roles = replace(roles, split=replace(split, unresolved=frozenset()), ambiguous=roles.ambiguous | split.unresolved)
-        if left := _unread(obj, roles):
-            _tell(f"Bevels not read, laid as plain faces: {_some([f'f{f}' for f in left])}", warnings, trace)
-            roles = replace(roles, overrides=roles.overrides | dict.fromkeys(left, -1))  # as those of a network that left
         return roles, False
     topology = split.topology
     contacts = {strip for strip, _, _ in topology.contacts}
