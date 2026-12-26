@@ -244,6 +244,29 @@ def test_the_marks_of_blender_speak_for_their_own_network_and_the_other_one_is_a
         assert warnings == ["Skipped unconfirmed bevel strips"] * bool(strips) and (not inferred or not strips)
 
 
+@pytest.mark.parametrize("junction, role", [(True, {}), (False, {}), (False, {2: 1})])
+def test_a_mark_refuses_no_object_the_answer_is_that_without_marks(host, junction, role):
+    """Strong on some walls by hand can leave a wall that is read as neither, with no border to the marked strip beside it.
+    Without its junction that strip is no guess, so without marks the other bevel is still asked about."""
+    uv, ctx, roles, read = host
+    mesh, t = ctx.active_object.data, roles.split.topology
+    mesh.loops[mesh.polygons[4].loop_indices[0]].edge_index = 0
+    roles = replace(roles, source=bf.BEVEL_SELECT_FACE_STRENGTH_AMBIGUOUS, boundary=roles.boundary - {0}, overrides=role,
+                    split=replace(roles.split, unresolved=frozenset({4})))
+    if not junction:
+        t = replace(t, junctions=t.junctions[1:], contacts=((1, 0, (9,)),))
+        roles = replace(roles, cuts=frozenset({9}), split=replace(roles.split, node=frozenset({3}), topology=t))
+    read.return_value, warnings = roles, []
+    without = scaffold_bevel.query(ctx.active_object, [])
+    assert (without[0] and without[0].split.strip) == (None if junction else {2})
+    read.return_value = replace(roles, marked=frozenset({0}))
+    assert scaffold_bevel.query(ctx.active_object, warnings) == without
+    assert [w for w in warnings if "marks are not used" in w] == warnings[:1]
+    read.return_value = replace(roles, marked=frozenset({0}), overrides={**role, 0: 1})
+    with pytest.raises(ValueError, match="BEVEL_BIND_AUTHORED_SCOPE"):
+        scaffold_bevel.query(ctx.active_object, [])
+
+
 def test_a_network_of_the_user_that_takes_a_pair_of_walls_leaves_and_an_inferred_one_does_not(host):
     """The plan joins every bevel and gives the belt up. The panel beside both networks is of the belt, the scope says whose.
     The pair lies as without the word then, so no border of the network stays. A guess beside the same pair stays as before."""
