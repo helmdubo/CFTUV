@@ -41,9 +41,13 @@ class HeightLayout:
         return self.place(uv)
 
 
+def _along(part, whole):
+    """An edge runs along an axis if its part on the axis is all of its length."""
+    return part > 1e-9 and part >= _PARALLEL * whole
+
+
 def _upright(a, b, points, heights):
-    dz = abs(heights[b] - heights[a])
-    return dz > 1e-9 and dz >= _PARALLEL * length(subtract(points[b], points[a]))
+    return _along(abs(heights[b] - heights[a]), length(subtract(points[b], points[a])))
 
 
 def _geometry(source, matrix_world):
@@ -181,22 +185,22 @@ def _descending_cut(source, faces, cuts, heights, uv):
 
 
 def _transverse_rise(faces, points, heights, uv, limits):
-    """Both opposite UV bounds must independently run uphill along U."""
+    """Every edge along U, on both halves of the chart, must run uphill the same way."""
     if limits[0] == limits[1]:
         return None
-    sides, signs = set(), set()
+    sides, signs, middle = set(), set(), sum(limits) / 2
     for fid, vertices in faces.items():
         row = uv[fid]
         for i, b in enumerate(vertices):
             x, y = row[i - 1]
             u, v = row[i]
-            if y != v or y not in limits or u == x:
+            if not _along(abs(u - x), hypot(u - x, v - y)):  # the far rail of a developed strip is not at one V
                 continue
             a = vertices[i - 1]
             dz = heights[b] - heights[a]
             if not dz or abs(dz) <= _SEARCH_CONE * length(subtract(points[b], points[a])):
                 return None
-            sides.add(y)
+            sides.add(y > middle)
             signs.add(1 if dz * (u - x) > 0 else -1)
     return signs.pop() if len(sides) == 2 and len(signs) == 1 else None
 
