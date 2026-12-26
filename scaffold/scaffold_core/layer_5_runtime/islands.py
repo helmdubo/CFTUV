@@ -437,9 +437,10 @@ def build_islands(context: Any, relations, rigidity, *, transitions=(), openings
             stitched_by_root[root].append(decision.chain_id)
             if decision.outcome is StitchOutcome.CLOSURE:
                 closures[root].append(decision.chain_id)
+    strips = {t.patch_id for t in transitions if t.origin == "BEVEL"}
     islands = tuple(
         Island(f"island:{index}", tuple(members[root]), tuple(sorted(stitched_by_root[root])),
-               tuple(sorted(closures[root])), _freeze_frame(placements[root], members[root]))
+               tuple(sorted(closures[root])), _freeze_frame(placements[root], members[root], strips))
         for index, root in enumerate(members)
     )
     return IslandAssembly(islands, tuple(decisions), tuple(sorted(refusals.items())))
@@ -997,9 +998,9 @@ class _Placement:
             self.station_bounds[vertex] = max(self.station_bounds.get(vertex, 0.), proof.drift)
 
 
-def _freeze_frame(part, members):
-    """Preserve a verified subframe even when a flexible fringe is attached."""
-    if not part or len(members) < 2:
+def _freeze_frame(part, members, strips):
+    """Preserve a verified subframe even when a flexible fringe is attached, and that of a strip by role that lies alone."""
+    if not part or len(members) < 2 and members[0] not in strips:
         return None
     if not part.developments and (not part.station_bounds or len(part.rotation_by_patch) == len(members)):
         return None

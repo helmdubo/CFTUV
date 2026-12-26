@@ -468,6 +468,36 @@ def test_a_strip_without_room_on_both_sides_lies_apart_by_name_with_the_word_and
     assert "BEVEL_JOIN_APART_BY_USER patch:seed:strip_0 chain:e_s2_s2t CUT_BEFORE_DETACH" in notes
 
 
+@pytest.mark.parametrize("taper", [0., .05])
+def test_a_strip_that_lies_apart_is_unrolled_by_its_role_and_a_wall_by_its_own_lines(taper):
+    """Both ends are cut at an angle, so no end tells the strip its frame. Only the strip by role keeps one of the plan."""
+    source, roles = make_mitred_walls(_corner(90.), closed=False, top=(2., .2, .1), foot=(0., .5, 0.))
+    source = _tapered(source, taper)
+    plan = _plan(_word(source, {f: 1 for f in source.faces if f.startswith("strip")}), roles)
+    strip, = [q for q in plan.topology.assembly.islands if q.frame]
+    assert strip.patch_ids == ("patch:seed:strip1_0_0",) and len(_quilts(plan)) == 3
+    result, _ = solve_quilts(plan, structural_rows=True)
+    pins = {v.source_vertex_id: v.uv for v in result.vertices if v.patch_id in strip.patch_ids}
+    for rail in roles["rails"][0][1:3]:  # one of them stands along an axis with its own length, the other may lean
+        ends = {v for e in rail for v in source.edges[e].vertex_ids}
+        if ends <= set(pins):
+            (a, b), at = (pins[v] for v in ends), [source.vertices[v].position for v in ends]
+            assert min(abs(a[0] - b[0]), abs(a[1] - b[1])) < 1e-9 and dist(a, b) == pytest.approx(dist(*at))
+            break
+    else:
+        raise AssertionError(pins)
+
+
+def test_a_strip_that_is_read_by_its_form_alone_keeps_no_frame_when_it_lies_apart():
+    """The same strip with square ends, without its role and with it."""
+    source, roles = make_mitred_walls(_corner(90.), closed=False, top=(2., 0., 0.))
+    source = _word(source, {f: 1 for f in source.faces if f.startswith("strip")})
+    alone = _planned(run_pass_3_filters(run_pass_2_features(run_pass_1_relations(run_pass_0(source)), FeatureOptions()), FilterOptions(UP)))
+    for plan, origin in ((alone, "GEOMETRY"), (_plan(source, roles), "BEVEL")):
+        assert [t.origin for t in plan.structure.transitions] == [origin] and len(_quilts(plan)) == 3
+        assert any(q.frame for q in plan.topology.assembly.islands) is (origin == "BEVEL")
+
+
 def test_a_strip_that_lay_apart_stays_apart_beside_the_word():
     """Detach of the flap frees the place in the first wall. The strip does not move into it: the word only takes stitches away,
     and Attach gives the map back."""
