@@ -465,6 +465,7 @@ def query(obj, warnings, *, trace=None):
 def _asked_with(obj, read, warnings, trace):
     """The answer by the marks and, where a marked bevel cannot be told from its neighbours, that without any mark."""
     roles, split, confirmed = read, read.split, _authored(read)
+    before, told = [*warnings], [*trace.told] if trace is not None else []
     if not (split.strip or split.node):
         if request := _seam_request(roles):
             return request, True
@@ -478,7 +479,7 @@ def _asked_with(obj, read, warnings, trace):
         if split.unresolved:  # read as neither beside a strip that the user excluded: the others are asked about without it
             roles = replace(roles, split=replace(split, unresolved=frozenset()), ambiguous=roles.ambiguous | split.unresolved)
         return roles, False
-    topology, before = split.topology, [*warnings]
+    topology = split.topology
     contacts = {strip for strip, _, _ in topology.contacts}
     keep, nodes, authored, marked = _candidate_scope(obj.data, topology, confirmed, warnings)
     if ((keep or nodes) and len(keep) == len(topology.chains) and len(nodes) == len(topology.junctions)
@@ -499,7 +500,9 @@ def _asked_with(obj, read, warnings, trace):
     if authored:
         if not read.marked:
             raise ValueError("BEVEL_BIND_AUTHORED_SCOPE incomplete role projection")
-        warnings[:] = before  # a mark is no role of the user and refuses no object
+        warnings[:] = before  # a mark is no role of the user and refuses no object, and what was said by the marks is unsaid
+        if trace is not None:
+            trace.told[:] = told
         _tell("The bevel marks are not used, a marked bevel has no border to a face beside it", warnings, trace)
         return _asked_with(obj, replace(read, marked=frozenset()), warnings, trace)
     if not contacts and (request := _seam_request(roles)):
