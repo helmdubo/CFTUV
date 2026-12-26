@@ -644,11 +644,24 @@ def test_a_reversed_wall_is_visible_even_if_another_wall_dominates_the_height_fi
     assert scales == {"A": 1., "B": -1.}
 
 
+@pytest.mark.parametrize("off", (0., 2e-4))  # the far rail of a developed strip is not parallel to the last bit
 @pytest.mark.parametrize("sign", (1, -1))
-def test_two_skew_sides_can_turn_a_sideways_panel_without_rescaling(sign):
+def test_two_skew_sides_can_turn_a_sideways_panel_without_rescaling(sign, off):
     source = _mesh([(0, 0, 0), (.1, 0, 0), (.1, .02, 2), (0, .02, 2)], dict(f0=(0, 1, 2, 3)))
-    uv = dict(f0=((0., 0.), (0., -.1 * sign), (1.99 * sign, -.1 * sign), (1.99 * sign, 0.)))
+    uv = dict(f0=((0., 0.), (0., -.1 * sign), (1.99 * sign, (off - .1) * sign), (1.99 * sign, 0.)))
     out, stats = make_height_layout(source, _result(f0="A"), matrix_world=_matrix(), mode="WORLD")(uv)
     assert stats["charts"]["A"]["reason"] == "HEIGHT_SIDES_TURNED"
     assert out["f0"][3][1] - out["f0"][0][1] == pytest.approx(1.99)
     assert out["f0"][1][0] - out["f0"][0][0] == pytest.approx(.1)
+
+
+@pytest.mark.parametrize("far, end", [
+    (((.1, 0, 0), (.1, 2, .02)), -.1),  # the far side is level
+    (((.1, .02, 2), (.1, 0, 0)), -.1),  # and here it goes down
+    (((.1, 0, 0), (.1, .02, 2)), -.2),  # here it is not along U: only the near side is, in two edges
+])
+def test_a_sideways_panel_is_not_turned_unless_both_sides_go_up_the_same_way(far, end):
+    source = _mesh([(0, 0, 0), *far, (0, .02, 2), (0, .01, 1)], dict(f0=(0, 1, 2, 3, 4)))
+    uv = dict(f0=((0., 0.), (0., -.1), (1.99, end), (1.99, 0.), (1., 1e-5)))
+    out, stats = make_height_layout(source, _result(f0="A"), matrix_world=_matrix(), mode="WORLD")(uv)
+    assert stats["charts"]["A"]["reason"] == "HEIGHT_NO_UPRIGHT_EDGE"

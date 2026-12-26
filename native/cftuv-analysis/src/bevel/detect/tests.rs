@@ -927,6 +927,33 @@ fn face_strength_all_is_exact_where_the_shape_says_nothing() {
 }
 
 #[test]
+fn a_mark_is_said_of_the_faces_it_proves_and_not_of_the_mesh() {
+    // A second bevel with Face Strength All makes the first one strong. A joined mesh without
+    // marks is all zero. In both the marks of the other bevel are as good as before.
+    let c = cube(|_, _| 0.1);
+    let (m, by) = beside(&c.mesh, &c.mesh);
+    let bevel = &c.strip | &c.node;
+    let both = &bevel | &shifted(&bevel, by);
+    let marks = strength(&c);
+    for other in [16384, 0] {
+        let mixed = [marks.clone(), vec![other; by]].concat();
+        for (mode, chosen) in [("SELECT", BTreeSet::new()), ("PATCHES", both.clone())] {
+            let r = ask(&m, mode, &chosen, &mixed);
+            assert_eq!(&set(&r.strips) | &set(&r.junctions), both);
+            assert_eq!((set(&r.trusted), r.strength), (bevel.clone(), false));
+        }
+    }
+    let whole = ask(&m, "SELECT", &BTreeSet::new(), &marks.repeat(2));
+    assert_eq!((set(&whole.trusted), whole.strength), (both.clone(), true));
+    // Strong on every face by hand proves nothing, nor do marks that are not there.
+    for silent in [vec![16384; 2 * by], vec![]] {
+        let r = ask(&m, "SELECT", &BTreeSet::new(), &silent);
+        assert_eq!(&set(&r.strips) | &set(&r.junctions), both);
+        assert!(r.trusted.is_empty() && !r.strength);
+    }
+}
+
+#[test]
 fn a_mark_does_not_make_a_strip_of_a_triangle_among_quads() {
     // The marks of a joined mesh can be stale: in a group of quads each face needs a profile.
     let c = cube(|_, _| 0.1);

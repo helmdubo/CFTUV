@@ -76,10 +76,7 @@ class UVTrace:
 
 
 def _authored(roles):
-    assigned = {f for f, role in roles.overrides.items() if role > 0}
-    if roles.source == BEVEL_SELECT_FACE_STRENGTH:
-        return assigned | roles.split.strip | roles.split.node
-    return assigned
+    return {f for f, role in roles.overrides.items() if role > 0} | roles.marked & (roles.split.strip | roles.split.node)
 
 
 def _components(topology):
@@ -430,10 +427,16 @@ def _candidate_scope(mesh, topology, confirmed, warnings):
 
 def _unread(obj, roles):
     """The marked faces at a junction or at the end of a strip that are read as neither. Blender marks a wall beside a new
-    bevel STRONG, so these are bevels too; a wall far from every bevel can have no mark at all."""
-    split, marks = roles.split, array("i", bevel_native._attributes(obj)[0])
+    bevel STRONG, so these are bevels too; a wall far from every bevel can have no mark at all, and so can one beside a
+    network without marks."""
+    split, t = roles.split, roles.split.topology
+    if not (told := _marked(replace(roles, overrides={}))):
+        return []
+    strips, nodes = (set().union(*pieces) for pieces in zip(*told))
+    marks = array("i", bevel_native._attributes(obj)[0])
     edges = [{obj.data.loops[k].edge_index for k in p.loop_indices} for p in obj.data.polygons]
-    ends = {e for *_, start, end in split.topology.rails for e in (*start, *end)}.union(*(edges[f] for f in split.node))
+    ends = {e for i, (*_, start, end) in enumerate(t.rails) if i in strips for e in (*start, *end)}.union(
+        *(edges[f] for j in nodes for f in t.junctions[j]))
     known = split.strip | split.node | roles.overrides.keys()
     return [f for f, mark in enumerate(marks) if mark < _STRONG and f not in known and not ends.isdisjoint(edges[f])]
 
@@ -456,19 +459,25 @@ def query(obj, warnings, *, trace=None):
     if wrong := sorted(f for f, role in roles.overrides.items() if role > 0 and f not in (split.strip if role == 1 else split.node)):
         _tell(f"Not a bevel, its role is not used: {_some([f'f{f}' for f in wrong])}", warnings, trace)
         roles = replace(roles, overrides={f: role for f, role in roles.overrides.items() if f not in wrong})
-    confirmed = _authored(roles)
+    return _asked_with(obj, roles, warnings, trace)
+
+
+def _asked_with(obj, read, warnings, trace):
+    """The answer by the marks and, where a marked bevel cannot be told from its neighbours, that without any mark."""
+    roles, split, confirmed = read, read.split, _authored(read)
+    before, told = [*warnings], [*trace.told] if trace is not None else []
     if not (split.strip or split.node):
         if request := _seam_request(roles):
             return request, True
         if trace is not None:
             trace.skip("JOIN_BEVELS", "No bevel strips or junctions detected")
         return None, False
+    if left := _unread(obj, roles):
+        _tell(f"Bevels not read, laid as plain faces: {_some([f'f{f}' for f in left])}", warnings, trace)
+        roles = replace(roles, overrides=roles.overrides | dict.fromkeys(left, -1))  # as those of a network that left
     if roles.source == BEVEL_SELECT_FACE_STRENGTH:
         if split.unresolved:  # read as neither beside a strip that the user excluded: the others are asked about without it
             roles = replace(roles, split=replace(split, unresolved=frozenset()), ambiguous=roles.ambiguous | split.unresolved)
-        if left := _unread(obj, roles):
-            _tell(f"Bevels not read, laid as plain faces: {_some([f'f{f}' for f in left])}", warnings, trace)
-            roles = replace(roles, overrides=roles.overrides | dict.fromkeys(left, -1))  # as those of a network that left
         return roles, False
     topology = split.topology
     contacts = {strip for strip, _, _ in topology.contacts}
@@ -489,7 +498,13 @@ def query(obj, warnings, *, trace=None):
                            f"junctions={len(topology.junctions) - len(nodes)} ambiguous={len(subset.ambiguous)}")
             return subset, not authored
     if authored:
-        raise ValueError("BEVEL_BIND_AUTHORED_SCOPE incomplete role projection")
+        if not read.marked:
+            raise ValueError("BEVEL_BIND_AUTHORED_SCOPE incomplete role projection")
+        warnings[:] = before  # a mark is no role of the user and refuses no object, and what was said by the marks is unsaid
+        if trace is not None:
+            trace.told[:] = told
+        _tell("The bevel marks are not used, a marked bevel has no border to a face beside it", warnings, trace)
+        return _asked_with(obj, replace(read, marked=frozenset()), warnings, trace)
     if not contacts and (request := _seam_request(roles)):
         return request, True
     if trace is not None:

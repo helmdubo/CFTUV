@@ -114,7 +114,7 @@ def _relations(context, api, roles, warnings, review=None, source=None, known=No
     if roles.ambiguous:
         warnings.append(f"{len(roles.ambiguous)} ambiguous bevel faces skipped")
     if review and (more := review.unsaid()):
-        warnings.append(f"A bevel role speaks for its whole network, {more} more bevels")
+        warnings.append(f"A bevel role or mark speaks for its whole network, {more} more bevels")
     return base, scaffold_bevel.status(binding, roles, added), binding
 
 

@@ -168,7 +168,10 @@ pub struct Report {
     /// (source face, longitudinal entry edge, opposite longitudinal edge).
     pub bisected: Vec<(usize, usize, usize)>,
     pub events: Events,
+    /// Face Strength proves every face of the answer.
     pub strength: bool,
+    /// The faces of the answer that Face Strength proves.
+    pub trusted: Vec<usize>,
 }
 
 pub fn analyze(input: Input<'_>, mode: &str, max_width: f64) -> Result<Report, &'static str> {

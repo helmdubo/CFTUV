@@ -18,7 +18,7 @@ from test_bevel_scaffold_source import _state  # noqa: E402
 from test_bevel_select_faces import _modifier_bevel  # noqa: E402
 
 import cftuv  # noqa: E402
-from cftuv import bevel_faces, bevel_native, envelope_wall_cut as bridge, scaffold_uv_operator as uv  # noqa: E402
+from cftuv import bevel_faces, bevel_native, envelope_wall_cut as bridge, scaffold_bevel, scaffold_uv_operator as uv  # noqa: E402
 
 
 def _cube(segments, strength):
@@ -165,6 +165,55 @@ def _one_bevel_leaves():
         text, _ = uv._build(bpy.context, False, capture=capture)
         assert "Bevels not read, laid as plain faces: " + ", ".join(f"f{f}" for f in sorted(left)) + " (" in text, text
         assert "BROKEN" not in text and len(capture["binding"].strips) == strips and text.startswith("Scaffold | 3 islands"), text
+
+
+def _two_goes():
+    """The upright edges of a box are beveled in one go, or two and then the other two; the top and the bottom are cut off by seams.
+    Blender marks every face beside no new bevel strong, so the first two bevels have no mark left. They are a guess, as on a mesh
+    without marks, and the last two are bevels by their marks. Strong faces alone, set by hand, say nothing of a bevel."""
+    for goes, how, known, broken in (("ALL", "", 4, 0), ("ALL ALL", "", 2, 0), ("ALL NONE", "", 2, 0), ("NONE ALL", "", 2, 0),
+                                     ("ALL", "joined", 4, 1), ("ALL", "strong", 0, 1), ("NONE", "", 0, 1)):
+        _clean()
+        bm = bmesh.new()
+        bmesh.ops.create_cube(bm, size=2.)
+        marks = bm.faces.layers.int.new(bevel_faces.FACE_STRENGTH_ATTRIBUTE)
+        for go, mode in enumerate(goes.split()):
+            edges = [e for e in bm.edges if min(abs(c) for v in e.verts for c in v.co) == 1. and e.verts[0].co.z != e.verts[1].co.z]
+            if " " in goes and not go:
+                edges = [e for e in edges if e.verts[0].co.x == e.verts[0].co.y]
+            bmesh.ops.bevel(bm, geom=edges, offset=.1, offset_type="OFFSET", segments=2, profile=.5, affect="EDGES",
+                            face_strength_mode=mode)
+        for face in bm.faces:
+            if how == "strong":
+                face[marks] = 16384
+            for edge in face.edges:
+                edge.seam |= abs(face.normal.z) > .9
+        mesh = bpy.data.meshes.new("Two goes")
+        bm.to_mesh(mesh)
+        bm.free()
+        obj = bpy.data.objects.new("Two goes", mesh)
+        bpy.context.collection.objects.link(obj)
+        bpy.context.view_layer.objects.active = obj
+        obj.select_set(True)
+        if how == "joined":  # with the same box without marks
+            other = obj.copy()
+            other.data = mesh.copy()
+            other.data.attributes.remove(other.data.attributes[bevel_faces.FACE_STRENGTH_ATTRIBUTE])
+            other.location.x = 10.
+            bpy.context.collection.objects.link(other)
+            other.select_set(True)
+            assert bpy.ops.object.join() == {"FINISHED"}
+        case = goes, how
+        found = bevel_native.whole_mesh_roles(obj)
+        chains = found.split.topology.chains
+        said = [chain for chain in chains if chain <= found.marked]
+        assert (len(chains), len(said)) == (8 if how == "joined" else 4, known) and found.marked == frozenset().union(*said), case
+        assert {*map(frozenset, scaffold_bevel.asked(obj))} == {*map(frozenset, said)}, case  # Pick and Detach take a whole strip
+        capture = {}
+        text, _ = uv._build(bpy.context, False, capture=capture)
+        strips = capture["binding"].strips if capture["binding"] else ()
+        assert {frozenset(int(f[1:]) for f in s.patch.source_face_ids) for s in strips} == {*map(frozenset, said)}, (case, text)
+        assert text.count("BROKEN") == broken, (case, text)
 
 
 def level_box(noise=0.):
@@ -387,6 +436,7 @@ if __name__ == "__main__":
                 assert _unwrap(_cube(segments, mode)) == expected, (segments, mode)
         _artist_cut()
         _upright_bevels_alone()
+        _two_goes()
         _one_bevel_leaves()
         _cut_across()
         _unread_pieces()

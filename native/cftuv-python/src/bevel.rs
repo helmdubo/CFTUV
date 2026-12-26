@@ -40,6 +40,7 @@ type ResultRows = (
     bool,
     Groups,
     Option<Digests>,
+    Vec<usize>,
 );
 
 fn read<const N: usize, T>(bytes: &[u8], decode: fn([u8; N]) -> T) -> Result<Vec<T>, &'static str> {
@@ -144,6 +145,7 @@ pub(crate) fn bevel_faces_v1(
                 r.bisected,
             ),
             digest,
+            r.trusted,
         )),
         Ok(Err(e)) => Err(PyValueError::new_err(e)),
         Err(p) => Err(PyRuntimeError::new_err(format!(

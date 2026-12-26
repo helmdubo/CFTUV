@@ -13,15 +13,15 @@ Rules:
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
-from math import fsum
 
 from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
 from scaffold_core.layer_1_topology.queries import patch_chains_in_loop
 from scaffold_core.layer_2_geometry.build import chain_segments
-from scaffold_core.layer_2_geometry.measures import dot, float32_radius
+from scaffold_core.layer_2_geometry.measures import dot
 from scaffold_core.layer_3_relations.line_lattice import chain_order
 from scaffold_core.layer_3_relations.build import is_normal_patch_adjacency
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
+from scaffold_core.layer_3_relations.roundoff import relative_match
 from scaffold_core.layer_4_features.build import straight_in_space
 from scaffold_core.layer_5_runtime.islands import QuiltTopology, StitchOutcome, is_rigid_seam
 from scaffold_core.pipeline.bevel_binding import (
@@ -89,17 +89,11 @@ def _corner_space(context, fans, junction, support, pair):
 
 def _rank_contacts(context, junction, choices, rule):
     """The excluded contact anchors the oriented loop, independently of its first use."""
-    topology, facts = context.topology_snapshot, context.geometry_facts.chain_facts
-
-    def radius(chain):
-        return fsum(float32_radius(s.start_position) + float32_radius(s.end_position)
-                    for s in facts[chain].segments)
-
-    # Compare every interval with the best measured length. Do not chain near-equalities.
+    topology = context.topology_snapshot
+    # Compare every length with the longest, as the tree order does. Do not chain near-equalities.
     order = chain_order(topology, context.source_snapshot)
     best = min(choices, key=lambda c: (*c[:-1], order[c[-1]]))
-    error = radius(best[-1])
-    tied = {c[-1] for c in choices if c[:2] == best[:2] and c[2] - best[2] <= error + radius(c[-1])}
+    tied = {c[-1] for c in choices if c[:2] == best[:2] and relative_match(c[2] - best[2], -best[2])}
     if len(tied) == 1:
         return next(iter(tied)), rule
     starts = []

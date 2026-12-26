@@ -118,6 +118,16 @@ def test_two_sides_only_bridge_same_class_surfaces(up, both):
         check_bevel_joins(replace(result, stitched_chain_ids=frozenset()), binding)
 
 
+@pytest.mark.parametrize("longer, contact", [(2. ** -17, "chain:e6"), (2. ** -9, "chain:e14")])
+def test_the_place_of_the_mesh_does_not_choose_the_contact_of_a_junction(longer, contact):
+    """Two contacts are longer than the others: within the tolerance all are equal, wherever the mesh stands."""
+    for offset in (0., 60.):
+        at = {f"v{x}_{y}": (x + offset, y + offset, offset) for x in range(4) for y in range(4)}
+        at["v2_2"] = 2. + longer + offset, 2. + offset, offset
+        sewn = run_skeleton_solve(plan_bevel_joins(*_cross(places=at.items()))).stitched_chain_ids
+        assert sewn & {"chain:e6", "chain:e10", "chain:e13", "chain:e14"} == {contact}, offset
+
+
 # A flat profile leaves four equal contacts: the first in source order is sewn.
 @pytest.mark.parametrize("profile,closed,contact", [((), True, "chain:e6"), (((1, 1, .4),), False, "chain:e10")])
 def test_junction_is_a_leaf_and_only_a_proven_cycle_sews_both_rails(profile, closed, contact):

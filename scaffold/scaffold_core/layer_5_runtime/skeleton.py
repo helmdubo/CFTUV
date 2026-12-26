@@ -288,7 +288,7 @@ def _island_skeleton(island, assembly, relations, geometry, lookups, forms=(), b
         if not forms:  # a form leaves the island without a rigid frame
             frame = _unfolded_frame(island, assembly, geometry, lookups)
         metric = frame
-        if len(patch_ids) == 1 and not forms:
+        if len(patch_ids) == 1 and not forms and island.frame is None:
             patch, = patch_ids
             metric = (_IslandFrame({patch: _identity()}, {patch: (0., 0., 0.)}, flat[patch])
                       if patch in flat else None)

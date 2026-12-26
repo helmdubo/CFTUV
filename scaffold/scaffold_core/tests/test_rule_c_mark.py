@@ -302,7 +302,6 @@ KNOWN_ERROR_DECISIONS = {
     ("layer_5_runtime/relief_fill.py", "_free_tips"): (2, "LAT-10", "a storage step decides a free tip"),
     ("layer_5_runtime/skeleton.py", "_island_skeleton"): (2, "LAT-7", "run errors decide straight solver lines"),
     ("layer_5_runtime/slit_fill.py", "_separate"): (1, "LAT-10", "a storage step separates slit banks"),
-    ("pipeline/bevel_joins.py", "_rank_contacts"): (1, "LAT-6", "an error ties contact lengths"),
     ("pipeline/height_layout.py", "_band_placement"): (1, "LAT-6", "roundoff_match picks a band direction"),
     ("pipeline/height_layout.py", "_reverse_tied_supports"): (1, "LAT-6", "roundoff_match ties supports"),
     ("pipeline/display/patch_traits.py", "_profile"): (1, "LAT-6", "a fit error decides a profile trait"),

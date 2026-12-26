@@ -772,7 +772,7 @@ def _automatic_bevels():
     else:
         raise AssertionError("An unprojectable authored strip must retain its failure")
     assert candidate(replace(partial, overrides={1: -1})) == (None, False)
-    trusted = replace(partial, source=bf.BEVEL_SELECT_FACE_STRENGTH)
+    trusted = replace(partial, source=bf.BEVEL_SELECT_FACE_STRENGTH, marked=split.strip | split.node)
     assert candidate(trusted) == (trusted, False)
     marked = replace(partial, overrides={1: 1})
     assert candidate(marked) == (marked, False)

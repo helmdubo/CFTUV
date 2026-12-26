@@ -121,7 +121,7 @@ Read only what the task needs. A file marked *by section* is opened like G0:
 | Layer 5, quilts, user filters, the UV write | `docs/phases/G5a_skeleton_runtime.md` *by section*, G0 DD-55, `docs/agent_rules/blender_boundaries.md` |
 | A new file or import | `docs/agent_rules/import_boundaries.md` |
 | A new test, the test tiers, Blender smoke | `docs/agent_rules/testing_rules.md`, `dev/tools/blender_smoke/README.md` |
-| CFTUV as an algorithm oracle | `docs/migration/cftuv_bridge.md`, `docs/migration/cftuv_lessons.md` |
+| CFTUV as an algorithm oracle | `docs/migration/cftuv_bridge.md` |
 | CFTUV parity | `docs/migration/cftuv_parity_fixtures.md`, `dev/tools/cftuv_parity/README.md` |
 
 When in doubt, choose the simpler structure.
